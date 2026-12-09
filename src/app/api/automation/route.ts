@@ -191,6 +191,41 @@ export async function POST(
 
   const rawWorkbookId = formData.get("workbookId");
 
+  const rawProjectId = formData.get("projectId");
+
+  if (
+    typeof rawProjectId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawProjectId.trim())
+  ) {
+    return Response.json(
+      { error: "A valid project ID is required." },
+      { status: 400 }
+    );
+  }
+
+  const validatedProjectId = rawProjectId.trim();
+
+  const { data: hasProjectAccess, error: projectAccessError } =
+    await auth.supabase.rpc("can_access_project", {
+      target_project: validatedProjectId,
+    });
+
+  if (projectAccessError) {
+    console.error("Project access validation failed:", projectAccessError);
+
+    return Response.json(
+      { error: "Unable to validate project access." },
+      { status: 500 }
+    );
+  }
+
+  if (hasProjectAccess !== true) {
+    return Response.json(
+      { error: "You do not have access to this project." },
+      { status: 403 }
+    );
+  }
+
   let validatedWorkbookId: string | null = null;
 
   if (
@@ -384,6 +419,7 @@ export async function POST(
         id: runId,
         user_id: auth.user.id,
         workbook_id: validatedWorkbookId,
+        project_id: validatedProjectId,
         status: "RUNNING",
         started_at: startedAt,
         metadata: {
