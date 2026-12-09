@@ -7,8 +7,9 @@ import ExcelJS from "exceljs";
 import { prepareWorkbook, applyResults, embedScreenshots, saveWorkbook } from "../update.js";
 import { summarize, alreadyPassed, type AttemptResult, type StepStatus } from "../../execution/results.js";
 import { saveScreenshot, retainScreenshots } from "../../execution/screenshots.js";
+import { ATTEMPT_NUMBERS } from "../../execution/attempt-policy.js";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGN0rN3CQEvARFPTRy0YtWDUglELRi0YtQAKAFpZAZZV1WSJAAAAAElFTkSuQmCC", "base64");
-test("embeds one uniform and three flaky screenshots, preserves source and skipped rows", async () => {
+test("embeds a first-pass screenshot and up to four flaky screenshots", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-embed-"));
     try {
         const input = path.join(dir, "input.xlsx"), output = path.join(dir, "output.xlsx");
@@ -21,10 +22,10 @@ test("embeds one uniform and three flaky screenshots, preserves source and skipp
         const results = [];
         for (const [i, original] of prepared.cases.entries()) {
             if (i === 2) { results.push(alreadyPassed(original)); continue; }
-            const statuses: StepStatus[] = i === 0 ? ["PASS","PASS","PASS"] : ["PASS","FAIL","PASS"];
+            const statuses: StepStatus[] = i === 0 ? ["PASS"] : ["FAIL","FAIL","FAIL","PASS"];
             const attempts: AttemptResult[] = [];
             for (const [j,status] of statuses.entries()) {
-                const a: AttemptResult = {...original, attempt:(j+1) as 1|2|3, status, startedAt:"",finishedAt:"",actions:[],assertions:[],runtime:{},errors:[]};
+                const a: AttemptResult = {...original, attempt:ATTEMPT_NUMBERS[j]!, status, startedAt:"",finishedAt:"",actions:[],assertions:[],runtime:{},errors:[]};
                 a.screenshot = await saveScreenshot(dir,a,png); attempts.push(a);
             }
             const r = summarize(original,attempts); await retainScreenshots(dir,r); results.push(r);
@@ -33,11 +34,12 @@ test("embeds one uniform and three flaky screenshots, preserves source and skipp
         const reopened = new ExcelJS.Workbook(); await reopened.xlsx.readFile(output);
         const sheet = reopened.getWorksheet("QA")!;
         assert.equal(sheet.getCell("I1").value,"Screenshots");
-        assert.match(String(sheet.getCell("I2").value),/TC-1.*\nAttempt 3: PASS/);
-        assert.match(String(sheet.getCell("I3").value),/Attempt 1: PASS.*Attempt 2: FAIL.*Attempt 3: PASS/);
+        assert.match(String(sheet.getCell("I2").value),/TC-1.*\nAttempt 1: PASS/);
+        assert.match(String(sheet.getCell("I3").value),/Attempt 1: FAIL.*Attempt 2: FAIL.*Attempt 3: FAIL.*Attempt 4: PASS/);
         assert.equal(sheet.getCell("I4").value,null);
-        assert.equal(sheet.getImages().length,4);
-        assert.equal(sheet.getImages().filter(i=>i.range.tl.nativeRow===2).length,3);
+        assert.equal(sheet.getImages().length,5);
+        assert.equal(sheet.getImages().filter(i=>i.range.tl.nativeRow===2).length,4);
+        assert.ok((sheet.getRow(3).height ?? 0) <= 409);
         assert.ok(sheet.getImages().every(i=>i.range.tl.nativeCol===8));
         assert.deepEqual(await fs.readFile(input),before);
     } finally { await fs.rm(dir,{recursive:true,force:true}); }

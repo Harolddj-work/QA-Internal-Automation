@@ -4,7 +4,8 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../../../apps/worker/src/conversion/schemas/instruction.schema.ts";
 import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
-import { parseWorkflowCaseResult } from "@/services/upload/automation-service";
+import { parseWorkflowCaseResult, workflowScreenshotPreviews } from "@/services/upload/automation-service";
+import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
 import { PROJECT_ACTIVITY_PAGE_SIZE, type ProjectActivityCase, type ProjectActivityDetails, type ProjectActivityStage } from "./activity-details";
 
 type ActivityKind = "preparation" | "run";
@@ -71,14 +72,14 @@ export async function readProjectActivityDetails(input: {
   const empty: ProjectActivityDetails = { available: false, total: 0, cases: [] };
   if (kind === "preparation" && stage === "results") return empty;
 
-  const root = buildUserScopedArtifactBase(path.join(process.cwd(), "apps", "worker"), kind === "run" ? "workflow" : "conversions", actorId, activityId);
   let directory: string;
   if (kind === "preparation") {
+    const root = buildUserScopedArtifactBase(path.join(process.cwd(), "apps", "worker"), "conversions", actorId, activityId);
     directory = path.join(root, stage === "preview" ? "pipeline" : "conversion");
   } else {
-    const runDirs = (await entries(root)).filter((entry) => entry.isDirectory() && entry.name.startsWith("run-"));
-    if (runDirs.length !== 1 || !runDirs[0]) return empty;
-    directory = path.join(root, runDirs[0].name);
+    const runDirectory = await findWorkflowRunDirectory(actorId, activityId);
+    if (!runDirectory) return empty;
+    directory = runDirectory;
   }
   const raw = await readStage(directory, stage);
   if (raw === null && stage !== "report") return empty;
@@ -103,7 +104,7 @@ export async function readProjectActivityDetails(input: {
       }));
       break;
     case "report": {
-      const pipeline = await readStage(kind === "preparation" ? path.join(root, "pipeline") : directory, "preview");
+      const pipeline = await readStage(kind === "preparation" ? path.join(directory, "..", "pipeline") : directory, "preview");
       if (raw === null && pipeline === null) return empty;
       cases = raw === null ? [] : reportCases(raw);
       if (pipeline !== null) {
@@ -124,6 +125,7 @@ export async function readProjectActivityDetails(input: {
       if (downloadable) workbookUrl = `/api/automation/${activityId}/workbook`;
       cases = raw.cases.map(parseWorkflowCaseResult).map((row) => ({
         testCaseId: row.testCaseId, sourceSheet: row.sourceSheet, sourceRow: row.sourceRow, status: row.status,
+        screenshots: downloadable ? workflowScreenshotPreviews(activityId, row.screenshots) : [],
         sections: sections({ "Actual result": row.actualResult, Remarks: row.remarks,
           Attempts: row.attempts.flatMap((attempt) => [
             `Attempt ${attempt.attempt}: ${attempt.status}`,

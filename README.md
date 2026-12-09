@@ -66,7 +66,7 @@ npm run build
 
 In **Projects**, create a named project or open one you already have access to. Add teammates by their existing workbench email addresses, then select **Upload Workbook**. Run the server-side pipeline and review the generated plans. **Proceed with Automation** converts eligible instructions, executes approved browser cases, and writes the results into a new workbook. Open the project to review its activity, download results, and check token usage.
 
-Browser execution remains guarded by worker configuration. Set `QA_ALLOWED_ORIGINS` to the exact authorized HTTP(S) origins used by the tests. The worker also requires `QA_ALLOW_REPEAT=1` before it will perform its three-attempt execution policy; enable this only when repeated test actions are authorized in the target environment. Missing or invalid settings are reported as `CANNOT RUN` outcomes rather than bypassed.
+Browser execution uses the exact HTTP(S) origins configured in `QA_ALLOWED_ORIGINS` and requires `QA_ALLOW_REPEAT=1` when repeated test actions are authorized. A case that passes on the first attempt stops immediately. An assertion failure can trigger up to three retries, and a pass after a retry is marked `FLAKY`. A browser error stops the case as `CANNOT RUN`. Captured screenshots are available in the test run results and exported workbook.
 
 ---
 

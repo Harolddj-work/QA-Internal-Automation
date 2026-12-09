@@ -2,17 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Page } from "playwright";
-import { sourceKey, type AttemptResult, type CaseResult, type SourceIdentity, type StepStatus } from "./results.js";
+import { isAttemptNumber, type AttemptNumber } from "./attempt-policy.ts";
+import { sourceKey, type AttemptResult, type CaseResult, type SourceIdentity, type StepStatus } from "./results.ts";
 
 export interface ScreenshotEvidence {
-    attempt: 1 | 2 | 3;
+    attempt: AttemptNumber;
     status: StepStatus;
     filename: string;
     sha256: string;
 }
 const digest = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const slug = (value: string) => value.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 45) || "case";
-export function screenshotFilename(item: SourceIdentity, attempt: 1 | 2 | 3, status: StepStatus): string {
+export function screenshotFilename(item: SourceIdentity, attempt: AttemptNumber, status: StepStatus): string {
     return `${slug(item.testCaseId)}--${slug(item.sourceSheet)}--row${item.sourceRow}--${digest(sourceKey(item)).slice(0, 16)}--attempt${attempt}--${status}.png`;
 }
 export async function capturePage(page: Page, timeout: number): Promise<Buffer> {
@@ -51,7 +52,7 @@ export function pngDimensions(bytes: Buffer): { width: number; height: number } 
     return { width, height };
 }
 export async function readScreenshot(directory: string, item: SourceIdentity, evidence: ScreenshotEvidence): Promise<Buffer> {
-    if (![1, 2, 3].includes(evidence.attempt) || !["PASS", "FAIL", "ERROR"].includes(evidence.status) || evidence.filename !== screenshotFilename(item, evidence.attempt, evidence.status)) throw new Error("Screenshot filename/source identity mismatch.");
+    if (!isAttemptNumber(evidence.attempt) || !["PASS", "FAIL", "ERROR"].includes(evidence.status) || evidence.filename !== screenshotFilename(item, evidence.attempt, evidence.status)) throw new Error("Screenshot filename/source identity mismatch.");
     // Only accept generated names, ordinary files, and the original captured bytes.
     const file = path.join(directory, evidence.filename);
     if (!(await fs.lstat(directory)).isDirectory()) throw new Error("Invalid screenshot directory.");

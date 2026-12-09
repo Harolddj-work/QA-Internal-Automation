@@ -1,8 +1,8 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { isValidAutomationRunId } from "@/services/upload/automation-artifacts";
+import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
 
 export const runtime = "nodejs";
 
@@ -28,21 +28,12 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
     return Response.json({ error: "Workbook not found." }, { status: 404 });
   }
 
-  const workerDirectory = path.join(process.cwd(), "apps", "worker");
-  const artifactRoot = buildUserScopedArtifactBase(
-    workerDirectory,
-    "workflow",
-    run.user_id,
-    runId,
-  );
   try {
-    const runDirectories = (await readdir(artifactRoot, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith("run-"));
-    if (runDirectories.length !== 1) {
+    const runDirectory = await findWorkflowRunDirectory(run.user_id, runId);
+    if (!runDirectory) {
       return Response.json({ error: "Workbook not found." }, { status: 404 });
     }
 
-    const runDirectory = path.join(artifactRoot, runDirectories[0]!.name);
     const workbooks = (await readdir(runDirectory))
       .filter((name) => name.endsWith(".results.xlsx"));
     if (workbooks.length !== 1) {
@@ -50,7 +41,7 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
     }
 
     const workbookName = workbooks[0]!;
-    const content = await readFile(path.join(runDirectory, workbookName));
+    const content = await readFile(path.join(/*turbopackIgnore: true*/ runDirectory, workbookName));
     return new Response(new Uint8Array(content), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

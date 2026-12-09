@@ -1,4 +1,5 @@
 import { capturePage, saveScreenshot, retainScreenshots } from "./screenshots.js";
+import { ATTEMPT_NUMBERS, MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.js";
 import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
@@ -39,7 +40,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !BROWSER_ASSERTIONS.has(a.type)))
         return "Plan requires an unavailable or undeclared execution capability.";
     if (!options.allowRepeat)
-        return "Set QA_ALLOW_REPEAT=1 only after authorizing three independent attempts in a test environment.";
+        return "Set QA_ALLOW_REPEAT=1 only after authorizing up to three retries in a test environment.";
     if (!options.origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
     if (item.actions[0]?.type !== "navigate")
@@ -71,7 +72,7 @@ export function errorKind(error: unknown): string {
         return "Browser network/navigation error.";
     return "Browser operation or setup failed; inspect locally in a secured development environment.";
 }
-export async function executeAttempt(browser: Browser, item: InstructionCase, attempt: 1 | 2 | 3, options: RunnerOptions): Promise<AttemptResult> {
+export async function executeAttempt(browser: Browser, item: InstructionCase, attempt: AttemptNumber, options: RunnerOptions): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
     let page: Page | undefined;
@@ -189,11 +190,11 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 continue;
             }
             const attempts: AttemptResult[] = [];
-            for (const n of [1, 2, 3] as const) {
-                progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/3`);
+            for (const n of ATTEMPT_NUMBERS) {
+                progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`);
                 const result = await executeAttempt(browser, item, n, options);
                 attempts.push(result);
-                if (result.status === "ERROR")
+                if (result.status !== "FAIL")
                     break;
             }
             const summary = summarize(item, attempts);

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Eye } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, IconButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { WorkflowScreenshotGallery } from "@/features/upload/workflow-screenshot-gallery";
 import { PROJECT_ACTIVITY_PAGE_SIZE, PROJECT_ACTIVITY_STAGES, type ProjectActivityDetails,
   type ProjectActivityStage } from "@/services/projects/activity-details";
 
@@ -77,6 +78,7 @@ function ActivityStageDetails({ projectId, activityId, kind }: Omit<ActivityProp
                       <dd className="whitespace-pre-wrap break-words text-[var(--text-secondary)]">{section.lines.join("\n")}</dd>
                     </div>)}
                   </dl> : <p className="mt-3 text-[var(--text-muted)]">No additional details.</p>}
+                  {entry.screenshots?.length ? <div className="mt-4"><WorkflowScreenshotGallery screenshots={entry.screenshots} /></div> : null}
                 </details>
               </li>)}
             </ul>
@@ -96,6 +98,7 @@ function ActivityStageDetails({ projectId, activityId, kind }: Omit<ActivityProp
 
 export function ProjectActivityDialog({ projectId, activityId, kind, workbookName }: ActivityProps) {
   const activity = kind === "preparation" ? "Workbook preparation" : "Automation run";
+  const contentRef = useRef<HTMLDivElement>(null);
   return (
     <Dialog>
       <DialogTrigger asChild>
@@ -104,7 +107,14 @@ export function ProjectActivityDialog({ projectId, activityId, kind, workbookNam
           <Eye aria-hidden="true" />
         </IconButton>
       </DialogTrigger>
-      <DialogContent className="max-h-[85vh] max-w-4xl grid-rows-[auto_minmax(0,1fr)]">
+      <DialogContent
+        ref={contentRef}
+        className="max-h-[85vh] max-w-4xl grid-rows-[auto_minmax(0,1fr)]"
+        onEscapeKeyDown={(event) => {
+          const focusedDialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null;
+          if (focusedDialog && focusedDialog !== contentRef.current) event.preventDefault();
+        }}
+      >
         <DialogHeader className="pr-8">
           <DialogTitle>{workbookName ?? activity}</DialogTitle>
           <DialogDescription>{activity} details</DialogDescription>

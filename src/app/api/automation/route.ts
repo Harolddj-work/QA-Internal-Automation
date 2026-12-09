@@ -265,6 +265,7 @@ export async function POST(request: Request): Promise<Response> {
     if (currentAccess.error) return currentAccess.error;
 
     return Response.json({
+      runId,
       generatedAt: executionResults.generatedAt,
       counts: executionResults.counts,
       alreadyPassed: executionResults.alreadyPassed,
