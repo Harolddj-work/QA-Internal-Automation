@@ -1,0 +1,152 @@
+# Playwright Automation Workbench
+
+Frontend foundation for an Excel-driven QA automation workbench that will eventually parse test workbooks, execute Playwright browser steps against a configured **Zendesk** target website, classify outcomes, review run history, and export updated Excel result workbooks.
+
+> **Current Milestone (Task 1):** Project foundation, folder structure, global design system, reusable UI primitives, typed service boundaries, and minimal route-group shells only. Real Playwright execution, Zendesk browser authentication, Excel parsing, dashboard analytics, and run history workflows are **deferred to subsequent tasks**.
+
+---
+
+## Important Architectural Distinction: Zendesk
+
+- **Zendesk is the target website under test**, not an API integration.
+- Do **not** build a Zendesk REST/GraphQL API client, ticket-management module, or API write-back workflow.
+- Future Playwright workers will interact with the configured Zendesk web application solely through authorized browser UI actions.
+- Target browser authentication remains **configurable** (`TargetAuthStrategy` in `src/types/automation.ts`); no authentication method is hard-coded or implemented in Task 1, and no credentials or session tokens may be stored in client code, browser storage, or `NEXT_PUBLIC_*` environment variables.
+
+---
+
+## Technology Stack
+
+- **Framework:** Next.js (App Router)
+- **Language:** TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`)
+- **Styling:** Tailwind CSS v4 with centralized CSS custom properties
+- **UI Primitives:** shadcn/ui-aligned components built on Radix UI primitives + CVA
+- **Icons:** Lucide React
+- **Deferred Libraries (Not Installed in Task 1):** Zod, SheetJS (`xlsx`), Recharts, Playwright runner
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js 20+ and npm
+
+### Installation
+
+```bash
+npm install
+```
+
+Copy `.env.example` to `.env.local` if you want to customize local non-secret configuration:
+
+```bash
+cp .env.example .env.local
+```
+
+### Development Server
+
+```bash
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) (the root route `/` redirects to `/dashboard`).
+
+### Verification Commands
+
+```bash
+npm run lint
+npm run typecheck
+npm run build
+```
+
+---
+
+## Upload-to-Automation Workflow
+
+On the workbook upload page, run the server-side pipeline and review the generated plans. Selecting **Proceed with Automation** runs the worker workflow against the uploaded `.xlsx`: it converts eligible instructions, executes approved browser cases, writes results into a new workbook, and displays the per-case outcomes with a download link. The uploaded file is retained unchanged.
+
+Browser execution remains guarded by worker configuration. Set `QA_ALLOWED_ORIGINS` to the exact authorized HTTP(S) origins used by the tests. The worker also requires `QA_ALLOW_REPEAT=1` before it will perform its three-attempt execution policy; enable this only when repeated test actions are authorized in the target environment. Missing or invalid settings are reported as `CANNOT RUN` outcomes rather than bypassed.
+
+---
+
+## Visual Theme & Asset Requirement
+
+The design system is built around a deep midnight-teal and emerald palette accented sparingly with luminous gold:
+
+- **Midnight background:** `#071714` (`--bg-midnight`)
+- **Deep background:** `#050E0C` (`--bg-deep`)
+- **Elevated surface:** `#12231F` (`--surface-elevated`)
+- **Secondary surface:** `#172D26` (`--surface-secondary`)
+- **Emerald accent:** `#10382F` (`--accent-emerald`)
+- **Border:** `#31443D` (`--border-subtle`)
+- **Primary / light gold:** `#D9B45B` / `#E8CB83` (`--gold-primary`, `--gold-light`)
+- **Semantic status tokens:** `PASS`, `FAIL`, `FLAKY`, `CANNOT_RUN`, `RUNNING`, `COMPLETED`, `FAILED`, `QUEUED` (always paired with text labels and icons, never color alone)
+
+### Hero Background Asset
+
+- Expected location: `public/images/background-hero.webp`
+- Used by `.workbench-hero-bg` in `src/app/globals.css` for the login layout (`src/app/login/layout.tsx`) and dashboard hero banner (`src/features/dashboard/workbench-overview.tsx`), layered beneath a dark gradient overlay for readable contrast.
+- Dense tables, forms, logs, and dialogs use solid dark-teal surfaces rather than the background image.
+- **Note:** No background image file was accessible in the repository environment during Task 1; place the supplied hero image at `public/images/background-hero.webp` so it renders without changing any code.
+
+---
+
+## Project Structure
+
+```text
+playwright-automation-workbench/
+├── public/
+│   └── images/                 # Place background-hero.webp here
+├── src/
+│   ├── app/
+│   │   ├── (workbench)/        # Shared workbench shell route group
+│   │   │   ├── dashboard/      # Minimal Task 1 foundation overview
+│   │   │   ├── upload/         # Route stub for future Excel upload task
+│   │   │   ├── history/        # Route stub for future run history & [runId]
+│   │   │   └── layout.tsx
+│   │   ├── login/              # Separate unauthenticated layout & route stub
+│   │   ├── layout.tsx          # Root metadata, dark theme, tooltip provider
+│   │   ├── page.tsx            # Redirects / -> /dashboard
+│   │   └── globals.css         # Design tokens, hero background, reduced-motion
+│   ├── components/
+│   │   ├── layout/             # WorkbenchShell, PageContainer, PageHeader
+│   │   └── ui/                 # Button, IconButton, Card, Badge, StatusBadge,
+│   │                           # Input, Label, Select, Dialog, Alert, Progress,
+│   │                           # Skeleton, Tooltip
+│   ├── features/
+│   │   ├── dashboard/          # Task 1 foundation overview component
+│   │   ├── upload/             # Reserved for Excel upload & SheetJS parsing
+│   │   ├── execution/          # Reserved for simulated & future worker runner
+│   │   ├── history/            # Reserved for run history & result exports
+│   │   └── auth/               # Reserved for demo login & auth config UI
+│   ├── services/               # Typed service interfaces (Workbook, Execution,
+│   │                           # RunHistory, AuthConfig)
+│   ├── mocks/                  # Reserved for future seeded data & scenarios
+│   ├── types/                  # Shared domain models (TestCase, AutomationRun, etc.)
+│   └── lib/                    # cn(), constants, status metadata, safe env config
+├── .env.example
+├── components.json
+├── eslint.config.mjs
+├── next.config.ts
+├── postcss.config.mjs
+└── tsconfig.json
+```
+
+---
+
+## Current Scope vs. Future Milestones
+
+### Implemented in Task 1
+- Next.js App Router + strict TypeScript + Tailwind CSS v4 setup
+- Centralized theme tokens, semantic status tokens, reduced-motion support, and `.workbench-hero-bg` utility
+- Reusable UI primitives under `src/components/ui/`
+- Route groups `(workbench)` and `login` with minimal layout shells and route placeholders
+- Domain types (`src/types/`) and typed service contracts (`src/services/`)
+
+### Deferred to Later Tasks
+1. **Workbench Navigation & Demo Auth:** Full sidebar navigation, breadcrumbs, demo login form, and target auth strategy selector.
+2. **Excel Upload & Validation:** SheetJS (`xlsx`) parsing, schema validation with Zod, test case preview, and selection controls.
+3. **Simulated Execution Runner:** Mock step execution clearly marked as simulated, progress streaming, and outcome classification.
+4. **Dashboard & Run History:** Metrics, charts (Recharts), run filters, detailed observation logs, and Excel result workbook export.
+5. **Server-Side Playwright Worker:** Real out-of-browser Playwright execution against the configured Zendesk target URL using the selected authentication strategy.

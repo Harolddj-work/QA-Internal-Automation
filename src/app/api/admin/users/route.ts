@@ -1,0 +1,89 @@
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
+
+export const runtime = "nodejs";
+
+export interface AdminManagedUser {
+  id: string;
+  email: string;
+  display_name: string | null;
+  role: "user" | "admin";
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  email_confirmed: boolean;
+  invited_at: string | null;
+  last_sign_in_at: string | null;
+}
+
+export async function GET(): Promise<Response> {
+  const auth = await requireApiAdminUser();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  try {
+    const supabaseAdmin = createSupabaseAdminClient();
+
+    const [{ data: profiles, error: profilesError }, { data: authUsersData, error: authListError }] =
+      await Promise.all([
+        supabaseAdmin
+          .from("profiles")
+          .select("id, email, display_name, role, is_active, created_at, updated_at")
+          .order("created_at", { ascending: false }),
+        supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+      ]);
+
+    if (profilesError) {
+      return Response.json(
+        { error: "Unable to load employee profiles." },
+        { status: 500, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
+    const authMetaById = new Map<
+      string,
+      {
+        email_confirmed: boolean;
+        invited_at: string | null;
+        last_sign_in_at: string | null;
+      }
+    >();
+
+    if (!authListError && authUsersData?.users) {
+      for (const authUser of authUsersData.users) {
+        authMetaById.set(authUser.id, {
+          email_confirmed: Boolean(authUser.email_confirmed_at ?? authUser.confirmed_at),
+          invited_at: authUser.invited_at ?? null,
+          last_sign_in_at: authUser.last_sign_in_at ?? null,
+        });
+      }
+    }
+
+    const users: AdminManagedUser[] = (profiles ?? []).map((row) => {
+      const authMeta = authMetaById.get(row.id);
+      return {
+        id: row.id,
+        email: row.email,
+        display_name: row.display_name ?? null,
+        role: row.role === "admin" ? "admin" : "user",
+        is_active: Boolean(row.is_active),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        email_confirmed: authMeta?.email_confirmed ?? true,
+        invited_at: authMeta?.invited_at ?? null,
+        last_sign_in_at: authMeta?.last_sign_in_at ?? null,
+      };
+    });
+
+    return Response.json(
+      { users },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  } catch {
+    return Response.json(
+      { error: "Unable to load employee directory." },
+      { status: 500, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+}

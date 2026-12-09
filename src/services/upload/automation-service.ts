@@ -1,0 +1,181 @@
+export type WorkflowStatus = "PASS" | "FAIL" | "FLAKY" | "CANNOT RUN";
+export type WorkflowStepStatus = "PASS" | "FAIL" | "ERROR";
+export type WorkflowDisposition =
+  | "EXECUTED"
+  | "PREFLIGHT_BLOCKED"
+  | "CONVERSION_BLOCKED"
+  | "PIPELINE_BLOCKED"
+  | "NOT_SELECTED"
+  | "ALREADY_PASSED";
+
+export interface WorkflowStepResult {
+  index: number;
+  status: WorkflowStepStatus;
+  detail: string;
+  evidence?: string;
+}
+
+export interface WorkflowAttemptResult {
+  attempt: 1 | 2 | 3;
+  status: WorkflowStepStatus;
+  actions: WorkflowStepResult[];
+  assertions: WorkflowStepResult[];
+  errors: string[];
+}
+
+export interface WorkflowCaseResult {
+  testCaseId: string;
+  sourceSheet: string;
+  sourceRow: number;
+  status: WorkflowStatus;
+  attempts: WorkflowAttemptResult[];
+  disposition: WorkflowDisposition;
+  actualResult: string;
+  remarks: string;
+}
+
+export interface WorkbookAutomationResult {
+  generatedAt: string;
+  counts: Record<WorkflowStatus, number>;
+  alreadyPassed: number;
+  cases: WorkflowCaseResult[];
+  outputFileName: string;
+  workbookUrl: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isWorkflowStatus(value: unknown): value is WorkflowStatus {
+  return value === "PASS" || value === "FAIL" || value === "FLAKY" || value === "CANNOT RUN";
+}
+
+function parseStepResult(value: unknown): WorkflowStepResult {
+  if (!isRecord(value)
+    || typeof value.index !== "number"
+    || !Number.isInteger(value.index)
+    || !["PASS", "FAIL", "ERROR"].includes(String(value.status))
+    || typeof value.detail !== "string"
+    || (value.evidence !== undefined && typeof value.evidence !== "string")) {
+    throw new Error("Automation returned an invalid action or assertion result.");
+  }
+  return {
+    index: value.index,
+    status: value.status as WorkflowStepStatus,
+    detail: value.detail,
+    ...(typeof value.evidence === "string" ? { evidence: value.evidence } : {}),
+  };
+}
+
+function parseAttemptResult(value: unknown): WorkflowAttemptResult {
+  if (!isRecord(value)
+    || (value.attempt !== 1 && value.attempt !== 2 && value.attempt !== 3)
+    || !["PASS", "FAIL", "ERROR"].includes(String(value.status))
+    || !Array.isArray(value.actions)
+    || !Array.isArray(value.assertions)
+    || !Array.isArray(value.errors)
+    || !value.errors.every((error) => typeof error === "string")) {
+    throw new Error("Automation returned an invalid attempt result.");
+  }
+  return {
+    attempt: value.attempt as 1 | 2 | 3,
+    status: value.status as WorkflowStepStatus,
+    actions: value.actions.map(parseStepResult),
+    assertions: value.assertions.map(parseStepResult),
+    errors: value.errors,
+  };
+}
+
+function parseCaseResult(value: unknown): WorkflowCaseResult {
+  const dispositions: WorkflowDisposition[] = [
+    "EXECUTED",
+    "PREFLIGHT_BLOCKED",
+    "CONVERSION_BLOCKED",
+    "PIPELINE_BLOCKED",
+    "NOT_SELECTED",
+    "ALREADY_PASSED",
+  ];
+  if (!isRecord(value)
+    || typeof value.testCaseId !== "string"
+    || typeof value.sourceSheet !== "string"
+    || typeof value.sourceRow !== "number"
+    || !Number.isInteger(value.sourceRow)
+    || !isWorkflowStatus(value.status)
+    || !Array.isArray(value.attempts)
+    || !dispositions.includes(value.disposition as WorkflowDisposition)
+    || typeof value.actualResult !== "string"
+    || typeof value.remarks !== "string") {
+    throw new Error("Automation returned an invalid test case result.");
+  }
+  return {
+    testCaseId: value.testCaseId,
+    sourceSheet: value.sourceSheet,
+    sourceRow: value.sourceRow,
+    status: value.status,
+    attempts: value.attempts.map(parseAttemptResult),
+    disposition: value.disposition as WorkflowDisposition,
+    actualResult: value.actualResult,
+    remarks: value.remarks,
+  };
+}
+
+function parseAutomationResult(value: unknown): WorkbookAutomationResult {
+  const statuses: WorkflowStatus[] = ["PASS", "FAIL", "FLAKY", "CANNOT RUN"];
+  if (!isRecord(value)
+    || typeof value.generatedAt !== "string"
+    || typeof value.outputFileName !== "string"
+    || typeof value.workbookUrl !== "string"
+    || typeof value.alreadyPassed !== "number"
+    || !Array.isArray(value.cases)) {
+    throw new Error("Automation returned an invalid workflow summary.");
+  }
+  const counts = value.counts;
+  if (!isRecord(counts) || !statuses.every((status) => typeof counts[status] === "number")) {
+    throw new Error("Automation returned invalid outcome counts.");
+  }
+  return {
+    generatedAt: value.generatedAt,
+    outputFileName: value.outputFileName,
+    workbookUrl: value.workbookUrl,
+    counts: {
+      PASS: counts.PASS as number,
+      FAIL: counts.FAIL as number,
+      FLAKY: counts.FLAKY as number,
+      "CANNOT RUN": counts["CANNOT RUN"] as number,
+    },
+    alreadyPassed: value.alreadyPassed,
+    cases: value.cases.map(parseCaseResult),
+  };
+}
+
+export async function runWorkbookAutomation(
+  file: File,
+  allowedOrigins?: string,
+): Promise<WorkbookAutomationResult> {
+  const body = new FormData();
+  body.set("workbook", file);
+  if (allowedOrigins?.trim()) {
+    body.set("allowedOrigins", allowedOrigins.trim());
+  }
+
+  const response = await fetch("/api/automation", {
+    method: "POST",
+    body,
+  });
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error(`Automation returned an unreadable response (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok) {
+    const message = isRecord(payload) && typeof payload.error === "string"
+      ? payload.error
+      : `Automation failed with HTTP ${response.status}.`;
+    throw new Error(message);
+  }
+
+  return parseAutomationResult(payload);
+}

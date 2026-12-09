@@ -1,0 +1,218 @@
+"use client";
+
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileSpreadsheet,
+  RefreshCw,
+  XCircle,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { formatFileSize } from "@/services/upload";
+import type { ImportProcessingResult, ParsedWorkbookResult } from "@/types";
+
+export interface ImportSummaryBarProps {
+  fileName: string;
+  fileSize: number;
+  parsed: ParsedWorkbookResult;
+  result: ImportProcessingResult;
+  onSelectSheet: (sheetName: string) => void;
+  onReplaceFile: () => void;
+}
+
+export function ImportSummaryBar({
+  fileName,
+  fileSize,
+  parsed,
+  result,
+  onSelectSheet,
+  onReplaceFile,
+}: ImportSummaryBarProps) {
+  const { summary } = result;
+  const isCsv = parsed.format === "csv";
+  const hasMultipleSheets = !isCsv && parsed.sheetNames.length > 1;
+
+  const parseOutcome =
+    summary.errorCount > 0
+      ? {
+          label: "Parsed with Errors",
+          icon: XCircle,
+          className:
+            "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]",
+        }
+      : summary.warningCount > 0
+        ? {
+            label: "Parsed with Warnings",
+            icon: AlertTriangle,
+            className:
+              "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[var(--status-flaky-fg)]",
+          }
+        : {
+            label: "Parsed Successfully",
+            icon: CheckCircle2,
+            className:
+              "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[var(--status-pass-fg)]",
+          };
+
+  const ParseIcon = parseOutcome.icon;
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-5">
+        <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)]/70 pb-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <p
+                title={fileName}
+                className="truncate text-sm font-semibold text-[var(--text-primary)]"
+              >
+                {fileName}
+              </p>
+              <Badge variant="default">{parsed.format.toUpperCase()}</Badge>
+              <Badge variant="muted" className="tabular-nums">
+                {formatFileSize(fileSize)}
+              </Badge>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${parseOutcome.className}`}
+              >
+                <ParseIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                {parseOutcome.label}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
+              <span>
+                {summary.totalDataRecords} test case
+                {summary.totalDataRecords === 1 ? "" : "s"} imported
+              </span>
+              {!isCsv ? (
+                <>
+                  <span aria-hidden="true" className="text-[var(--text-muted)]">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--primary)]" aria-hidden="true" />
+                    Worksheet: {result.sheetName}
+                  </span>
+                </>
+              ) : null}
+              {summary.skippedEmptyRowCount > 0 ? (
+                <>
+                  <span aria-hidden="true" className="text-[var(--text-muted)]">
+                    ·
+                  </span>
+                  <span>
+                    {summary.skippedEmptyRowCount} empty row
+                    {summary.skippedEmptyRowCount === 1 ? "" : "s"} skipped
+                  </span>
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {hasMultipleSheets ? (
+              <div className="flex items-center gap-2">
+                <Label
+                  htmlFor="worksheet-select"
+                  className="text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  Worksheet
+                </Label>
+                <Select
+                  value={result.sheetName}
+                  onValueChange={onSelectSheet}
+                >
+                  <SelectTrigger
+                    id="worksheet-select"
+                    className="h-9 w-[190px]"
+                    aria-label="Select worksheet"
+                  >
+                    <SelectValue placeholder="Choose worksheet" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {parsed.sheetNames.map((name) => (
+                      <SelectItem key={name} value={name}>
+                        {name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onReplaceFile}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Replace File
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <SummaryStat
+            label="Total Imported"
+            value={summary.totalDataRecords}
+          />
+          <SummaryStat
+            label="Ready for Review"
+            value={summary.readyForReviewCount}
+            tone="pass"
+          />
+          <SummaryStat
+            label="Needs Clarification"
+            value={summary.incompleteCount}
+            tone="warning"
+          />
+          <SummaryStat
+            label="Invalid Cases"
+            value={summary.invalidCount}
+            tone="error"
+          />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SummaryStat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: "pass" | "warning" | "error";
+}) {
+  const valueColor =
+    tone === "pass"
+      ? "text-[var(--status-pass-fg)]"
+      : tone === "warning"
+        ? "text-[var(--status-flaky-fg)]"
+        : tone === "error"
+          ? "text-[var(--status-fail-fg)]"
+          : "text-[var(--text-primary)]";
+
+  return (
+    <div className="rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--surface-secondary)]/35 px-3.5 py-2.5">
+      <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
+      <p className={`mt-0.5 text-xl font-bold tabular-nums tracking-tight ${valueColor}`}>
+        {value}
+      </p>
+    </div>
+  );
+}

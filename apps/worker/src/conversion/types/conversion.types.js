@@ -1,0 +1,96 @@
+import { z } from "zod";
+export const LocatorSchema = z.object({
+    strategy: z.enum(["role", "label", "placeholder", "text", "testId", "css", "xpath"]),
+    value: z.string().min(1),
+    name: z.string().optional(),
+    exact: z.boolean().optional(),
+}).strict();
+export const MappingSourceSchema = z.enum(["DETERMINISTIC", "AI"]);
+const BaseAction = z.object({
+    description: z.string().min(1),
+    sourceStep: z.string().min(1).optional(),
+    /** Audit metadata; additive to the v4 contract and ignored by execution routing. */
+    mappingSource: MappingSourceSchema.optional(),
+});
+const BaseAssertion = z.object({
+    description: z.string().min(1),
+    sourceStep: z.string().min(1).optional(),
+    /** Audit metadata; additive to the v4 contract and ignored by execution routing. */
+    mappingSource: MappingSourceSchema.optional(),
+});
+export const ActionSchema = z.discriminatedUnion("type", [
+    BaseAction.extend({ type: z.literal("navigate"), url: z.string().min(1) }).strict(),
+    BaseAction.extend({ type: z.literal("click"), locator: LocatorSchema }).strict(),
+    BaseAction.extend({ type: z.literal("fill"), locator: LocatorSchema, value: z.string() }).strict(),
+    BaseAction.extend({ type: z.literal("select"), locator: LocatorSchema, value: z.string() }).strict(),
+    BaseAction.extend({ type: z.literal("check"), locator: LocatorSchema }).strict(),
+    BaseAction.extend({ type: z.literal("uncheck"), locator: LocatorSchema }).strict(),
+    BaseAction.extend({ type: z.literal("press"), locator: LocatorSchema, key: z.string().min(1) }).strict(),
+    BaseAction.extend({ type: z.literal("hover"), locator: LocatorSchema }).strict(),
+    BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
+    BaseAction.extend({
+        type: z.literal("sendMessage"),
+        message: z.string().min(1),
+        transport: z.enum(["webrtc", "text", "unknown"]),
+        interfaceHint: z.string().optional(),
+    }).strict(),
+    BaseAction.extend({ type: z.literal("expectResponse"), expectedText: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),
+    BaseAction.extend({ type: z.literal("unsupported"), reason: z.string().min(1), sourceStep: z.string().min(1) }).strict(),
+]);
+export const AssertionSchema = z.discriminatedUnion("type", [
+    BaseAssertion.extend({ type: z.literal("visible"), locator: LocatorSchema }).strict(),
+    BaseAssertion.extend({ type: z.literal("hidden"), locator: LocatorSchema }).strict(),
+    BaseAssertion.extend({ type: z.literal("text"), locator: LocatorSchema, expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),
+    BaseAssertion.extend({ type: z.literal("url"), expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),
+    BaseAssertion.extend({ type: z.literal("enabled"), locator: LocatorSchema }).strict(),
+    BaseAssertion.extend({ type: z.literal("disabled"), locator: LocatorSchema }).strict(),
+    BaseAssertion.extend({ type: z.literal("value"), locator: LocatorSchema, expected: z.string() }).strict(),
+    BaseAssertion.extend({
+        type: z.literal("conversationResponse"),
+        expectedText: z.string().min(1),
+        match: z.enum(["contains", "exact"]).default("contains"),
+    }).strict(),
+    BaseAssertion.extend({
+        type: z.literal("conversationBehavior"),
+        expectedBehavior: z.string().min(1),
+        evaluator: z.literal("semantic"),
+        evidence: z.literal("conversation_transcript"),
+        passCriteria: z.array(z.string().min(1)).min(1),
+        failCriteria: z.array(z.string().min(1)).min(1),
+    }).strict(),
+    BaseAssertion.extend({
+        type: z.literal("external"),
+        target: z.enum(["zendesk_api", "cognigy_api"]),
+        resource: z.string().min(1),
+        correlation: z.string().optional(),
+        operation: z.enum(["exists", "not_exists", "equals", "contains"]),
+        field: z.string().optional(),
+        expected: z.string().optional(),
+    }).strict(),
+]);
+export const VerificationRequirementSchema = z.object({
+    target: z.enum(["zendesk_api", "cognigy_api", "manual"]),
+    capability: z.enum([
+        "ticket_exists",
+        "protected_lookup_absent",
+        "handover_initiated",
+        "reference_value_verified",
+        "custom",
+    ]),
+    description: z.string().min(1),
+    expectedOutcome: z.string().min(1),
+    evidenceNeeded: z.string().min(1),
+    correlationStrategy: z.string().optional(),
+    status: z.literal("NEEDS_CLARIFICATION"),
+    clarificationQuestion: z.string().min(1),
+    blocking: z.literal(true),
+}).strict();
+export const PlannerResultSchema = z.object({
+    actions: z.array(ActionSchema),
+    assertions: z.array(AssertionSchema),
+    verificationRequirements: z.array(VerificationRequirementSchema),
+    unmappableSteps: z.array(z.object({ step: z.string().min(1), reason: z.string().min(1) }).strict()),
+    clarificationQuestions: z.array(z.string().min(1)),
+    notes: z.array(z.string()),
+}).strict();
+//# sourceMappingURL=conversion.types.js.map

@@ -1,0 +1,333 @@
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PlaywrightInstructionFileSchema } from "../../../../apps/worker/src/conversion/schemas/instruction.schema.ts";
+import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
+import { requireApiUser } from "@/lib/supabase/require-api-user";
+import type { ConversionStatus } from "@/services/upload/conversion-service";
+import { runWorkerCommand } from "@/services/upload/worker-command";
+
+export const runtime = "nodejs";
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+let artifactQueue: Promise<void> = Promise.resolve();
+
+type PipelineClassification =
+  | "READY_FOR_PLANNING"
+  | "NEEDS_MANUAL_REVIEW"
+  | "SKIPPED_ALREADY_PASSED";
+
+interface PipelineCase {
+  testCaseId: string;
+  sourceSheet: string;
+  sourceRow: number;
+  testScenario: string | null;
+  classification: PipelineClassification;
+  issues: Array<{ message: string }>;
+}
+
+interface PipelineResult {
+  totalTestCases: number;
+  readyForPlanning: number;
+  needsManualReview: number;
+  skippedAlreadyPassed: number;
+  cases: PipelineCase[];
+}
+
+interface ConversionReport {
+  convertedReady: number;
+  needsClarification: number;
+  unsupported: number;
+  invalid: number;
+  conversionErrors: number;
+  cases: Array<{
+    testCaseId: string;
+    sourceSheet: string;
+    sourceRow: number;
+    status: ConversionStatus;
+    clarificationQuestions: string[];
+  }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonNegativeInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(`Worker output has an invalid '${field}' value.`);
+  }
+  return value;
+}
+
+function parsePipelineCase(value: unknown): PipelineCase {
+  if (!isRecord(value)
+    || typeof value.testCaseId !== "string"
+    || typeof value.sourceSheet !== "string"
+    || typeof value.sourceRow !== "number"
+    || !Number.isInteger(value.sourceRow)
+    || !(typeof value.testScenario === "string" || value.testScenario === null)
+    || !["READY_FOR_PLANNING", "NEEDS_MANUAL_REVIEW", "SKIPPED_ALREADY_PASSED"].includes(String(value.classification))
+    || !Array.isArray(value.issues)) {
+    throw new Error("Pipeline CLI produced an invalid test case record.");
+  }
+
+  const issues = value.issues.map((issue) => {
+    if (!isRecord(issue) || typeof issue.message !== "string") {
+      throw new Error("Pipeline CLI produced an invalid validation issue.");
+    }
+    return { message: issue.message };
+  });
+
+  return {
+    testCaseId: value.testCaseId,
+    sourceSheet: value.sourceSheet,
+    sourceRow: value.sourceRow,
+    testScenario: value.testScenario,
+    classification: value.classification as PipelineClassification,
+    issues,
+  };
+}
+
+function parsePipelineResult(value: unknown): PipelineResult {
+  if (!isRecord(value) || !Array.isArray(value.cases)) {
+    throw new Error("Pipeline CLI produced an invalid summary file.");
+  }
+  return {
+    totalTestCases: nonNegativeInteger(value.totalTestCases, "totalTestCases"),
+    readyForPlanning: nonNegativeInteger(value.readyForPlanning, "readyForPlanning"),
+    needsManualReview: nonNegativeInteger(value.needsManualReview, "needsManualReview"),
+    skippedAlreadyPassed: nonNegativeInteger(value.skippedAlreadyPassed, "skippedAlreadyPassed"),
+    cases: value.cases.map(parsePipelineCase),
+  };
+}
+
+function isConversionStatus(value: unknown): value is ConversionStatus {
+  return value === "READY"
+    || value === "NEEDS_CLARIFICATION"
+    || value === "UNSUPPORTED"
+    || value === "INVALID"
+    || value === "CONVERSION_ERROR"
+    || value === "SKIPPED_ALREADY_PASSED";
+}
+
+function parseConversionReport(value: unknown): ConversionReport {
+  if (!isRecord(value) || !Array.isArray(value.cases)) {
+    throw new Error("Conversion CLI produced an invalid report file.");
+  }
+
+  const cases = value.cases.map((item) => {
+    if (!isRecord(item)
+      || typeof item.testCaseId !== "string"
+      || typeof item.sourceSheet !== "string"
+      || typeof item.sourceRow !== "number"
+      || !Number.isInteger(item.sourceRow)
+      || !isConversionStatus(item.status)
+      || !Array.isArray(item.clarificationQuestions)
+      || !item.clarificationQuestions.every((question) => typeof question === "string")) {
+      throw new Error("Conversion CLI produced an invalid test case report.");
+    }
+    return {
+      testCaseId: item.testCaseId,
+      sourceSheet: item.sourceSheet,
+      sourceRow: item.sourceRow,
+      status: item.status,
+      clarificationQuestions: item.clarificationQuestions,
+    };
+  });
+
+  return {
+    convertedReady: nonNegativeInteger(value.convertedReady, "convertedReady"),
+    needsClarification: nonNegativeInteger(value.needsClarification, "needsClarification"),
+    unsupported: nonNegativeInteger(value.unsupported, "unsupported"),
+    invalid: nonNegativeInteger(value.invalid, "invalid"),
+    conversionErrors: nonNegativeInteger(value.conversionErrors, "conversionErrors"),
+    cases,
+  };
+}
+
+async function readJsonFile(filePath: string): Promise<unknown> {
+  return JSON.parse(await readFile(filePath, "utf8")) as unknown;
+}
+
+function sourceKey(testCase: Pick<PipelineCase, "testCaseId" | "sourceSheet" | "sourceRow">): string {
+  return `${testCase.sourceSheet}\u0000${testCase.testCaseId}\u0000${testCase.sourceRow}`;
+}
+
+function withArtifactLock<T>(operation: () => Promise<T>): Promise<T> {
+  const result = artifactQueue.then(operation);
+  artifactQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const auth = await requireApiUser();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  let formData: FormData;
+  try {
+    formData = await request.formData();
+  } catch {
+    return Response.json(
+      { error: "Submit the workbook as multipart form data." },
+      { status: 400 },
+    );
+  }
+
+  if (formData.has("userId") || formData.has("user_id")) {
+    return Response.json(
+      { error: "Client-supplied user identifiers are not permitted." },
+      { status: 400 },
+    );
+  }
+
+  const upload = formData.get("workbook");
+
+  if (!(upload instanceof File)) {
+    return Response.json(
+      { error: "Upload an .xlsx workbook to continue." },
+      { status: 400 },
+    );
+  }
+  if (!upload.name.toLocaleLowerCase().endsWith(".xlsx")) {
+    return Response.json(
+      { error: "The pipeline currently accepts .xlsx workbooks only." },
+      { status: 415 },
+    );
+  }
+  if (upload.size === 0) {
+    return Response.json(
+      { error: "The selected workbook is empty." },
+      { status: 400 },
+    );
+  }
+  if (upload.size > MAX_UPLOAD_BYTES) {
+    return Response.json(
+      { error: "The workbook exceeds the 10 MB upload limit." },
+      { status: 413 },
+    );
+  }
+
+  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "qa-workbench-"));
+  const conversionRunId = randomUUID();
+  const safeUploadName = path.basename(upload.name.replace(/\\/g, "/"))
+    .replace(/[<>:"|?*\x00-\x1f]/g, "_");
+  const workbookBaseName = path.basename(safeUploadName, path.extname(safeUploadName));
+  const workbookPath = path.join(temporaryDirectory, "upload.xlsx");
+  const temporaryPipelineDirectory = path.join(temporaryDirectory, "pipeline");
+  const workerDirectory = path.join(process.cwd(), "apps", "worker");
+  const userConversionRoot = buildUserScopedArtifactBase(
+    workerDirectory,
+    "conversions",
+    auth.user.id,
+    conversionRunId,
+  );
+  const pipelineArtifactsDirectory = path.join(userConversionRoot, "pipeline");
+  const conversionArtifactsDirectory = path.join(userConversionRoot, "conversion");
+  const temporaryPipelineJsonPath = path.join(temporaryPipelineDirectory, "upload.pipeline.json");
+  const temporaryPipelineWorkbookPath = path.join(temporaryPipelineDirectory, "upload.pipeline.xlsx");
+  const pipelineJsonPath = path.join(
+    pipelineArtifactsDirectory,
+    `${workbookBaseName || "workbook"}.pipeline.json`,
+  );
+  const pipelineWorkbookPath = path.join(
+    pipelineArtifactsDirectory,
+    `${workbookBaseName || "workbook"}.pipeline.xlsx`,
+  );
+  const conversionReportPath = path.join(
+    conversionArtifactsDirectory,
+    `${path.basename(pipelineJsonPath, ".pipeline.json")}.conversion-report.json`,
+  );
+  const instructionFilePath = path.join(
+    conversionArtifactsDirectory,
+    `${path.basename(pipelineJsonPath, ".pipeline.json")}.playwright-instructions.json`,
+  );
+
+  try {
+    await writeFile(workbookPath, new Uint8Array(await upload.arrayBuffer()));
+    const { pipeline, conversion, instructionCases } = await withArtifactLock(async () => {
+      await runWorkerCommand("pipeline", [workbookPath, temporaryPipelineDirectory]);
+      await mkdir(pipelineArtifactsDirectory, { recursive: true });
+      await mkdir(conversionArtifactsDirectory, { recursive: true });
+      await copyFile(temporaryPipelineJsonPath, pipelineJsonPath);
+      await copyFile(temporaryPipelineWorkbookPath, pipelineWorkbookPath);
+      const pipelineResult = parsePipelineResult(await readJsonFile(pipelineJsonPath));
+
+      await runWorkerCommand("conversion", [pipelineJsonPath, conversionArtifactsDirectory]);
+      const conversionResult = parseConversionReport(await readJsonFile(conversionReportPath));
+      const instructionFile = PlaywrightInstructionFileSchema.parse(
+        await readJsonFile(instructionFilePath),
+      );
+      return {
+        pipeline: pipelineResult,
+        conversion: conversionResult,
+        instructionCases: new Map(
+          instructionFile.testCases.map((testCase) => [sourceKey(testCase), testCase]),
+        ),
+      };
+    });
+    const conversionCases = new Map(
+      conversion.cases.map((testCase) => [sourceKey(testCase), testCase]),
+    );
+
+    const testCases = pipeline.cases.map((testCase) => {
+      const convertedCase = conversionCases.get(sourceKey(testCase));
+      const instructionCase = instructionCases.get(sourceKey(testCase));
+      if (testCase.classification === "READY_FOR_PLANNING" && !convertedCase) {
+        throw new Error(`Conversion report is missing case '${testCase.testCaseId}'.`);
+      }
+      if (convertedCase?.status === "READY" && !instructionCase) {
+        throw new Error(`Playwright instructions are missing READY case '${testCase.testCaseId}'.`);
+      }
+
+      return {
+        testCaseId: testCase.testCaseId,
+        sourceSheet: testCase.sourceSheet,
+        sourceRow: testCase.sourceRow,
+        scenario: testCase.testScenario,
+        status: convertedCase?.status
+          ?? (testCase.classification === "SKIPPED_ALREADY_PASSED"
+            ? "SKIPPED_ALREADY_PASSED" as const
+            : "NEEDS_CLARIFICATION" as const),
+        clarificationQuestions: convertedCase?.clarificationQuestions
+          ?? testCase.issues.map((issue) => issue.message),
+        actions: instructionCase?.actions ?? [],
+        assertions: instructionCase?.assertions ?? [],
+      };
+    });
+
+    return Response.json({
+      sourceFileName: upload.name,
+      pipeline: {
+        totalTestCases: pipeline.totalTestCases,
+        readyForPlanning: pipeline.readyForPlanning,
+        needsManualReview: pipeline.needsManualReview,
+        skippedAlreadyPassed: pipeline.skippedAlreadyPassed,
+      },
+      summary: {
+        convertedReady: conversion.convertedReady,
+        needsClarification: conversion.needsClarification,
+        unsupported: conversion.unsupported,
+        invalid: conversion.invalid,
+        conversionErrors: conversion.conversionErrors,
+      },
+      testCases,
+    });
+  } catch (error) {
+    console.error("Workbook pipeline/conversion failed:", error);
+    return Response.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "The workbook could not be converted.",
+      },
+      { status: 500 },
+    );
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+}
