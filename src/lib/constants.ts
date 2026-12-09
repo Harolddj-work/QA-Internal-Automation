@@ -5,6 +5,7 @@ export const APP_ROUTES = {
   dashboard: "/dashboard",
   upload: "/upload",
   history: "/history",
+  projects: "/projects",
   settings: "/settings",
   admin: "/admin",
   login: "/login",

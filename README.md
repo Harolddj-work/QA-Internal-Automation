@@ -336,8 +336,80 @@ npm run start
 
 Build the API workspace:
 
+<<<<<<< HEAD
 ```powershell
 npm run build:api
+=======
+## Upload-to-Automation Workflow
+
+In **Projects**, create a named project or open one you already have access to. Add teammates by their existing workbench email addresses, then select **Upload Workbook**. Run the server-side pipeline and review the generated plans. **Proceed with Automation** converts eligible instructions, executes approved browser cases, and writes the results into a new workbook. Open the project to review its activity, download results, and check token usage.
+
+Browser execution remains guarded by worker configuration. Set `QA_ALLOWED_ORIGINS` to the exact authorized HTTP(S) origins used by the tests. The worker also requires `QA_ALLOW_REPEAT=1` before it will perform its three-attempt execution policy; enable this only when repeated test actions are authorized in the target environment. Missing or invalid settings are reported as `CANNOT RUN` outcomes rather than bypassed.
+
+---
+
+## Visual Theme & Asset Requirement
+
+The design system is built around a deep midnight-teal and emerald palette accented sparingly with luminous gold:
+
+- **Midnight background:** `#071714` (`--bg-midnight`)
+- **Deep background:** `#050E0C` (`--bg-deep`)
+- **Elevated surface:** `#12231F` (`--surface-elevated`)
+- **Secondary surface:** `#172D26` (`--surface-secondary`)
+- **Emerald accent:** `#10382F` (`--accent-emerald`)
+- **Border:** `#31443D` (`--border-subtle`)
+- **Primary / light gold:** `#D9B45B` / `#E8CB83` (`--gold-primary`, `--gold-light`)
+- **Semantic status tokens:** `PASS`, `FAIL`, `FLAKY`, `CANNOT_RUN`, `RUNNING`, `COMPLETED`, `FAILED`, `QUEUED` (always paired with text labels and icons, never color alone)
+
+### Hero Background Asset
+
+- Expected location: `public/images/background-hero.webp`
+- Used by `.workbench-hero-bg` in `src/app/globals.css` for the login layout (`src/app/login/layout.tsx`) and dashboard hero banner (`src/features/dashboard/workbench-overview.tsx`), layered beneath a dark gradient overlay for readable contrast.
+- Dense tables, forms, logs, and dialogs use solid dark-teal surfaces rather than the background image.
+- **Note:** No background image file was accessible in the repository environment during Task 1; place the supplied hero image at `public/images/background-hero.webp` so it renders without changing any code.
+
+---
+
+## Project Structure
+
+```text
+playwright-automation-workbench/
+├── public/
+│   └── images/                 # Place background-hero.webp here
+├── src/
+│   ├── app/
+│   │   ├── (workbench)/        # Shared workbench shell route group
+│   │   │   ├── dashboard/      # Minimal Task 1 foundation overview
+│   │   │   ├── upload/         # Route stub for future Excel upload task
+│   │   │   ├── history/        # Route stub for future run history & [runId]
+│   │   │   └── layout.tsx
+│   │   ├── login/              # Separate unauthenticated layout & route stub
+│   │   ├── layout.tsx          # Root metadata, dark theme, tooltip provider
+│   │   ├── page.tsx            # Redirects / -> /dashboard
+│   │   └── globals.css         # Design tokens, hero background, reduced-motion
+│   ├── components/
+│   │   ├── layout/             # WorkbenchShell, PageContainer, PageHeader
+│   │   └── ui/                 # Button, IconButton, Card, Badge, StatusBadge,
+│   │                           # Input, Label, Select, Dialog, Alert, Progress,
+│   │                           # Skeleton, Tooltip
+│   ├── features/
+│   │   ├── dashboard/          # Task 1 foundation overview component
+│   │   ├── upload/             # Reserved for Excel upload & SheetJS parsing
+│   │   ├── execution/          # Reserved for simulated & future worker runner
+│   │   ├── history/            # Reserved for run history & result exports
+│   │   └── auth/               # Reserved for demo login & auth config UI
+│   ├── services/               # Typed service interfaces (Workbook, Execution,
+│   │                           # RunHistory, AuthConfig)
+│   ├── mocks/                  # Reserved for future seeded data & scenarios
+│   ├── types/                  # Shared domain models (TestCase, AutomationRun, etc.)
+│   └── lib/                    # cn(), constants, status metadata, safe env config
+├── .env.example
+├── components.json
+├── eslint.config.mjs
+├── next.config.ts
+├── postcss.config.mjs
+└── tsconfig.json
+>>>>>>> origin/ryan
 ```
 
 ## Worker CLI Commands

@@ -87,7 +87,7 @@ function parseAttemptResult(value: unknown): WorkflowAttemptResult {
   };
 }
 
-function parseCaseResult(value: unknown): WorkflowCaseResult {
+export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
   const dispositions: WorkflowDisposition[] = [
     "EXECUTED",
     "PREFLIGHT_BLOCKED",
@@ -145,16 +145,18 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
       "CANNOT RUN": counts["CANNOT RUN"] as number,
     },
     alreadyPassed: value.alreadyPassed,
-    cases: value.cases.map(parseCaseResult),
+    cases: value.cases.map(parseWorkflowCaseResult),
   };
 }
 
 export async function runWorkbookAutomation(
   file: File,
+  projectId: string,
   allowedOrigins?: string,
 ): Promise<WorkbookAutomationResult> {
   const body = new FormData();
   body.set("workbook", file);
+  body.set("projectId", projectId);
   if (allowedOrigins?.trim()) {
     body.set("allowedOrigins", allowedOrigins.trim());
   }

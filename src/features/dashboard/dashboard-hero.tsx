@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { History, Upload } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { APP_ROUTES } from "@/lib/constants";
 
@@ -17,20 +17,13 @@ export function DashboardHero() {
           QA Automation Workbench
         </h1>
         <p className="text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base">
-          Upload your test cases, prepare them for automation, run supported
-          browser tests, and review the results.
+          Create or open a project to upload test cases, run supported browser tests, and review the results.
         </p>
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <Button asChild>
-            <Link href={APP_ROUTES.upload}>
-              <Upload className="h-4 w-4" aria-hidden="true" />
-              Upload Test Cases
-            </Link>
-          </Button>
-          <Button variant="secondary" asChild>
-            <Link href={APP_ROUTES.history}>
-              <History className="h-4 w-4" aria-hidden="true" />
-              View History
+            <Link href={APP_ROUTES.projects}>
+              <FolderOpen className="h-4 w-4" aria-hidden="true" />
+              Open Projects
             </Link>
           </Button>
         </div>

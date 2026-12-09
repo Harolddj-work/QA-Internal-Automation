@@ -62,7 +62,7 @@ export async function requireApiUser(options?: {
       getProfile: async (userId) => {
         const { data, error } = await supabase
           .from("profiles")
-          .select("id, email, display_name, role, is_active")
+          .select("id, email, display_name, role, is_active, must_change_password")
           .eq("id", userId)
           .maybeSingle();
         return { profile: data, error };

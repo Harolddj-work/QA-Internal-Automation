@@ -98,9 +98,10 @@ export function AdminWorkbench() {
   const [inviteDisplayName, setInviteDisplayName] = React.useState("");
   const [isInviting, setIsInviting] = React.useState(false);
   const [inviteFeedback, setInviteFeedback] = React.useState<{
-    kind: "success" | "error";
+    kind: "success" | "warning" | "error";
     message: string;
   } | null>(null);
+  const [temporaryPassword, setTemporaryPassword] = React.useState<string | null>(null);
 
   const [managementFeedback, setManagementFeedback] = React.useState<{
     kind: "success" | "error";
@@ -233,6 +234,7 @@ export function AdminWorkbench() {
     inviteLockRef.current = true;
     setIsInviting(true);
     setInviteFeedback(null);
+    setTemporaryPassword(null);
 
     try {
       const result = await inviteEmployee({
@@ -241,7 +243,8 @@ export function AdminWorkbench() {
       });
       setInviteEmail("");
       setInviteDisplayName("");
-      setInviteFeedback({ kind: "success", message: result.message });
+      setInviteFeedback({ kind: result.emailSent ? "success" : "warning", message: result.message });
+      setTemporaryPassword(result.temporaryPassword);
       await refreshAdminData();
     } catch (error) {
       setInviteFeedback({
@@ -350,7 +353,7 @@ export function AdminWorkbench() {
           {inviteFeedback ? (
             <Alert
               variant={
-                inviteFeedback.kind === "success" ? "emerald" : "destructive"
+                inviteFeedback.kind === "success" ? "emerald" : inviteFeedback.kind === "warning" ? "warning" : "destructive"
               }
             >
               {inviteFeedback.kind === "success" ? (
@@ -361,10 +364,23 @@ export function AdminWorkbench() {
               <AlertTitle>
                 {inviteFeedback.kind === "success"
                   ? "Invitation Sent"
+                  : inviteFeedback.kind === "warning" ? "Account Created"
                   : "Invitation Error"}
               </AlertTitle>
               <AlertDescription>{inviteFeedback.message}</AlertDescription>
             </Alert>
+          ) : null}
+
+          {temporaryPassword ? (
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-3">
+              <Label htmlFor="employee-temporary-password">Temporary password</Label>
+              <Input id="employee-temporary-password" value={temporaryPassword} readOnly
+                autoComplete="off" className="font-mono" onFocus={(event) => event.currentTarget.select()} />
+              <p className="text-xs text-[var(--text-secondary)]">
+                Share this password privately. The employee must replace it at first sign-in.
+              </p>
+              <Button type="button" variant="outline" size="sm" onClick={() => setTemporaryPassword(null)}>Hide Password</Button>
+            </div>
           ) : null}
 
           <form
@@ -555,7 +571,7 @@ export function AdminWorkbench() {
                             >
                               {employee.is_active ? "Active" : "Inactive"}
                             </Badge>
-                            {!employee.email_confirmed ? (
+                            {(!employee.email_confirmed || employee.must_change_password) ? (
                               <Badge variant="gold">Pending Invite</Badge>
                             ) : null}
                           </div>
@@ -565,7 +581,7 @@ export function AdminWorkbench() {
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            {!employee.email_confirmed && employee.is_active ? (
+                            {(!employee.email_confirmed || employee.must_change_password) && employee.is_active ? (
                               <Button
                                 type="button"
                                 variant="outline"

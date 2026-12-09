@@ -554,4 +554,23 @@ describe("Admin User Management, Invitations, and Audit Security (Task 2.6, mock
     assert.equal(capturedRedirect, "https://qa.company.example/login");
     assert.equal(audits[1]?.action, "user.invitation_resent");
   });
+
+  it("resends a setup link while an employee still has a temporary password", async () => {
+    const redirectTo = "https://qa.company.example/auth/confirm";
+    const result = await executeResendInvite({
+      findProfileById: async () => ({
+        profile: makeProfile({ id: USER_ID, email: "pending@company.example", must_change_password: true }),
+        error: null,
+      }),
+      getAuthUserById: async () => assert.fail("Temporary-password status controls this invitation."),
+      inviteUserByEmail: async () => assert.fail("Expected the password setup email."),
+      sendSetupEmail: async (email, destination) => {
+        assert.equal(email, "pending@company.example");
+        assert.equal(destination, redirectTo);
+        return { error: null };
+      },
+      writeAuditLog: async (entry) => assert.equal(entry.action, "user.invitation_resent"),
+    }, { actorId: ADMIN_ID, targetUserId: USER_ID, redirectTo });
+    assert.deepEqual(result, { ok: true, email: "pending@company.example" });
+  });
 });

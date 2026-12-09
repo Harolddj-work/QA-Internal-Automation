@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { APP_ROUTES } from "@/lib/constants";
 import { getSupabasePublicConfig } from "@/lib/env";
 import { executeInviteConfirm } from "@/lib/supabase/invite-confirm-core";
+import { makePasswordSetupCookie, PASSWORD_SETUP_COOKIE } from "@/lib/supabase/password-setup-session";
 
 export const runtime = "nodejs";
 
@@ -17,7 +18,7 @@ function buildSecureRedirect(
   requestUrl: string,
   cookiesToApply: CookieToApply[],
 ): NextResponse {
-  const redirectResponse = NextResponse.redirect(new URL(targetPath, requestUrl));
+  const redirectResponse = NextResponse.redirect(new URL(targetPath, requestUrl), 303);
   for (const cookie of cookiesToApply) {
     redirectResponse.cookies.set(cookie.name, cookie.value, cookie.options);
   }
@@ -26,7 +27,7 @@ function buildSecureRedirect(
   return redirectResponse;
 }
 
-export async function GET(request: NextRequest): Promise<NextResponse> {
+async function confirm(request: NextRequest, tokenHash: string | null, type: string | null): Promise<NextResponse> {
   let url: string;
   let publishableKey: string;
   try {
@@ -53,9 +54,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     },
   });
 
-  // Intentionally read only token_hash and type; never trust query-supplied roles, user IDs, or external redirects.
-  const tokenHash = request.nextUrl.searchParams.get("token_hash");
-  const type = request.nextUrl.searchParams.get("type");
+  let accessToken: string | undefined;
 
   const decision = await executeInviteConfirm(
     {
@@ -64,6 +63,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           token_hash: hash,
           type: otpType,
         });
+        accessToken = data.session?.access_token;
         return {
           user: data.user ? { id: data.user.id } : null,
           error: error
@@ -89,5 +89,26 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     { tokenHash, type },
   );
 
-  return buildSecureRedirect(decision.redirectTo, request.url, pendingCookies);
+  const response = buildSecureRedirect(decision.redirectTo, request.url, pendingCookies);
+  if (decision.ok && accessToken) {
+    const setup = makePasswordSetupCookie(accessToken);
+    if (setup) response.cookies.set(PASSWORD_SETUP_COOKIE, setup.value, {
+      httpOnly: true, sameSite: "lax", secure: request.nextUrl.protocol === "https:",
+      path: "/set-password", maxAge: setup.maxAge,
+    });
+  }
+  return response;
+}
+
+export async function GET(request: NextRequest) {
+  return confirm(request, request.nextUrl.searchParams.get("token_hash"), request.nextUrl.searchParams.get("type"));
+}
+
+export async function POST(request: NextRequest) {
+  if (request.headers.get("origin") !== request.nextUrl.origin) {
+    return new NextResponse("Invalid confirmation request.", { status: 403 });
+  }
+  const form = await request.formData().catch(() => null);
+  const token = form?.get("token_hash");
+  return confirm(request, typeof token === "string" ? token : null, "recovery");
 }

@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { createUsageRecorder } from "./usage.js";
 import { LocatorSchema, PlannerResultSchema, type MappingSource, type PlannerResult } from "../types/conversion.types.js";
 
 const SYSTEM_PROMPT = `You are a senior QA automation architect. Convert one supplied test case into a deterministic, source-traceable execution plan for a separate QA worker. Return one JSON object only.
@@ -652,6 +653,7 @@ export async function planTestCase(input: PlannerInput): Promise<PlannerResult> 
   if (!model) throw new Error("OPENAI_MODEL is not configured in apps/worker/.env");
 
   const client = new OpenAI({ apiKey });
+  const recordUsage = createUsageRecorder();
   const response = await client.chat.completions.create({
     model,
     response_format: { type: "json_object" },
@@ -660,6 +662,7 @@ export async function planTestCase(input: PlannerInput): Promise<PlannerResult> 
       { role: "user", content: JSON.stringify(input) },
     ],
   });
+  await recordUsage(response);
   const content = response.choices[0]?.message.content;
   if (!content) throw new PlannerOutputError(`AI returned an empty response for ${input.testCaseId}`);
 
