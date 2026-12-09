@@ -94,13 +94,17 @@ export async function writeback(original: string, resultFile: string, output: st
 export interface WorkflowInput {
     original: string;
     outputDir?: string;
+
     existing?: {
         pipeline: string;
         instructions: string;
         report: string;
     };
+
     progress?: (message: string) => void;
+    env?: NodeJS.ProcessEnv;
 }
+
 export async function runWorkflow(input: WorkflowInput) {
     const { original, existing } = input;
     const progress = input.progress ?? (() => { });

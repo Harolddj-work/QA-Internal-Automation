@@ -81,7 +81,11 @@ function extractWorkbookOrigins(parsed: ParsedWorkbookResult): string[] {
   return Array.from(originSet);
 }
 
-export function WorkbookUploadWorkbench() {
+type WorkbookUploadWorkbenchProps = {
+  projectId: string;
+};
+
+export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchProps) {
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [selectedFileMeta, setSelectedFileMeta] = React.useState<{
     name: string;
@@ -170,12 +174,18 @@ export function WorkbookUploadWorkbench() {
 
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
+    if (!projectId.trim()) {
+      setAutomationError("Select a project before running automation.");
+      return;
+    }
     setIsReportMinimized(true);
     setIsAutomating(true);
     setAutomationError(null);
     setAutomationResult(null);
     try {
-      setAutomationResult(await runWorkbookAutomation(selectedFile, allowedOrigins));
+      setAutomationResult(
+        await runWorkbookAutomation(selectedFile, allowedOrigins, projectId),
+      );
     } catch (error) {
       setAutomationError(
         error instanceof Error ? error.message : "Test execution failed.",
@@ -183,7 +193,7 @@ export function WorkbookUploadWorkbench() {
     } finally {
       setIsAutomating(false);
     }
-  }, [selectedFile, allowedOrigins, isAutomating, isConverting]);
+  }, [selectedFile, allowedOrigins, projectId, isAutomating, isConverting]);
 
   const runFileImport = React.useCallback(async (file: File) => {
     setSelectedFile(file);
