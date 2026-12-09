@@ -75,11 +75,12 @@ export async function proxy(request: NextRequest) {
 
   let profileStatus: RouteProfileStatus = "unauthenticated";
   let role: "admin" | "user" | null = null;
+  let mustChangePassword = false;
 
   if (!userError && user) {
     const { data: profile, error: profileError } = await supabase
       .from("profiles")
-      .select("role, is_active")
+      .select("role, is_active, must_change_password")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -92,6 +93,7 @@ export async function proxy(request: NextRequest) {
     } else {
       profileStatus = "active";
       role = profile.role === "admin" ? "admin" : "user";
+      mustChangePassword = profile.must_change_password === true;
     }
   }
 
@@ -99,6 +101,7 @@ export async function proxy(request: NextRequest) {
     pathname,
     profileStatus,
     role,
+    mustChangePassword,
   });
 
   if (decision.shouldSignOut) {

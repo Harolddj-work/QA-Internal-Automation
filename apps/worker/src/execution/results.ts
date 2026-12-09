@@ -1,4 +1,5 @@
 import type { ScreenshotEvidence } from "./screenshots.js";
+import { MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.ts";
 export interface SourceIdentity {
     testCaseId: string;
     sourceSheet: string;
@@ -13,7 +14,7 @@ export interface StepResult {
     evidence?: string;
 }
 export interface AttemptResult extends SourceIdentity {
-    attempt: 1 | 2 | 3;
+    attempt: AttemptNumber;
     startedAt: string;
     finishedAt: string;
     status: StepStatus;
@@ -53,10 +54,12 @@ export function identity(item: SourceIdentity): SourceIdentity {
     return { testCaseId: item.testCaseId, sourceSheet: item.sourceSheet, sourceRow: item.sourceRow };
 }
 export function classify(attempts: readonly AttemptResult[]): CaseStatus {
-    if (attempts.some(a => a.status === "ERROR") || attempts.length !== 3)
+    if (!attempts.length || attempts.some(a => a.status === "ERROR"))
         return "CANNOT RUN";
     const passes = attempts.filter(a => a.status === "PASS").length;
-    return passes === 3 ? "PASS" : passes === 0 ? "FAIL" : "FLAKY";
+    if (passes === attempts.length) return "PASS";
+    if (passes > 0) return "FLAKY";
+    return attempts.length === MAX_ATTEMPTS ? "FAIL" : "CANNOT RUN";
 }
 export function blocked(item: SourceIdentity, disposition: Exclude<CaseResult["disposition"], "EXECUTED" | "ALREADY_PASSED">, reason: string): CaseResult {
     return { ...identity(item), status: "CANNOT RUN", attempts: [], disposition, actualResult: "Not executed.", remarks: reason };
@@ -72,5 +75,5 @@ export function summarize(item: SourceIdentity, attempts: AttemptResult[]): Case
     const checks = attempts.reduce((n, a) => n + a.assertions.filter(s => s.status === "PASS").length, 0);
     return { ...identity(item), status, attempts, disposition: "EXECUTED",
         actualResult: `${sequence || "No completed attempts"}. ${checks} assertion checks passed across ${attempts.length} attempt(s).${observed.length ? " Observations: " + observed.join(" | ") : ""}`,
-        remarks: status === "PASS" ? "" : `${[...new Set(details)].join(" | ") || "Execution did not produce three valid outcomes."} | ${status === "FAIL" ? "Review expected and observed UI state." : status === "FLAKY" ? "Investigate timing, test data and environment stability." : "Resolve execution/preflight error before rerunning."}` };
+        remarks: status === "PASS" ? "" : `${[...new Set(details)].join(" | ") || "Execution ended without a successful attempt."} | ${status === "FAIL" ? "Review expected and observed UI state." : status === "FLAKY" ? "Investigate timing, test data and environment stability." : "Resolve execution/preflight error before rerunning."}` };
 }

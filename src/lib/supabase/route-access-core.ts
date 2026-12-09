@@ -54,6 +54,7 @@ export function evaluateProxyAccess(input: {
   pathname: string;
   profileStatus: RouteProfileStatus;
   role: "admin" | "user" | null;
+  mustChangePassword?: boolean;
 }): ProxyAccessDecision {
   if (isAuthCallbackRoute(input.pathname)) {
     return { action: "next", shouldSignOut: false };
@@ -101,6 +102,10 @@ export function evaluateProxyAccess(input: {
         };
   }
 
+  if (input.mustChangePassword && input.pathname !== WORKBENCH_ROUTE_PATHS.setPassword) {
+    return { action: "redirect", location: WORKBENCH_ROUTE_PATHS.setPassword, shouldSignOut: false };
+  }
+
   if (onLogin || input.pathname === WORKBENCH_ROUTE_PATHS.root) {
     return {
       action: "redirect",
@@ -127,6 +132,8 @@ export function evaluateServerPageAccess(input: {
   status: "authenticated" | "unauthenticated" | "inactive" | "profile-missing" | "error";
   role?: "admin" | "user" | null;
   requireAdmin?: boolean;
+  mustChangePassword?: boolean;
+  allowPasswordSetup?: boolean;
 }): ServerPageAccessDecision {
   if (input.status === "unauthenticated") {
     return { allow: false, redirectTo: WORKBENCH_ROUTE_PATHS.login };
@@ -148,6 +155,9 @@ export function evaluateServerPageAccess(input: {
       allow: false,
       redirectTo: `${WORKBENCH_ROUTE_PATHS.login}?reason=profile-error`,
     };
+  }
+  if (input.mustChangePassword && !input.allowPasswordSetup) {
+    return { allow: false, redirectTo: WORKBENCH_ROUTE_PATHS.setPassword };
   }
   if (input.requireAdmin && input.role !== "admin") {
     return { allow: false, redirectTo: WORKBENCH_ROUTE_PATHS.dashboard };

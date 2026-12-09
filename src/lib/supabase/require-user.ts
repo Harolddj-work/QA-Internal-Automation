@@ -10,6 +10,7 @@ import type { AuthProfile, UserRole } from "@/types";
 export interface AuthenticatedUserContext {
   user: User;
   profile: AuthProfile;
+  mustChangePassword: boolean;
 }
 
 export type VerifiedSessionLookup =
@@ -17,6 +18,7 @@ export type VerifiedSessionLookup =
       status: "authenticated";
       user: User;
       profile: AuthProfile;
+      mustChangePassword: boolean;
     }
   | {
       status: "unauthenticated";
@@ -84,7 +86,7 @@ export async function getVerifiedUserContext(): Promise<VerifiedSessionLookup> {
 
   const { data: profileRow, error: profileError } = await supabase
     .from("profiles")
-    .select("id, email, display_name, role, is_active")
+    .select("id, email, display_name, role, is_active, must_change_password")
     .eq("id", user.id)
     .maybeSingle();
 
@@ -108,6 +110,7 @@ export async function getVerifiedUserContext(): Promise<VerifiedSessionLookup> {
     status: "authenticated",
     user,
     profile,
+    mustChangePassword: profileRow.must_change_password === true,
   };
 }
 
@@ -117,6 +120,7 @@ export async function getVerifiedUserContext(): Promise<VerifiedSessionLookup> {
  */
 export async function requireUser(options?: {
   requireAdmin?: boolean;
+  allowPasswordSetup?: boolean;
 }): Promise<AuthenticatedUserContext> {
   const result = await getVerifiedUserContext();
 
@@ -124,6 +128,8 @@ export async function requireUser(options?: {
     status: result.status,
     role: result.status === "authenticated" ? result.profile.role : null,
     requireAdmin: options?.requireAdmin,
+    mustChangePassword: result.status === "authenticated" && result.mustChangePassword,
+    allowPasswordSetup: options?.allowPasswordSetup,
   });
 
   if (!decision.allow) {
@@ -137,6 +143,7 @@ export async function requireUser(options?: {
   return {
     user: result.user,
     profile: result.profile,
+    mustChangePassword: result.mustChangePassword,
   };
 }
 

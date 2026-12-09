@@ -81,11 +81,7 @@ function extractWorkbookOrigins(parsed: ParsedWorkbookResult): string[] {
   return Array.from(originSet);
 }
 
-type WorkbookUploadWorkbenchProps = {
-  projectId: string;
-};
-
-export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchProps) {
+export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [selectedFileMeta, setSelectedFileMeta] = React.useState<{
     name: string;
@@ -160,7 +156,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     setAutomationError(null);
     setAutomationResult(null);
     try {
-      setConversionResult(await runWorkbookConversion(selectedFile));
+      setConversionResult(await runWorkbookConversion(selectedFile, projectId));
     } catch (error) {
       setConversionError(
         error instanceof Error
@@ -170,7 +166,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     } finally {
       setIsConverting(false);
     }
-  }, [selectedFile, isConverting, isAutomating]);
+  }, [selectedFile, isConverting, isAutomating, projectId]);
 
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
@@ -183,9 +179,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     setAutomationError(null);
     setAutomationResult(null);
     try {
-      setAutomationResult(
-        await runWorkbookAutomation(selectedFile, allowedOrigins, projectId),
-      );
+      setAutomationResult(await runWorkbookAutomation(selectedFile, projectId, allowedOrigins));
     } catch (error) {
       setAutomationError(
         error instanceof Error ? error.message : "Test execution failed.",
@@ -193,7 +187,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     } finally {
       setIsAutomating(false);
     }
-  }, [selectedFile, allowedOrigins, projectId, isAutomating, isConverting]);
+  }, [selectedFile, projectId, allowedOrigins, isAutomating, isConverting]);
 
   const runFileImport = React.useCallback(async (file: File) => {
     setSelectedFile(file);

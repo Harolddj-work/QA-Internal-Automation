@@ -9,16 +9,13 @@ import {
   verifyWorkbookOwnership,
 } from "@/lib/supabase/api-auth-core";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { runWorkerCommand } from "@/services/upload/worker-command";
+import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
 
 export const runtime = "nodejs";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-
-function safeUploadName(name: string): string {
-  return path.basename(name.replace(/\\/g, "/"))
-    .replace(/[<>:"|?*\x00-\x1f]/g, "_");
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -192,6 +189,11 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
+  const workbookName = safeWorkbookName(upload.name);
+  const project = await requireWorkbookProject(auth.supabase, formData.get("projectId"));
+  if (project.error) return project.error;
+  const projectId = project.id;
+  const historyClient = createSupabaseAdminClient();
   const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "qa-automation-"));
   const runId = randomUUID();
   const workerDirectory = path.join(process.cwd(), "apps", "worker");
@@ -201,8 +203,7 @@ export async function POST(request: Request): Promise<Response> {
     auth.user.id,
     runId,
   );
-  const workbookName = safeUploadName(upload.name);
-  const workbookPath = path.join(temporaryDirectory, workbookName || "workbook.xlsx");
+  const workbookPath = path.join(/*turbopackIgnore: true*/ temporaryDirectory, workbookName);
   const startedAt = new Date().toISOString();
 
   const { error: createRunError } = await auth.supabase
@@ -211,11 +212,11 @@ export async function POST(request: Request): Promise<Response> {
       id: runId,
       user_id: auth.user.id,
       workbook_id: validatedWorkbookId,
-      project_id: validatedProjectId,
+      project_id: projectId,
       status: "RUNNING",
       started_at: startedAt,
       metadata: {
-        sourceFileName: workbookName || "workbook.xlsx",
+        sourceFileName: workbookName,
       },
     });
 
@@ -238,7 +239,11 @@ export async function POST(request: Request): Promise<Response> {
     }
     await writeFile(workbookPath, workbookBytes);
     await mkdir(path.dirname(artifactRoot), { recursive: true });
-    await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], envOverrides);
+    await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], {
+      ...envOverrides,
+      QA_USAGE_PROJECT_ID: projectId,
+      QA_USAGE_ACTIVITY: "Automation planning",
+    });
 
     const runDirectories = (await readdir(artifactRoot, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory() && entry.name.startsWith("run-"));
@@ -266,7 +271,7 @@ export async function POST(request: Request): Promise<Response> {
     const cannotRunCases = Number(executionResults.counts["CANNOT RUN"] ?? 0);
     const totalCases = executionResults.cases.length;
 
-    await auth.supabase
+    const { data: updated, error: updateRunError } = await historyClient
       .from("execution_runs")
       .update({
         status: "COMPLETED",
@@ -277,15 +282,22 @@ export async function POST(request: Request): Promise<Response> {
         cannot_run_cases: cannotRunCases,
         completed_at: new Date().toISOString(),
         metadata: {
-          sourceFileName: workbookName || "workbook.xlsx",
+          sourceFileName: workbookName,
           outputFileName: `${baseName}.results.xlsx`,
           alreadyPassed: executionResults.alreadyPassed,
         },
       })
       .eq("id", runId)
-      .eq("user_id", auth.user.id);
+      .eq("user_id", auth.user.id)
+      .eq("project_id", projectId)
+      .select("id").maybeSingle();
+    if (updateRunError || !updated) throw new Error("Unable to update the execution run record.");
+
+    const currentAccess = await requireWorkbookProject(auth.supabase, projectId);
+    if (currentAccess.error) return currentAccess.error;
 
     return Response.json({
+      runId,
       generatedAt: executionResults.generatedAt,
       counts: executionResults.counts,
       alreadyPassed: executionResults.alreadyPassed,
@@ -295,14 +307,16 @@ export async function POST(request: Request): Promise<Response> {
     });
   } catch (error) {
     console.error("Workbook automation failed:", error);
-    await auth.supabase
+    const { error: historyError } = await historyClient
       .from("execution_runs")
       .update({
         status: "FAILED",
         completed_at: new Date().toISOString(),
       })
       .eq("id", runId)
-      .eq("user_id", auth.user.id);
+      .eq("user_id", auth.user.id)
+      .eq("project_id", projectId);
+    if (historyError) console.error("Unable to mark execution run as failed.", historyError.code);
     await rm(artifactRoot, { recursive: true, force: true });
     return Response.json(
       {

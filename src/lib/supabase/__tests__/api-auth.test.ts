@@ -14,6 +14,19 @@ const RUN_ID = "33333333-3333-4333-8333-333333333333";
 const WORKBOOK_ID = "44444444-4444-4444-8444-444444444444";
 
 describe("API Route Authentication, Authorization, and Ownership Helpers (Task 2.5)", () => {
+  it("blocks API access while the temporary password is still in use", async () => {
+    for (const role of ["user", "admin"]) {
+      const decision = await authorizeApiCaller({
+        getUser: async () => ({ user: { id: USER_A }, error: null }),
+        getProfile: async () => ({
+          profile: { id: USER_A, email: "qa@example.com", display_name: null, role,
+            is_active: true, must_change_password: true },
+          error: null,
+        }),
+      });
+      assert.deepEqual(decision, { ok: false, status: 403, error: "Change your temporary password before continuing." });
+    }
+  });
   it("1. returns 401 when caller has no authenticated user or missing session", async () => {
     const noUser = await authorizeApiCaller({
       getUser: async () => ({ user: null, error: null }),

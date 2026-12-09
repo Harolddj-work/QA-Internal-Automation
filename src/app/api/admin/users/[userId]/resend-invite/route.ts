@@ -35,13 +35,12 @@ export async function POST(
   }
 
   const supabaseAdmin = createSupabaseAdminClient();
-
   const result = await executeResendInvite(
     {
       findProfileById: async (targetUserId) => {
         const { data, error } = await supabaseAdmin
           .from("profiles")
-          .select("id, email, display_name, role, is_active, created_at, updated_at")
+          .select("id, email, display_name, role, is_active, created_at, updated_at, must_change_password")
           .eq("id", targetUserId)
           .maybeSingle();
         return {
@@ -58,6 +57,11 @@ export async function POST(
       },
       inviteUserByEmail: async (email, options) => {
         const { error } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, options);
+        return { error };
+      },
+      sendSetupEmail: async (email, destination) => {
+        if (!destination) return { error: { message: "APP_URL is not configured." } };
+        const { error } = await supabaseAdmin.auth.resetPasswordForEmail(email, { redirectTo: destination });
         return { error };
       },
       writeAuditLog: async (entry) => {

@@ -1,6 +1,7 @@
 import {
   BarChart3,
   ClipboardCheck,
+  FolderOpen,
   PlayCircle,
   Upload,
 } from "lucide-react";
@@ -14,6 +15,11 @@ const WORKFLOW_GUIDE_ITEMS: readonly {
   description: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
+  {
+    title: "Create or Open a Project",
+    description: "Give the project a name and add the people who need access before uploading test cases.",
+    icon: FolderOpen,
+  },
   {
     title: "Upload Test Cases",
     description:

@@ -23,6 +23,18 @@ const BASE_NAV_ITEMS = [
 const ADMIN_NAV_ITEM = { href: WORKBENCH_ROUTE_PATHS.admin, label: "Admin" };
 
 describe("Authentication Flow, Proxy Protection, and Role Navigation (Task 2.7, mocked)", () => {
+  it("redirects pending users to password setup without redirecting the setup page itself", () => {
+    const pending = { profileStatus: "active", role: "user", mustChangePassword: true } as const;
+    for (const pathname of ["/login", "/", "/settings", "/projects", "/admin"]) {
+      assert.deepEqual(evaluateProxyAccess({ ...pending, pathname }), {
+        action: "redirect", location: WORKBENCH_ROUTE_PATHS.setPassword, shouldSignOut: false,
+      });
+    }
+    assert.equal(evaluateProxyAccess({ ...pending, pathname: WORKBENCH_ROUTE_PATHS.setPassword }).action, "next");
+    const session = { status: "authenticated", role: "user", mustChangePassword: true } as const;
+    assert.deepEqual(evaluateServerPageAccess(session), { allow: false, redirectTo: WORKBENCH_ROUTE_PATHS.setPassword });
+    assert.deepEqual(evaluateServerPageAccess({ ...session, allowPasswordSetup: true }), { allow: true });
+  });
   it("1. redirects unauthenticated visitors on / and all protected pages to /login while allowing /login", () => {
     const protectedPaths = [
       WORKBENCH_ROUTE_PATHS.root,

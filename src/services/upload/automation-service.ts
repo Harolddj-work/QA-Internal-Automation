@@ -1,3 +1,6 @@
+import { isAttemptNumber, type AttemptNumber } from "../../../apps/worker/src/execution/attempt-policy.ts";
+import type { ScreenshotEvidence } from "../../../apps/worker/src/execution/screenshots.ts";
+
 export type WorkflowStatus = "PASS" | "FAIL" | "FLAKY" | "CANNOT RUN";
 export type WorkflowStepStatus = "PASS" | "FAIL" | "ERROR";
 export type WorkflowDisposition =
@@ -16,7 +19,7 @@ export interface WorkflowStepResult {
 }
 
 export interface WorkflowAttemptResult {
-  attempt: 1 | 2 | 3;
+  attempt: AttemptNumber;
   status: WorkflowStepStatus;
   actions: WorkflowStepResult[];
   assertions: WorkflowStepResult[];
@@ -32,6 +35,7 @@ export interface WorkflowCaseResult {
   disposition: WorkflowDisposition;
   actualResult: string;
   remarks: string;
+  screenshots?: ScreenshotEvidence[];
 }
 
 export interface WorkbookAutomationResult {
@@ -41,6 +45,19 @@ export interface WorkbookAutomationResult {
   cases: WorkflowCaseResult[];
   outputFileName: string;
   workbookUrl: string;
+  runId?: string;
+}
+
+export interface WorkflowScreenshotPreview {
+  attempt: AttemptNumber;
+  status: WorkflowStepStatus;
+  url: string;
+}
+
+export function workflowScreenshotPreviews(runId: string, screenshots: readonly ScreenshotEvidence[] = []): WorkflowScreenshotPreview[] {
+  return screenshots.map(({ attempt, status, filename }) => ({
+    attempt, status, url: `/api/automation/${encodeURIComponent(runId)}/screenshots/${encodeURIComponent(filename)}`,
+  }));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -70,7 +87,7 @@ function parseStepResult(value: unknown): WorkflowStepResult {
 
 function parseAttemptResult(value: unknown): WorkflowAttemptResult {
   if (!isRecord(value)
-    || (value.attempt !== 1 && value.attempt !== 2 && value.attempt !== 3)
+    || !isAttemptNumber(value.attempt)
     || !["PASS", "FAIL", "ERROR"].includes(String(value.status))
     || !Array.isArray(value.actions)
     || !Array.isArray(value.assertions)
@@ -79,7 +96,7 @@ function parseAttemptResult(value: unknown): WorkflowAttemptResult {
     throw new Error("Automation returned an invalid attempt result.");
   }
   return {
-    attempt: value.attempt as 1 | 2 | 3,
+    attempt: value.attempt,
     status: value.status as WorkflowStepStatus,
     actions: value.actions.map(parseStepResult),
     assertions: value.assertions.map(parseStepResult),
@@ -87,7 +104,14 @@ function parseAttemptResult(value: unknown): WorkflowAttemptResult {
   };
 }
 
-function parseCaseResult(value: unknown): WorkflowCaseResult {
+function isScreenshotEvidence(value: unknown): value is ScreenshotEvidence {
+  return isRecord(value) && isAttemptNumber(value.attempt)
+    && (value.status === "PASS" || value.status === "FAIL" || value.status === "ERROR")
+    && typeof value.filename === "string" && /^[a-zA-Z0-9_-]+\.png$/.test(value.filename)
+    && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
+}
+
+export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
   const dispositions: WorkflowDisposition[] = [
     "EXECUTED",
     "PREFLIGHT_BLOCKED",
@@ -117,6 +141,7 @@ function parseCaseResult(value: unknown): WorkflowCaseResult {
     disposition: value.disposition as WorkflowDisposition,
     actualResult: value.actualResult,
     remarks: value.remarks,
+    screenshots: Array.isArray(value.screenshots) ? value.screenshots.filter(isScreenshotEvidence) : [],
   };
 }
 
@@ -138,6 +163,7 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
     generatedAt: value.generatedAt,
     outputFileName: value.outputFileName,
     workbookUrl: value.workbookUrl,
+    ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
     counts: {
       PASS: counts.PASS as number,
       FAIL: counts.FAIL as number,
@@ -145,17 +171,19 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
       "CANNOT RUN": counts["CANNOT RUN"] as number,
     },
     alreadyPassed: value.alreadyPassed,
-    cases: value.cases.map(parseCaseResult),
+    cases: value.cases.map(parseWorkflowCaseResult),
   };
 }
 
 export async function runWorkbookAutomation(
   file: File,
+  projectId: string,
   allowedOrigins?: string,
   projectId?: string,
 ): Promise<WorkbookAutomationResult> {
   const body = new FormData();
   body.set("workbook", file);
+  body.set("projectId", projectId);
   if (allowedOrigins?.trim()) {
     body.set("allowedOrigins", allowedOrigins.trim());
   }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { getConfiguredInviteRedirectUrl } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { recordAdminAuditEvents } from "@/lib/supabase/admin-audit";
@@ -36,6 +37,11 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const supabaseAdmin = createSupabaseAdminClient();
+  if (!redirectTo) {
+    return Response.json({ error: "Set APP_URL before sending employee invitations." }, { status: 500 });
+  }
+  const temporaryPassword = `${randomBytes(24).toString("base64url")}a1!A`;
+  let emailSent = false;
 
   const result = await executeEmployeeInvite(
     {
@@ -43,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
         const { data, error } = await supabaseAdmin
           .from("profiles")
           .select("id, email, display_name, role, is_active, created_at, updated_at")
-          .ilike("email", email)
+          .eq("email", email)
           .maybeSingle();
         return {
           profile: (data as AdminUserProfileRecord | null) ?? null,
@@ -51,10 +57,21 @@ export async function POST(request: Request): Promise<Response> {
         };
       },
       inviteUserByEmail: async (email, options) => {
-        const { data, error } = await supabaseAdmin.auth.admin.inviteUserByEmail(
+        const { data, error } = await supabaseAdmin.auth.admin.createUser({
           email,
-          options,
-        );
+          email_confirm: true,
+          password: temporaryPassword,
+          user_metadata: options.data,
+          app_metadata: { qa_temporary_password: true },
+        });
+        if (!error && data.user) {
+          try {
+            const delivery = await supabaseAdmin.auth.resetPasswordForEmail(email, { redirectTo });
+            emailSent = !delivery.error;
+          } catch {
+            // The account exists and can still sign in with its temporary password.
+          }
+        }
         return {
           userId: data.user?.id ?? null,
           error,
@@ -68,7 +85,7 @@ export async function POST(request: Request): Promise<Response> {
         return { error };
       },
       writeAuditLog: async (entry) => {
-        await recordAdminAuditEvents([entry]);
+        await recordAdminAuditEvents([{ ...entry, metadata: { ...entry.metadata, email_sent: emailSent } }]);
       },
     },
     {
@@ -92,7 +109,11 @@ export async function POST(request: Request): Promise<Response> {
         email: result.email,
         role: result.role,
       },
-      message: `Invitation sent to ${result.email}.`,
+      temporaryPassword,
+      emailSent,
+      message: emailSent
+        ? `Invitation sent to ${result.email}.`
+        : `Account created for ${result.email}. The email could not be sent. Use Resend Invite to try again.`,
     },
     { status: 201, headers: { "Cache-Control": "private, no-store" } },
   );

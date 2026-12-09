@@ -24,6 +24,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Pagination } from "@/components/ui/pagination";
+import { WorkflowScreenshotGallery } from "@/features/upload/workflow-screenshot-gallery";
 import {
   clampPage,
   DEFAULT_PAGE_SIZE,
@@ -38,10 +39,11 @@ import type {
   ConvertedTestCase,
   WorkbookConversionResult,
 } from "@/services/upload/conversion-service";
-import type {
-  WorkbookAutomationResult,
-  WorkflowCaseResult,
-  WorkflowStatus,
+import {
+  workflowScreenshotPreviews,
+  type WorkbookAutomationResult,
+  type WorkflowCaseResult,
+  type WorkflowStatus,
 } from "@/services/upload/automation-service";
 
 interface ConversionResultsPanelProps {
@@ -372,11 +374,13 @@ function workflowIdentityKey(testCase: WorkflowCaseResult): string {
 
 function WorkflowCaseCard({
   testCase,
+  runId,
   scenarioTitle,
   isExpanded,
   onToggleAttempts,
 }: {
   testCase: WorkflowCaseResult;
+  runId?: string;
   scenarioTitle?: string | null;
   isExpanded: boolean;
   onToggleAttempts: () => void;
@@ -385,6 +389,7 @@ function WorkflowCaseCard({
     ? `${testCase.testCaseId} — ${scenarioTitle}`
     : testCase.testCaseId;
   const hasAttempts = testCase.attempts.length > 0;
+  const screenshots = runId ? workflowScreenshotPreviews(runId, testCase.screenshots) : [];
 
   return (
     <article className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-4">
@@ -435,6 +440,9 @@ function WorkflowCaseCard({
       {testCase.remarks ? (
         <p className="text-xs text-[var(--text-muted)]">{testCase.remarks}</p>
       ) : null}
+
+      {screenshots.length ? <WorkflowScreenshotGallery screenshots={screenshots} />
+        : hasAttempts ? <p className="text-xs text-[var(--text-muted)]">No screenshot was saved for this case.</p> : null}
 
       {isExpanded && hasAttempts ? (
         <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
@@ -574,6 +582,7 @@ function AutomationResults({
                 <WorkflowCaseCard
                   key={key}
                   testCase={testCase}
+                  runId={result.runId}
                   scenarioTitle={scenarioByKey.get(key)}
                   isExpanded={expandedAttemptKeys.has(key)}
                   onToggleAttempts={() => toggleAttempts(key)}

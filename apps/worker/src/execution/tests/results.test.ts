@@ -1,15 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ATTEMPT_NUMBERS, type AttemptNumber } from "../attempt-policy.js";
 import { classify, sourceKey, indexBySource, summarize, type AttemptResult, type StepStatus } from "../results.js";
 import { matches } from "../browser.js";
 import { preflight, type InstructionCase, type RunnerOptions } from "../runner.js";
 const id = { testCaseId: "T-1", sourceSheet: "QA", sourceRow: 4 };
-function attempt(status: StepStatus, n: 1 | 2 | 3): AttemptResult { return { ...id, attempt: n, status, startedAt: "", finishedAt: "", actions: [], assertions: [], runtime: {}, errors: [] }; }
-for (const [statuses, expected] of [[['PASS', 'PASS', 'PASS'], 'PASS'], [['FAIL', 'FAIL', 'FAIL'], 'FAIL'], [['PASS', 'FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'PASS', 'ERROR'], 'CANNOT RUN'], [['ERROR'], 'CANNOT RUN'], [[], 'CANNOT RUN']] as [
+function attempt(status: StepStatus, n: AttemptNumber): AttemptResult { return { ...id, attempt: n, status, startedAt: "", finishedAt: "", actions: [], assertions: [], runtime: {}, errors: [] }; }
+for (const [statuses, expected] of [[['PASS'], 'PASS'], [['FAIL', 'FAIL', 'FAIL', 'FAIL'], 'FAIL'], [['FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'FAIL', 'FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'ERROR'], 'CANNOT RUN'], [['ERROR'], 'CANNOT RUN'], [[], 'CANNOT RUN']] as [
     StepStatus[],
     string
 ][]) {
-    test(`classify ${statuses.join(',')} as ${expected}`, () => assert.equal(classify(statuses.map((s, i) => attempt(s, (i + 1) as 1 | 2 | 3))), expected));
+    test(`classify ${statuses.join(',')} as ${expected}`, () => assert.equal(classify(statuses.map((s, i) => attempt(s, ATTEMPT_NUMBERS[i]!))), expected));
 }
 test("source identity distinguishes duplicate case IDs across sheets", () => { assert.notEqual(sourceKey(id), sourceKey({ ...id, sourceSheet: "Other" })); assert.equal(indexBySource([id, { ...id, sourceSheet: "Other" }]).size, 2); assert.throws(() => indexBySource([id, { ...id, testCaseId: "T-2" }]), /Duplicate source row/); });
 test("literal matching does not interpret regular expression metacharacters", () => { assert.equal(matches("abc", ".*", "contains"), false); assert.equal(matches("abc?x=1", "?x=1", "contains"), true); assert.equal(matches("abc/", "abc", "exact"), false); });

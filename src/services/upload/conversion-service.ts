@@ -40,9 +40,10 @@ export interface WorkbookConversionResult {
   testCases: ConvertedTestCase[];
 }
 
-export async function runWorkbookConversion(file: File): Promise<WorkbookConversionResult> {
+export async function runWorkbookConversion(file: File, projectId: string): Promise<WorkbookConversionResult> {
   const body = new FormData();
   body.set("workbook", file);
+  body.set("projectId", projectId);
 
   const response = await fetch("/api/conversions", {
     method: "POST",

@@ -3,17 +3,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { ATTEMPT_NUMBERS } from "../attempt-policy.js";
 import { summarize, type AttemptResult, type StepStatus } from "../results.js";
 import { saveScreenshot, retainScreenshots, readScreenshot, screenshotFilename } from "../screenshots.js";
 const id = { testCaseId: "TC/001", sourceSheet: "QA", sourceRow: 2 };
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGN0rN3CQEvARFPTRy0YtWDUglELRi0YtQAKAFpZAZZV1WSJAAAAAElFTkSuQmCC", "base64");
-for (const [statuses, expected] of [[['PASS','PASS','PASS'], [3]], [['FAIL','FAIL','FAIL'], [3]], [['PASS','FAIL','PASS'], [1,2,3]], [['FAIL','PASS','FAIL'], [1,2,3]], [['PASS','ERROR'], [2]], [['ERROR'], [1]]] as [StepStatus[], number[]][]) {
+for (const [statuses, expected] of [[['PASS'], [1]], [['FAIL','FAIL','FAIL','FAIL'], [4]], [['FAIL','PASS'], [1,2]], [['FAIL','FAIL','FAIL','PASS'], [1,2,3,4]], [['FAIL','ERROR'], [2]], [['ERROR'], [1]]] as [StepStatus[], number[]][]) {
     test(`retain screenshots for ${statuses.join(',')}`, async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-shot-"));
         try {
             const attempts: AttemptResult[] = [];
             for (const [i, status] of statuses.entries()) {
-                const a: AttemptResult = { ...id, attempt: (i+1) as 1|2|3, status, startedAt: "", finishedAt: "", actions: [], assertions: [], errors: [], runtime: {} };
+                const a: AttemptResult = { ...id, attempt: ATTEMPT_NUMBERS[i]!, status, startedAt: "", finishedAt: "", actions: [], assertions: [], errors: [], runtime: {} };
                 a.screenshot = await saveScreenshot(dir, a, png);
                 attempts.push(a);
             }

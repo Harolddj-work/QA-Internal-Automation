@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { readScreenshot } from "../screenshots.js";
@@ -6,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium, type Browser } from "playwright";
 import type { PlannedAction, PlannedAssertion } from "../../conversion/types/conversion.types.js";
-import { executeAttempt, type InstructionCase, type RunnerOptions } from "../runner.js";
+import { executeAttempt, runBrowserCases, type InstructionCase, type RunnerOptions } from "../runner.js";
 import { classify } from "../results.js";
 const html = `<!doctype html><html><body>
 <label for="name">Name</label><input id="name" placeholder="Your name" onkeydown="if(event.key==='Enter')document.getElementById('message').textContent=this.value">
@@ -18,6 +20,58 @@ const html = `<!doctype html><html><body>
 const loc = (value: string) => ({ strategy: "css" as const, value });
 const actionMeta = { description: "Fixture action", sourceStep: "Fixture source", mappingSource: "DETERMINISTIC" as const };
 const assertionMeta = { description: "Fixture assertion", mappingSource: "DETERMINISTIC" as const };
+
+test("the runner stops after a pass and retries a persistent assertion failure three times", async () => {
+    const visits = new Map<string, number>();
+    const fixture = createServer((request, response) => {
+        const route = request.url ?? "";
+        if (!/^\/(first-pass|recovered|persistent|error)$/.test(route)) {
+            response.writeHead(404).end();
+            return;
+        }
+        const attempt = (visits.get(route) ?? 0) + 1;
+        visits.set(route, attempt);
+        const text = route === "/first-pass" || (route === "/recovered" && attempt === 3) ? "Ready" : "Waiting";
+        const duplicateControls = route === "/error" ? '<button class="duplicate">First</button><button class="duplicate">Second</button>' : "";
+        response.writeHead(200, { "Content-Type": "text/html" }).end(`<p id="outcome">${text}</p>${duplicateControls}`);
+    });
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "qa-retry-evidence-"));
+    const listening = once(fixture, "listening");
+    fixture.listen(0, "127.0.0.1");
+    try {
+        await listening;
+        const address = fixture.address();
+        assert.ok(address && typeof address === "object");
+        const origin = `http://127.0.0.1:${address.port}`;
+        const items: InstructionCase[] = ["first-pass", "recovered", "persistent", "error"].map((route, index) => ({
+            testCaseId: route, sourceSheet: "QA", sourceRow: index + 2, channel: "Web", actorRole: null,
+            scenario: route, preCondition: null, sourceTestSteps: "Visit the fixture", executionProfile: { mode: "browser", conversationTransport: null },
+            status: "READY", actions: [
+                { ...actionMeta, type: "navigate", url: `${origin}/${route}` },
+                ...(route === "error" ? [{ ...actionMeta, type: "click" as const, locator: loc(".duplicate") }] : []),
+            ],
+            assertions: [{ ...assertionMeta, type: "text", expected: "Ready", match: "exact", locator: loc("#outcome") }],
+            verificationRequirements: [], unmappableSteps: [], clarificationQuestions: [], notes: [],
+            defaultAssertionApplied: false, requiredAdapters: ["playwright"],
+        }));
+
+        const results = await runBrowserCases(items, {
+            origins: new Set([origin]), timeout: 5000, assertionTimeout: 500, headless: true,
+            allowRepeat: true, captureText: false, screenshotDirectory: directory,
+        });
+
+        assert.deepEqual(results.map(({ status, attempts }) => [status, attempts.length]), [
+            ["PASS", 1], ["FLAKY", 3], ["FAIL", 4], ["CANNOT RUN", 1],
+        ], JSON.stringify(results.map(({ testCaseId, status, attempts }) => ({ testCaseId, status, attempts: attempts.map(({ status, errors }) => ({ status, errors })) }))));
+        assert.deepEqual(results[0]?.screenshots?.map(({ attempt }) => attempt), [1]);
+        assert.deepEqual(results[1]?.screenshots?.map(({ attempt }) => attempt), [1, 2, 3]);
+        assert.deepEqual(results[2]?.screenshots?.map(({ attempt }) => attempt), [4]);
+    } finally {
+        await new Promise<void>((resolve) => fixture.close(() => resolve()));
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+});
+
 test("real Chromium executes all nine v4 actions and seven browser assertions; errors and mismatches stay distinct", async () => {
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {

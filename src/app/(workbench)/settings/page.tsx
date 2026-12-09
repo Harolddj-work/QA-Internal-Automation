@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
 import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { Button } from "@/components/ui/button";
-import { SettingsWorkbench } from "@/features/settings/settings-workbench";
-import { APP_ROUTES } from "@/lib/constants";
+import { ChangePasswordForm } from "@/features/auth/change-password-form";
+import { AppearanceSettings } from "@/features/settings/appearance-settings";
+import { ChangeUsernameForm } from "@/features/settings/change-username-form";
 import { requireUser } from "@/lib/supabase/require-user";
 
 export const metadata: Metadata = {
@@ -12,23 +10,16 @@ export const metadata: Metadata = {
 };
 
 export default async function SettingsPage() {
-  await requireUser();
+  const { profile } = await requireUser();
 
   return (
     <PageContainer className="space-y-8">
-      <PageHeader
-        title="Settings"
-        description="Manage appearance preferences, review server execution rules, and check system connection status."
-        actions={
-          <Button variant="outline" size="sm" asChild>
-            <Link href={APP_ROUTES.dashboard}>
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              Back to Dashboard
-            </Link>
-          </Button>
-        }
-      />
-      <SettingsWorkbench />
+      <PageHeader title="Settings" />
+      <AppearanceSettings />
+      <section id="change-password" tabIndex={-1} aria-label="Change password" className="scroll-mt-24">
+        <ChangePasswordForm />
+      </section>
+      <ChangeUsernameForm key={profile.id} userId={profile.id} displayName={profile.display_name} />
     </PageContainer>
   );
 }
