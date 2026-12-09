@@ -6,7 +6,10 @@ import { PlaywrightInstructionFileSchema } from "../../../../apps/worker/src/con
 import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import type { ConversionStatus } from "@/services/upload/conversion-service";
-import { runWorkerCommand } from "@/services/upload/worker-command";
+import {
+  runPipeline,
+  runConversion,
+} from "@/services/upload/worker-service";
 
 export const runtime = "nodejs";
 
@@ -218,7 +221,9 @@ export async function POST(request: Request): Promise<Response> {
   const workbookBaseName = path.basename(safeUploadName, path.extname(safeUploadName));
   const workbookPath = path.join(temporaryDirectory, "upload.xlsx");
   const temporaryPipelineDirectory = path.join(temporaryDirectory, "pipeline");
-  const workerDirectory = path.join(process.cwd(), "apps", "worker");
+  const workerDirectory = process.env.VERCEL === "1"
+    ? path.join(temporaryDirectory, "worker")
+    : path.join(process.cwd(), "apps", "worker");
   const userConversionRoot = buildUserScopedArtifactBase(
     workerDirectory,
     "conversions",
@@ -249,14 +254,20 @@ export async function POST(request: Request): Promise<Response> {
   try {
     await writeFile(workbookPath, new Uint8Array(await upload.arrayBuffer()));
     const { pipeline, conversion, instructionCases } = await withArtifactLock(async () => {
-      await runWorkerCommand("pipeline", [workbookPath, temporaryPipelineDirectory]);
+      await runPipeline(
+        workbookPath,
+        temporaryPipelineDirectory,
+      );
       await mkdir(pipelineArtifactsDirectory, { recursive: true });
       await mkdir(conversionArtifactsDirectory, { recursive: true });
       await copyFile(temporaryPipelineJsonPath, pipelineJsonPath);
       await copyFile(temporaryPipelineWorkbookPath, pipelineWorkbookPath);
       const pipelineResult = parsePipelineResult(await readJsonFile(pipelineJsonPath));
 
-      await runWorkerCommand("conversion", [pipelineJsonPath, conversionArtifactsDirectory]);
+      await runConversion(
+        pipelineJsonPath,
+        conversionArtifactsDirectory,
+      );
       const conversionResult = parseConversionReport(await readJsonFile(conversionReportPath));
       const instructionFile = PlaywrightInstructionFileSchema.parse(
         await readJsonFile(instructionFilePath),
