@@ -6,6 +6,10 @@ This document describes the Phase 1 database schema defined in [20261208000001_i
 
 Apply `migrations/20261209000001_projects_usage_passwords.sql` and then `migrations/20261209000002_shared_projects.sql` before releasing the updated workbench. The shared-project migration preserves existing project names, IDs, and history. Employees now create a named project before uploading workbooks. Owners and admins can add existing workbench accounts as members. Project members can upload and view project activity, results, and token usage. Access is scoped by project membership in the database.
 
+Apply `migrations/20261209000003_project_search.sql` to enable member search and project owner filtering. The activity-detail viewer reads the worker files retained under `apps/worker/artifacts` after checking access to the project activity. Stages whose artifacts are missing will display as unavailable.
+
+Apply `migrations/20261209000004_project_views.sql` to enable the **Shared with Me** filter. It lets signed-in users read their own project membership rows. The **Created by Me** filter scopes projects to the signed-in owner, and admins can also use **All Projects**.
+
 Set `APP_URL` to the workbench origin and allow `<APP_URL>/auth/confirm` in Supabase Auth redirect URLs. Configure Auth email delivery and use `templates/recovery.html` for the hosted **Reset Password** email template. The local Supabase configuration already references this template. The admin invite sends the setup link through this template and displays the initial password in the Admin screen for private sharing.
 
 Set `QA_AI_MODEL_RATES_USD` in the server or worker environment to a JSON object keyed by the exact model ID returned by OpenAI. Each entry takes `inputPerMillion`, `outputPerMillion`, and optionally `cachedInputPerMillion`, in USD. Token usage is recorded even when a matching rate is absent. New totals include the priced requests and mark partial estimates when other rates are missing. Rates are captured when usage is recorded.

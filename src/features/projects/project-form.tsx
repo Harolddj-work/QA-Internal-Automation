@@ -7,21 +7,24 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ProjectMemberPicker, type ProjectMember } from "@/features/projects/project-member-picker";
 import { APP_ROUTES } from "@/lib/constants";
 import { MAX_PROJECT_DESCRIPTION_LENGTH, MAX_PROJECT_NAME_LENGTH } from "@/services/projects/validation";
 
 const textareaStyle = "min-h-24 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50";
 
-export function ProjectForm({ projectId, memberEmails = [] }: { projectId?: string; memberEmails?: string[] }) {
+export function ProjectForm({ projectId, members = [] }: { projectId?: string; members?: ProjectMember[] }) {
   const router = useRouter();
   const fieldId = useId();
   const [saving, setSaving] = useState(false);
+  const [selected, setSelected] = useState(members);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
     const fields = new FormData(event.currentTarget);
+    fields.set("members", selected.map((person) => person.email).join("\n"));
     setSaving(true);
     setFeedback(null);
     try {
@@ -69,14 +72,7 @@ export function ProjectForm({ projectId, memberEmails = [] }: { projectId?: stri
               </div>
             </>
           ) : null}
-          <div className="space-y-1.5">
-            <Label htmlFor={`${fieldId}-members`}>{projectId ? "Member emails" : "Member emails (optional)"}</Label>
-            <p id={`${fieldId}-members-help`} className="text-xs text-[var(--text-muted)]">
-              Enter existing workbench email addresses, one per line. {projectId ? "Remove an address and save to revoke its access." : "You can add members later."}
-            </p>
-            <textarea id={`${fieldId}-members`} aria-describedby={`${fieldId}-members-help`} name="members" className={textareaStyle}
-              defaultValue={memberEmails.join("\n")} maxLength={25_500} disabled={saving} spellCheck={false} />
-          </div>
+          <ProjectMemberPicker projectId={projectId} selected={selected} onChange={setSelected} disabled={saving} />
           {feedback ? <Alert variant={feedback.error ? "destructive" : "emerald"} role={feedback.error ? "alert" : "status"}>
             <AlertDescription>{feedback.message}</AlertDescription>
           </Alert> : null}

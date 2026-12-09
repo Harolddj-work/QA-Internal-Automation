@@ -87,7 +87,7 @@ function parseAttemptResult(value: unknown): WorkflowAttemptResult {
   };
 }
 
-function parseCaseResult(value: unknown): WorkflowCaseResult {
+export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
   const dispositions: WorkflowDisposition[] = [
     "EXECUTED",
     "PREFLIGHT_BLOCKED",
@@ -145,7 +145,7 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
       "CANNOT RUN": counts["CANNOT RUN"] as number,
     },
     alreadyPassed: value.alreadyPassed,
-    cases: value.cases.map(parseCaseResult),
+    cases: value.cases.map(parseWorkflowCaseResult),
   };
 }
 

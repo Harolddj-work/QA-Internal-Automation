@@ -8,6 +8,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ProjectForm } from "@/features/projects/project-form";
+import { ProjectActivityDialog } from "@/features/projects/project-activity-dialog";
 import { APP_ROUTES } from "@/lib/constants";
 import { isValidUuid } from "@/lib/supabase/api-auth-core";
 import { requireUser } from "@/lib/supabase/require-user";
@@ -41,7 +42,7 @@ export default async function ProjectPage({ params, searchParams }: {
     supabase.rpc("project_people", { target_project: projectId }),
   ]);
   const roster: Array<{ id: string; email: string; display_name: string | null; is_owner: boolean }> = people.data ?? [];
-  const memberEmails = roster.filter((person) => !person.is_owner).map((person) => person.email);
+  const members = roster.filter((person) => !person.is_owner);
   const canManage = project.user_id === profile.id || profile.role === "admin";
   const totals = (usage.data ?? []).reduce((sum, row) => ({
     requests: sum.requests + Number(row.requests),
@@ -110,7 +111,7 @@ export default async function ProjectPage({ params, searchParams }: {
         </Card>
       )}
       {history.error ? <Alert variant="destructive"><AlertDescription>Unable to load project activity.</AlertDescription></Alert> : (
-        <HistoryList title="Project Activity" columns={["Workbook", "Activity", "Date (UTC)", "Status", "Cases", "Results"]}
+        <HistoryList title="Project Activity" columns={["Workbook", "Activity", "Date (UTC)", "Status", "Cases", "Results", "Details"]}
           empty="No activity on this page."
           rows={(history.data ?? []).map((entry) => ({ id: `${entry.activity}:${entry.id}`, cells: [
             entry.workbook_name ?? "—",
@@ -125,12 +126,14 @@ export default async function ProjectPage({ params, searchParams }: {
                   {entry.output_file_name ? <a className="text-[var(--gold-primary)] hover:underline" href={`/api/automation/${entry.id}/workbook`}>Download Workbook</a> : null}
                 </div>
               ) : "—",
+            <ProjectActivityDialog key="details" projectId={projectId} activityId={entry.id}
+              kind={entry.activity === "Automation run" ? "run" : "preparation"} workbookName={entry.workbook_name} />,
           ] }))}
           footer={<HistoryPageLinks page={page} count={history.count ?? 0} href={(value) => `${APP_ROUTES.projects}/${projectId}?page=${value}`} />}
         />
       )}
       {canManage && !people.error ? <section id="manage-access" className="scroll-mt-24">
-        <ProjectForm projectId={projectId} memberEmails={memberEmails} />
+        <ProjectForm projectId={projectId} members={members} />
       </section> : null}
     </PageContainer>
   );

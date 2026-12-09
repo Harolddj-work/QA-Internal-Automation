@@ -43,8 +43,10 @@ export function readHistoryPage(value: string | string[] | undefined) {
   return Number.isSafeInteger(page) && page > 0 && page <= 1_000_000 ? page : 1;
 }
 
-export function HistoryPageLinks({ page, count, href }: { page: number; count: number; href: (page: number) => string }) {
-  const pages = Math.max(1, Math.ceil(count / HISTORY_PAGE_SIZE));
+export function HistoryPageLinks({ page, count, pageSize = HISTORY_PAGE_SIZE, href }: {
+  page: number; count: number; pageSize?: number; href: (page: number) => string;
+}) {
+  const pages = Math.max(1, Math.ceil(count / pageSize));
   if (pages === 1 && page === 1) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
