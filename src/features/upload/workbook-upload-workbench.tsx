@@ -170,6 +170,10 @@ export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
 
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
+    if (!projectId.trim()) {
+      setAutomationError("Select a project before running automation.");
+      return;
+    }
     setIsReportMinimized(true);
     setIsAutomating(true);
     setAutomationError(null);
