@@ -152,12 +152,17 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
 export async function runWorkbookAutomation(
   file: File,
   allowedOrigins?: string,
+  projectId?: string,
 ): Promise<WorkbookAutomationResult> {
   const body = new FormData();
   body.set("workbook", file);
   if (allowedOrigins?.trim()) {
     body.set("allowedOrigins", allowedOrigins.trim());
   }
+  if (!projectId?.trim()) {
+    throw new Error("A valid project ID is required.");
+  }
+  body.set("projectId", projectId.trim());
 
   const response = await fetch("/api/automation", {
     method: "POST",

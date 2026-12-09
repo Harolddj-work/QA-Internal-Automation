@@ -5,6 +5,7 @@ import path from "node:path";
 import * as XLSX from "xlsx";
 import {
   buildUserScopedArtifactBase,
+  isValidUuid,
   verifyWorkbookOwnership,
 } from "@/lib/supabase/api-auth-core";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
@@ -108,6 +109,36 @@ export async function POST(request: Request): Promise<Response> {
   const upload = formData.get("workbook");
   const rawAllowedOrigins = formData.get("allowedOrigins");
   const rawWorkbookId = formData.get("workbookId");
+  const rawProjectId = formData.get("projectId");
+
+  if (typeof rawProjectId !== "string" || !isValidUuid(rawProjectId.trim())) {
+    return Response.json(
+      { error: "A valid project ID is required." },
+      { status: 400 },
+    );
+  }
+
+  const validatedProjectId = rawProjectId.trim();
+
+  const { data: hasProjectAccess, error: projectAccessError } =
+    await auth.supabase.rpc("can_access_project", {
+      target_project: validatedProjectId,
+    });
+
+  if (projectAccessError) {
+    console.error("Project access validation failed:", projectAccessError);
+    return Response.json(
+      { error: "Unable to validate project access." },
+      { status: 500 },
+    );
+  }
+
+  if (hasProjectAccess !== true) {
+    return Response.json(
+      { error: "You do not have access to this project." },
+      { status: 403 },
+    );
+  }
 
   let validatedWorkbookId: string | null = null;
   if (typeof rawWorkbookId === "string" && rawWorkbookId.trim().length > 0) {
@@ -180,6 +211,7 @@ export async function POST(request: Request): Promise<Response> {
       id: runId,
       user_id: auth.user.id,
       workbook_id: validatedWorkbookId,
+      project_id: validatedProjectId,
       status: "RUNNING",
       started_at: startedAt,
       metadata: {
@@ -188,6 +220,7 @@ export async function POST(request: Request): Promise<Response> {
     });
 
   if (createRunError) {
+    console.error("Failed to initialize execution run record:", createRunError);
     await rm(temporaryDirectory, { recursive: true, force: true });
     return Response.json(
       { error: "Unable to initialize the execution run record." },
