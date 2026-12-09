@@ -1,0 +1,61 @@
+name: Docker Worker CI
+
+on:
+  push:
+    branches:
+      - feat/docker-worker
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build worker Docker image
+        run: |
+          docker build \
+            -f apps/worker/Dockerfile \
+            -t qa-automation-worker:ci \
+            .
+
+      - name: Verify worker initialization
+        run: |
+          docker run --rm --init \
+            qa-automation-worker:ci
+
+      - name: Verify Chromium execution
+        run: |
+          docker run --rm --init --ipc=host \
+            qa-automation-worker:ci \
+            node --input-type=module -e '
+              import { chromium } from "playwright";
+
+              const browser = await chromium.launch({
+                headless: true
+              });
+
+              try {
+                const page = await browser.newPage();
+
+                await page.setContent(
+                  "<html><head><title>QA Worker Test</title></head><body>Docker works</body></html>"
+                );
+
+                const title = await page.title();
+
+                if (title !== "QA Worker Test") {
+                  throw new Error("Chromium smoke test failed.");
+                }
+
+                console.log("Chromium execution successful.");
+              } finally {
+                await browser.close();
+              }
+            '
