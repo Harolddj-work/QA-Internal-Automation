@@ -392,6 +392,13 @@ export async function POST(
       });
 
   if (createRunError) {
+    console.error("Execution run creation failed:", {
+      code: createRunError.code,
+      message: createRunError.message,
+      details: createRunError.details,
+      hint: createRunError.hint,
+    });
+
     await rm(temporaryDirectory, {
       recursive: true,
       force: true,
@@ -400,6 +407,7 @@ export async function POST(
     return Response.json(
       {
         error: "Unable to initialize the execution run record.",
+        code: createRunError.code,
       },
       { status: 500 }
     );
