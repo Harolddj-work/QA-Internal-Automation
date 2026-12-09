@@ -1,9 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import {
-  buildUserScopedArtifactBase,
-  verifyRunOwnership,
-} from "@/lib/supabase/api-auth-core";
+import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { isValidAutomationRunId } from "@/services/upload/automation-artifacts";
 
@@ -24,37 +21,18 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
     return Response.json({ error: "Workbook not found." }, { status: 404 });
   }
 
-  const ownership = await verifyRunOwnership(
-    {
-      getRun: async (id) => {
-        const { data, error } = await auth.supabase
-          .from("execution_runs")
-          .select("id, user_id, workbook_id")
-          .eq("id", id)
-          .maybeSingle();
-        return { run: data, error };
-      },
-      getWorkbook: async (workbookId) => {
-        const { data, error } = await auth.supabase
-          .from("workbooks")
-          .select("id, user_id")
-          .eq("id", workbookId)
-          .maybeSingle();
-        return { workbook: data, error };
-      },
-    },
-    { runId, userId: auth.user.id },
-  );
-
-  if (!ownership.ok) {
-    return Response.json({ error: ownership.error }, { status: ownership.status });
+  const { data: run, error } = await auth.supabase.from("execution_runs")
+    .select("user_id").eq("id", runId).eq("status", "COMPLETED").maybeSingle();
+  if (error) return Response.json({ error: "Unable to verify workbook access." }, { status: 500 });
+  if (!run) {
+    return Response.json({ error: "Workbook not found." }, { status: 404 });
   }
 
   const workerDirectory = path.join(process.cwd(), "apps", "worker");
   const artifactRoot = buildUserScopedArtifactBase(
     workerDirectory,
     "workflow",
-    auth.user.id,
+    run.user_id,
     runId,
   );
   try {
@@ -76,7 +54,7 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
     return new Response(new Uint8Array(content), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="${workbookName.replace(/["\\]/g, "_")}"`,
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(workbookName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`)}`,
         "Cache-Control": "private, no-store",
       },
     });

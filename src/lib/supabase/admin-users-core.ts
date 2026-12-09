@@ -13,6 +13,7 @@ export interface AdminUserProfileRecord {
   display_name: string | null;
   role: AdminUserRole;
   is_active: boolean;
+  must_change_password?: boolean;
   created_at: string;
   updated_at?: string;
 }
@@ -590,6 +591,7 @@ export interface ResendInviteDeps {
     email: string,
     options?: { redirectTo?: string },
   ) => Promise<{ error: { message?: string; status?: number } | null }>;
+  sendSetupEmail?: (email: string, redirectTo?: string) => Promise<{ error: { message?: string; status?: number } | null }>;
   writeAuditLog: (entry: AuditEntryDraft) => Promise<void>;
 }
 
@@ -625,30 +627,19 @@ export async function executeResendInvite(
     };
   }
 
-  const authUserResult = await deps.getAuthUserById(input.targetUserId);
-  if (authUserResult.error || !authUserResult.user) {
-    return {
-      ok: false,
-      status: 500,
-      error: "Unable to inspect employee authentication status.",
-    };
+  if (!profile.must_change_password) {
+    const authUserResult = await deps.getAuthUserById(input.targetUserId);
+    if (authUserResult.error || !authUserResult.user) {
+      return { ok: false, status: 500, error: "Unable to inspect employee authentication status." };
+    }
+    if (authUserResult.user.email_confirmed_at ?? authUserResult.user.confirmed_at) {
+      return { ok: false, status: 400, error: "This employee has already confirmed their account." };
+    }
   }
 
-  if (
-    authUserResult.user.email_confirmed_at ??
-    authUserResult.user.confirmed_at
-  ) {
-    return {
-      ok: false,
-      status: 400,
-      error: "This employee has already confirmed their account.",
-    };
-  }
-
-  const inviteResult = await deps.inviteUserByEmail(
-    profile.email,
-    input.redirectTo ? { redirectTo: input.redirectTo } : undefined,
-  );
+  const inviteResult = profile.must_change_password
+    ? await deps.sendSetupEmail?.(profile.email, input.redirectTo) ?? { error: { message: "Setup email is not configured." } }
+    : await deps.inviteUserByEmail(profile.email, input.redirectTo ? { redirectTo: input.redirectTo } : undefined);
 
   if (inviteResult.error) {
     await deps.writeAuditLog({

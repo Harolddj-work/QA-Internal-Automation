@@ -12,6 +12,7 @@ export interface AdminManagedUser {
   created_at: string;
   updated_at: string;
   email_confirmed: boolean;
+  must_change_password?: boolean;
   invited_at: string | null;
   last_sign_in_at: string | null;
 }
@@ -29,7 +30,7 @@ export async function GET(): Promise<Response> {
       await Promise.all([
         supabaseAdmin
           .from("profiles")
-          .select("id, email, display_name, role, is_active, created_at, updated_at")
+          .select("id, email, display_name, role, is_active, created_at, updated_at, must_change_password")
           .order("created_at", { ascending: false }),
         supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
       ]);
@@ -71,6 +72,7 @@ export async function GET(): Promise<Response> {
         created_at: row.created_at,
         updated_at: row.updated_at,
         email_confirmed: authMeta?.email_confirmed ?? true,
+        must_change_password: row.must_change_password === true,
         invited_at: authMeta?.invited_at ?? null,
         last_sign_in_at: authMeta?.last_sign_in_at ?? null,
       };

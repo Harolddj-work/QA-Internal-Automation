@@ -28,6 +28,7 @@ export interface ApiAuthDeps {
       display_name: unknown;
       role: unknown;
       is_active: unknown;
+      must_change_password?: unknown;
     } | null;
     error: { message?: string } | null;
   }>;
@@ -150,6 +151,10 @@ export async function authorizeApiCaller(
       status: 403,
       error: "Account is inactive.",
     };
+  }
+
+  if (raw.must_change_password === true) {
+    return { ok: false, status: 403, error: "Change your temporary password before continuing." };
   }
 
   if (options?.requireAdmin && role !== "admin") {

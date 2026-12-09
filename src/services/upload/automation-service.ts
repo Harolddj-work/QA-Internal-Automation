@@ -151,10 +151,12 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
 
 export async function runWorkbookAutomation(
   file: File,
+  projectId: string,
   allowedOrigins?: string,
 ): Promise<WorkbookAutomationResult> {
   const body = new FormData();
   body.set("workbook", file);
+  body.set("projectId", projectId);
   if (allowedOrigins?.trim()) {
     body.set("allowedOrigins", allowedOrigins.trim());
   }

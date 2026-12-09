@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { PlaywrightInstructionFileSchema } from "../../../../apps/worker/src/conversion/schemas/instruction.schema.ts";
 import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import type { ConversionStatus } from "@/services/upload/conversion-service";
 import { runWorkerCommand } from "@/services/upload/worker-command";
+import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
 
 export const runtime = "nodejs";
 
@@ -211,10 +213,13 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  const project = await requireWorkbookProject(auth.supabase, formData.get("projectId"));
+  if (project.error) return project.error;
+  const projectId = project.id;
+  const historyClient = createSupabaseAdminClient();
   const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "qa-workbench-"));
   const conversionRunId = randomUUID();
-  const safeUploadName = path.basename(upload.name.replace(/\\/g, "/"))
-    .replace(/[<>:"|?*\x00-\x1f]/g, "_");
+  const safeUploadName = safeWorkbookName(upload.name);
   const workbookBaseName = path.basename(safeUploadName, path.extname(safeUploadName));
   const workbookPath = path.join(temporaryDirectory, "upload.xlsx");
   const temporaryPipelineDirectory = path.join(temporaryDirectory, "pipeline");
@@ -246,7 +251,12 @@ export async function POST(request: Request): Promise<Response> {
     `${path.basename(pipelineJsonPath, ".pipeline.json")}.playwright-instructions.json`,
   );
 
+  let conversionRecorded = false;
   try {
+    const { error: createError } = await auth.supabase.from("project_conversions")
+      .insert({ id: conversionRunId, project_id: projectId, user_id: auth.user.id, workbook_name: safeUploadName });
+    if (createError) throw new Error("Unable to initialize project preparation history.");
+    conversionRecorded = true;
     await writeFile(workbookPath, new Uint8Array(await upload.arrayBuffer()));
     const { pipeline, conversion, instructionCases } = await withArtifactLock(async () => {
       await runWorkerCommand("pipeline", [workbookPath, temporaryPipelineDirectory]);
@@ -256,7 +266,10 @@ export async function POST(request: Request): Promise<Response> {
       await copyFile(temporaryPipelineWorkbookPath, pipelineWorkbookPath);
       const pipelineResult = parsePipelineResult(await readJsonFile(pipelineJsonPath));
 
-      await runWorkerCommand("conversion", [pipelineJsonPath, conversionArtifactsDirectory]);
+      await runWorkerCommand("conversion", [pipelineJsonPath, conversionArtifactsDirectory], {
+        QA_USAGE_PROJECT_ID: projectId,
+        QA_USAGE_ACTIVITY: "Workbook preparation",
+      });
       const conversionResult = parseConversionReport(await readJsonFile(conversionReportPath));
       const instructionFile = PlaywrightInstructionFileSchema.parse(
         await readJsonFile(instructionFilePath),
@@ -299,6 +312,14 @@ export async function POST(request: Request): Promise<Response> {
       };
     });
 
+    const { data: updated, error: updateError } = await historyClient.from("project_conversions").update({
+      status: "COMPLETED", total_cases: pipeline.totalTestCases, ready_cases: conversion.convertedReady,
+    }).eq("id", conversionRunId).eq("project_id", projectId).select("id").maybeSingle();
+    if (updateError || !updated) throw new Error("Unable to update project preparation history.");
+
+    const currentAccess = await requireWorkbookProject(auth.supabase, projectId);
+    if (currentAccess.error) return currentAccess.error;
+
     return Response.json({
       sourceFileName: upload.name,
       pipeline: {
@@ -318,6 +339,11 @@ export async function POST(request: Request): Promise<Response> {
     });
   } catch (error) {
     console.error("Workbook pipeline/conversion failed:", error);
+    if (conversionRecorded) {
+      const { error: historyError } = await historyClient.from("project_conversions")
+        .update({ status: "FAILED" }).eq("id", conversionRunId).eq("project_id", projectId);
+      if (historyError) console.error("Unable to mark project preparation as failed.", historyError.code);
+    }
     return Response.json(
       {
         error:

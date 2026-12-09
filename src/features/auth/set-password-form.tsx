@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Image from "next/image";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -38,6 +37,7 @@ export interface SetPasswordFormProps {
   accountEmail: string;
   displayName: string | null;
   assignedRole: UserRole;
+  requiresChange: boolean;
 }
 
 type SetupFeedback =
@@ -48,9 +48,10 @@ export function SetPasswordForm({
   accountEmail,
   displayName,
   assignedRole,
+  requiresChange,
 }: SetPasswordFormProps) {
   const router = useRouter();
-  const { isConfigured, setAuthenticatedUser, setInactiveAccount } =
+  const { isConfigured, setAuthenticatedUser, setInactiveAccount, signOut } =
     useAuthSession();
 
   const passwordInputId = React.useId();
@@ -254,7 +255,7 @@ export function SetPasswordForm({
 
         <div className="space-y-1 pt-1">
           <CardTitle className="text-2xl font-bold tracking-tight">
-            Set your password
+            {requiresChange ? "Change your temporary password" : "Set your password"}
           </CardTitle>
           <CardDescription>
             Create a password for{" "}
@@ -424,11 +425,17 @@ export function SetPasswordForm({
       </CardContent>
 
       <CardFooter className="flex-col gap-3">
-        <Button type="button" variant="outline" className="w-full" asChild>
-          <Link href={APP_ROUTES.login}>
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            Back to Login
-          </Link>
+        <Button type="button" variant="outline" className="w-full" disabled={isSubmitting} onClick={async () => {
+          const result = await signOut();
+          if (!result.ok) {
+            setFeedback({ kind: "error", title: "Could Not Sign Out", message: result.message });
+            return;
+          }
+          router.replace(APP_ROUTES.login);
+          router.refresh();
+        }}>
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Sign Out
         </Button>
       </CardFooter>
     </Card>

@@ -4,10 +4,9 @@ import * as React from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Loader2, LogOut, Menu, X } from "lucide-react";
+import { AlertCircle, ChevronDown, KeyRound, Loader2, LogOut, Menu, Settings, X } from "lucide-react";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { WorkbenchNavigation } from "@/components/layout/workbench-navigation";
-import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { useAuthSession } from "@/features/auth/auth-context";
 import { APP_ROUTES } from "@/lib/constants";
@@ -15,16 +14,34 @@ import { getPublicAppConfig } from "@/lib/env";
 
 /**
  * Shared workbench header with Concentrix brand mark, primary navigation
- * (Dashboard, Upload, History, Login), adjacent ThemeToggle, optional
- * backend-authenticated session controls, and responsive mobile drawer.
+ * navigation, theme control, and account actions.
  */
 export function WorkbenchHeader() {
   const router = useRouter();
   const { appName } = getPublicAppConfig();
   const { session, signOut } = useAuthSession();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [isSigningOut, setIsSigningOut] = React.useState(false);
   const [signOutError, setSignOutError] = React.useState<string | null>(null);
+  const accountMenuRef = React.useRef<HTMLDivElement>(null);
+  const accountButtonRef = React.useRef<HTMLButtonElement>(null);
+
+  React.useEffect(() => {
+    if (!accountMenuOpen) return;
+
+    const closeOnOutsideInteraction = (event: Event) => {
+      if (event.target instanceof Node && !accountMenuRef.current?.contains(event.target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsideInteraction);
+    document.addEventListener("focusin", closeOnOutsideInteraction);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideInteraction);
+      document.removeEventListener("focusin", closeOnOutsideInteraction);
+    };
+  }, [accountMenuOpen]);
 
   React.useEffect(() => {
     if (!mobileMenuOpen) {
@@ -48,6 +65,7 @@ export function WorkbenchHeader() {
     try {
       const result = await signOut();
       if (result.ok) {
+        setAccountMenuOpen(false);
         setMobileMenuOpen(false);
         router.push(APP_ROUTES.login);
         router.refresh();
@@ -59,40 +77,15 @@ export function WorkbenchHeader() {
     }
   };
 
-  const renderSessionControls = (badgeClassName: string) => {
-    if (session.status !== "authenticated") {
-      return null;
-    }
-    return (
-      <>
-        <Badge variant="emerald" className={badgeClassName}>
-          {session.user.displayName || session.user.identifier}
-        </Badge>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={isSigningOut}
-          aria-busy={isSigningOut}
-          onClick={handleSignOut}
-        >
-          {isSigningOut ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          {isSigningOut ? "Signing out..." : "Sign Out"}
-        </Button>
-      </>
-    );
-  };
-
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--header-bg)] backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-[1400px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <Link
           href={APP_ROUTES.dashboard}
-          onClick={() => setMobileMenuOpen(false)}
+          onClick={() => {
+            setAccountMenuOpen(false);
+            setMobileMenuOpen(false);
+          }}
           className="flex min-w-0 items-center gap-2.5 rounded-lg text-sm font-semibold tracking-tight text-[var(--text-primary)]"
         >
           <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[#022631]">
@@ -116,8 +109,65 @@ export function WorkbenchHeader() {
           <ThemeToggle />
 
           {session.status === "authenticated" ? (
-            <div className="hidden items-center gap-2 lg:flex">
-              {renderSessionControls("max-w-[160px] truncate")}
+            <div
+              ref={accountMenuRef}
+              className="relative"
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && accountMenuOpen) {
+                  setAccountMenuOpen(false);
+                  accountButtonRef.current?.focus();
+                }
+              }}
+            >
+              <Button
+                ref={accountButtonRef}
+                variant="outline"
+                size="sm"
+                className="gap-1.5 px-2 sm:px-3"
+                aria-expanded={accountMenuOpen}
+                aria-controls="workbench-account-actions"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAccountMenuOpen((open) => !open);
+                }}
+              >
+                <span className="max-w-24 truncate sm:max-w-40">
+                  {session.user.displayName || session.user.identifier}
+                </span>
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              </Button>
+
+              <div
+                id="workbench-account-actions"
+                role="group"
+                aria-label="Account actions"
+                hidden={!accountMenuOpen}
+                className="absolute right-0 top-full z-10 mt-2 w-48 space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5 shadow-lg"
+              >
+                <Button variant="ghost" size="sm" className="w-full justify-start" asChild>
+                  <Link href={APP_ROUTES.settings} onClick={() => setAccountMenuOpen(false)}>
+                    <Settings aria-hidden="true" />
+                    Settings
+                  </Link>
+                </Button>
+                <Button variant="ghost" size="sm" className="w-full justify-start" asChild>
+                  <Link href={`${APP_ROUTES.settings}#change-password`} onClick={() => setAccountMenuOpen(false)}>
+                    <KeyRound aria-hidden="true" />
+                    Change Password
+                  </Link>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  disabled={isSigningOut}
+                  aria-busy={isSigningOut}
+                  onClick={handleSignOut}
+                >
+                  {isSigningOut ? <Loader2 className="animate-spin" aria-hidden="true" /> : <LogOut aria-hidden="true" />}
+                  {isSigningOut ? "Logging out..." : "Logout"}
+                </Button>
+              </div>
             </div>
           ) : null}
 
@@ -132,7 +182,10 @@ export function WorkbenchHeader() {
                 ? "Close navigation menu"
                 : "Open navigation menu"
             }
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setAccountMenuOpen(false);
+              setMobileMenuOpen((prev) => !prev);
+            }}
           >
             {mobileMenuOpen ? (
               <X className="h-4 w-4" aria-hidden="true" />
@@ -148,16 +201,11 @@ export function WorkbenchHeader() {
           id="workbench-mobile-nav"
           className="border-t border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-4 sm:px-6 lg:hidden"
         >
-          <div className="mx-auto max-w-[1400px] space-y-4">
+          <div className="mx-auto max-w-[1400px]">
             <WorkbenchNavigation
               orientation="vertical"
               onNavigate={() => setMobileMenuOpen(false)}
             />
-            {session.status === "authenticated" ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 pt-3">
-                {renderSessionControls("max-w-[200px] truncate")}
-              </div>
-            ) : null}
           </div>
         </div>
       ) : null}

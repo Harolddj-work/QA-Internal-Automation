@@ -2,6 +2,20 @@
 
 This document describes the Phase 1 database schema defined in [20261208000001_initial_schema.sql](file:///c:/Users/jehiel.feruelo/Documents/GitHub/QA-Automation-Workbench/supabase/migrations/20261208000001_initial_schema.sql).
 
+## Employee onboarding, projects, and AI usage
+
+Apply `migrations/20261209000001_projects_usage_passwords.sql` and then `migrations/20261209000002_shared_projects.sql` before releasing the updated workbench. The shared-project migration preserves existing project names, IDs, and history. Employees now create a named project before uploading workbooks. Owners and admins can add existing workbench accounts as members. Project members can upload and view project activity, results, and token usage. Access is scoped by project membership in the database.
+
+Set `APP_URL` to the workbench origin and allow `<APP_URL>/auth/confirm` in Supabase Auth redirect URLs. Configure Auth email delivery and use `templates/recovery.html` for the hosted **Reset Password** email template. The local Supabase configuration already references this template. The admin invite sends the setup link through this template and displays the initial password in the Admin screen for private sharing.
+
+Set `QA_AI_MODEL_RATES_USD` in the server or worker environment to a JSON object keyed by the exact model ID returned by OpenAI. Each entry takes `inputPerMillion`, `outputPerMillion`, and optionally `cachedInputPerMillion`, in USD. Token usage is recorded even when a matching rate is absent. New totals include the priced requests and mark partial estimates when other rates are missing. Rates are captured when usage is recorded.
+
+For example, the following illustrates the configuration format using placeholder rates and a placeholder model ID.
+
+```dotenv
+QA_AI_MODEL_RATES_USD='{"model-id":{"inputPerMillion":1,"outputPerMillion":4,"cachedInputPerMillion":0.25}}'
+```
+
 ---
 
 ## 1. Tables & Purpose

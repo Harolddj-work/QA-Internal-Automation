@@ -35,7 +35,7 @@ export async function fetchAdminUsers(): Promise<AdminManagedUser[]> {
 export async function inviteEmployee(input: {
   email: string;
   displayName?: string;
-}): Promise<{ message: string }> {
+}): Promise<{ message: string; temporaryPassword: string; emailSent: boolean }> {
   const response = await fetch("/api/admin/users/invite", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -51,9 +51,11 @@ export async function inviteEmployee(input: {
       await readErrorMessage(response, "Unable to send invitation"),
     );
   }
-  const payload = (await response.json()) as { message?: string };
+  const payload = (await response.json()) as { message?: string; temporaryPassword: string; emailSent: boolean };
   return {
     message: payload.message || "Employee invitation sent.",
+    temporaryPassword: payload.temporaryPassword,
+    emailSent: payload.emailSent,
   };
 }
 

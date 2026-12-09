@@ -64,7 +64,7 @@ npm run build
 
 ## Upload-to-Automation Workflow
 
-On the workbook upload page, run the server-side pipeline and review the generated plans. Selecting **Proceed with Automation** runs the worker workflow against the uploaded `.xlsx`: it converts eligible instructions, executes approved browser cases, writes results into a new workbook, and displays the per-case outcomes with a download link. The uploaded file is retained unchanged.
+In **Projects**, create a named project or open one you already have access to. Add teammates by their existing workbench email addresses, then select **Upload Workbook**. Run the server-side pipeline and review the generated plans. **Proceed with Automation** converts eligible instructions, executes approved browser cases, and writes the results into a new workbook. Open the project to review its activity, download results, and check token usage.
 
 Browser execution remains guarded by worker configuration. Set `QA_ALLOWED_ORIGINS` to the exact authorized HTTP(S) origins used by the tests. The worker also requires `QA_ALLOW_REPEAT=1` before it will perform its three-attempt execution policy; enable this only when repeated test actions are authorized in the target environment. Missing or invalid settings are reported as `CANNOT RUN` outcomes rather than bypassed.
 

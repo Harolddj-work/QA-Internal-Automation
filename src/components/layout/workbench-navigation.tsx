@@ -3,8 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  FileSpreadsheet,
-  History,
+  FolderOpen,
   LayoutDashboard,
   LogIn,
   ShieldCheck,
@@ -29,15 +28,9 @@ export const WORKBENCH_NAV_ITEMS: readonly NavItem[] = [
     matchPrefix: false,
   },
   {
-    href: APP_ROUTES.upload,
-    label: "Upload",
-    icon: FileSpreadsheet,
-    matchPrefix: true,
-  },
-  {
-    href: APP_ROUTES.history,
-    label: "History",
-    icon: History,
+    href: APP_ROUTES.projects,
+    label: "Projects",
+    icon: FolderOpen,
     matchPrefix: true,
   },
   {
