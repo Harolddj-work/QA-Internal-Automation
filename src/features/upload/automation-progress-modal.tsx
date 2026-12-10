@@ -78,7 +78,7 @@ export function AutomationProgressModal({
 
   const currentPhase: AutomationProgressPhase = progress?.phase ?? "pipeline";
   const currentPhaseIdx = PHASE_ORDER[currentPhase] ?? 0;
-  const percent = progress?.percent ?? 5;
+  const percent = progress?.percent ?? 0;
   const activeDetail =
     progress?.detail ?? "Initializing automation run and preparing worker...";
 
@@ -102,10 +102,10 @@ export function AutomationProgressModal({
             <div className="flex items-center gap-1.5">
               <Badge variant="muted" className="font-mono">
                 <Clock className="mr-1 h-3 w-3" aria-hidden="true" />
-                {formatElapsed(elapsedSeconds)}
+                <span className="sr-only">Elapsed </span>{formatElapsed(elapsedSeconds)}
               </Badge>
               <Badge variant="gold" className="font-mono">
-                {percent}%
+                <span className="sr-only">Progress </span>{percent}%
               </Badge>
             </div>
           </div>

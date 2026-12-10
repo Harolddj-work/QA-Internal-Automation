@@ -21,6 +21,7 @@ import {
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
+  createSharedProgressWriter,
   registerAutomationInteraction,
   unregisterAutomationInteraction,
 } from "@/services/upload/automation-interactions";
@@ -29,6 +30,8 @@ import { getZendeskOAuthSessionToken } from "@/services/upload/zendesk-oauth-sto
 import { runWorkerCommand } from "@/services/upload/worker-command";
 import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
 import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
+import { parseWorkflowCaseResult } from "@/services/upload/automation-service";
+import { readScreenshot } from "../../../../apps/worker/src/execution/screenshots.ts";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 
 export const runtime = "nodejs";
@@ -459,6 +462,7 @@ export async function POST(
     );
   }
 
+  let sharedProgress: ReturnType<typeof createSharedProgressWriter> | undefined;
   try {
     const workbookBytes = new Uint8Array(
       await upload.arrayBuffer()
@@ -485,7 +489,9 @@ export async function POST(
     await writeFile(workbookPath, workbookBytes);
     await mkdir(path.dirname(artifactRoot), { recursive: true });
     const interactionDir = path.join(temporaryDirectory, "interaction");
-    if (interactionId) {
+    if (interactionId && IS_VERCEL) {
+      sharedProgress = createSharedProgressWriter(auth.user.id, interactionId);
+    } else if (interactionId) {
       await mkdir(interactionDir, { recursive: true, mode: 0o700 });
       registerAutomationInteraction(interactionId, {
         userId: auth.user.id,
@@ -498,7 +504,7 @@ export async function POST(
       QA_USAGE_PROJECT_ID: projectId,
       QA_USAGE_ACTIVITY: "Automation planning",
       QA_2FA_TIMEOUT_MS: String(TWO_FACTOR_TIMEOUT_MS),
-      ...(interactionId ? { QA_INTERACTION_DIR: interactionDir } : {}),
+      ...(interactionId && !IS_VERCEL ? { QA_INTERACTION_DIR: interactionDir } : {}),
       ...(zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: zendeskOAuthKey } : {}),
     };
 
@@ -509,6 +515,7 @@ export async function POST(
         original: workbookPath,
         outputDir: artifactRoot,
         progress: console.log,
+        progressSink: sharedProgress?.write,
         env: { ...process.env, ...workflowEnv },
       });
       resultsPath = workflow.executionResults;
@@ -586,6 +593,22 @@ export async function POST(
         throw new Error(
           `Failed to upload execution results: ${resultsUploadError.message}`
         );
+      }
+      const screenshotDirectory = path.join(path.dirname(resultsPath), "screenshots");
+      for (const row of executionResults.cases) {
+        const testCase = parseWorkflowCaseResult(row);
+        for (const evidence of testCase.screenshots ?? []) {
+          try {
+            const image = await readScreenshot(screenshotDirectory, testCase, evidence);
+            const { error } = await historyClient.storage.from(ARTIFACT_BUCKET).upload(
+              `${auth.user.id}/${runId}/screenshots/${evidence.filename}`, image,
+              { contentType: "image/png", upsert: false },
+            );
+            if (error) console.error("Unable to upload run screenshot.", error.message);
+          } catch (error) {
+            console.error("Unable to persist run screenshot.", error);
+          }
+        }
       }
     }
 
@@ -667,6 +690,7 @@ export async function POST(
       { status: 500 }
     );
   } finally {
+    await sharedProgress?.close().catch(console.error);
     if (interactionId) {
       unregisterAutomationInteraction(interactionId);
     }

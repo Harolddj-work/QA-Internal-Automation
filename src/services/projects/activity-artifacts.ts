@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../../../apps/worker/src/conversion/schemas/instruction.schema.ts";
@@ -72,8 +73,14 @@ export async function readProjectActivityDetails(input: {
   const empty: ProjectActivityDetails = { available: false, total: 0, cases: [] };
   if (kind === "preparation" && stage === "results") return empty;
 
-  let directory: string;
-  if (kind === "preparation") {
+  let directory = "";
+  let raw: unknown;
+  if (kind === "run" && stage === "results" && process.env.VERCEL === "1") {
+    if (!downloadable) return empty;
+    const { data } = await createSupabaseAdminClient().storage.from("automation-artifacts")
+      .download(`${actorId}/${activityId}/execution-results.json`);
+    raw = data ? JSON.parse(await data.text()) : null;
+  } else if (kind === "preparation") {
     const root = buildUserScopedArtifactBase(path.join(process.cwd(), "apps", "worker"), "conversions", actorId, activityId);
     directory = path.join(root, stage === "preview" ? "pipeline" : "conversion");
   } else {
@@ -81,7 +88,7 @@ export async function readProjectActivityDetails(input: {
     if (!runDirectory) return empty;
     directory = runDirectory;
   }
-  const raw = await readStage(directory, stage);
+  if (directory) raw = await readStage(directory, stage);
   if (raw === null && stage !== "report") return empty;
   let cases: ProjectActivityCase[];
   let workbookUrl: string | undefined;

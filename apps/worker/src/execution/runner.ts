@@ -6,7 +6,7 @@ import type { InstructionCaseSchema } from "../conversion/schemas/instruction.sc
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
 import { blocked, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
-import { writeWorkflowProgress } from "../workflow/progress.js";
+import { writeWorkflowProgress, type WorkflowProgressSink } from "../workflow/progress.js";
 import {
     caseInvolvesLogin,
     DEFAULT_TWO_FACTOR_TIMEOUT_MS,
@@ -29,6 +29,7 @@ export interface RunnerOptions {
     screenshotDirectory?: string;
     zendeskOAuthToken?: string;
     interactionDirectory?: string;
+    progressSink?: WorkflowProgressSink | undefined;
     twoFactorTimeoutMs?: number;
 }
 export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOptions {
@@ -349,7 +350,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     currentCaseIndex: caseNumber,
                     totalCases,
                     currentTestCaseId: item.testCaseId,
-                });
+                }, options.progressSink);
                 const result = await executeAttempt(browser, item, n, options, progress);
                 attempts.push(result);
                 if (result.status !== "FAIL" || result.runtime.twoFactorFailed === true)
@@ -366,7 +367,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 currentCaseIndex: caseNumber,
                 totalCases,
                 currentTestCaseId: item.testCaseId,
-            });
+            }, options.progressSink);
         }
     }
     finally {

@@ -2,6 +2,8 @@ import "server-only";
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import type { WorkflowProgressSink } from "../../../apps/worker/src/workflow/progress.ts";
 
 export type AutomationProgressPhase =
   | "pipeline"
@@ -66,6 +68,38 @@ export function registerAutomationInteraction(
 
 export function unregisterAutomationInteraction(interactionId: string): void {
   getRegistry().delete(interactionId);
+}
+
+function interactionProgressPath(userId: string, interactionId: string) {
+  return `${userId}/interactions/${interactionId}.json`;
+}
+
+export function createSharedProgressWriter(userId: string, interactionId: string) {
+  const storage = createSupabaseAdminClient().storage.from("automation-artifacts");
+  const file = interactionProgressPath(userId, interactionId);
+  let pending = Promise.resolve();
+
+  const write: WorkflowProgressSink = (snapshot) => {
+    pending = pending.then(async () => {
+      const { error } = await storage.upload(file, JSON.stringify(snapshot), {
+        contentType: "application/json",
+        upsert: true,
+      });
+      if (error) console.error("Unable to publish automation progress.", error.message);
+    }).catch((error: unknown) => {
+      console.error("Unable to publish automation progress.", error);
+    });
+    return pending;
+  };
+
+  return {
+    write,
+    async close() {
+      await pending;
+      const { error } = await storage.remove([file]);
+      if (error) console.error("Unable to remove automation progress.", error.message);
+    },
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -136,6 +170,12 @@ export async function readInteractionChallenge(
   challenge: AutomationTwoFactorChallenge | null;
   progress: AutomationProgressSnapshot | null;
 }> {
+  if (process.env.VERCEL === "1") {
+    const { data, error } = await createSupabaseAdminClient().storage.from("automation-artifacts")
+      .download(interactionProgressPath(userId, interactionId), {}, { cache: "no-store" });
+    const progress = !error && data ? parseProgress(JSON.parse(await data.text())) : null;
+    return { active: Boolean(progress), challenge: null, progress };
+  }
   const entry = getRegistry().get(interactionId);
   if (!entry || entry.userId !== userId) {
     return { active: false, challenge: null, progress: null };

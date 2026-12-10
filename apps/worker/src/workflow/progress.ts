@@ -19,20 +19,27 @@ export interface WorkflowProgressSnapshot {
   updatedAt: string;
 }
 
+export type WorkflowProgressSink = (snapshot: WorkflowProgressSnapshot) => Promise<void>;
+
 export async function writeWorkflowProgress(
   interactionDirectory: string | undefined,
   input: Omit<WorkflowProgressSnapshot, "updatedAt">,
+  sink?: WorkflowProgressSink,
 ): Promise<void> {
-  if (!interactionDirectory) return;
   try {
-    await fs.mkdir(interactionDirectory, { recursive: true, mode: 0o700 });
-    const targetPath = path.join(interactionDirectory, "progress.json");
-    const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
     const snapshot: WorkflowProgressSnapshot = {
       ...input,
       percent: Math.max(0, Math.min(100, Math.round(input.percent))),
       updatedAt: new Date().toISOString(),
     };
+    if (sink) {
+      await sink(snapshot);
+      return;
+    }
+    if (!interactionDirectory) return;
+    await fs.mkdir(interactionDirectory, { recursive: true, mode: 0o700 });
+    const targetPath = path.join(interactionDirectory, "progress.json");
+    const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(tempPath, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 });
     await fs.rename(tempPath, targetPath);
   } catch {

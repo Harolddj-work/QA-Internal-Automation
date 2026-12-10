@@ -8,7 +8,7 @@ import { applyResults, embedScreenshots, prepareWorkbook, saveWorkbook, type Pre
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
 import { ATTEMPT_NUMBERS, MAX_ATTEMPTS } from "../execution/attempt-policy.js";
 import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } from "../execution/results.js";
-import { writeWorkflowProgress } from "./progress.js";
+import { writeWorkflowProgress, type WorkflowProgressSink } from "./progress.js";
 const ReportSchema = z.object({ contractVersion: z.literal(4), sourceFile: z.string().nullable().optional(), sourceProcessedAt: z.string().nullable().optional(), cases: z.array(z.object({ sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), testCaseId: z.string().min(1), status: z.enum(["READY", "NEEDS_CLARIFICATION", "UNSUPPORTED", "INVALID", "CONVERSION_ERROR"]), issues: z.array(z.string()).optional(), clarificationQuestions: z.array(z.string()).optional() })) });
 type Pipeline = z.infer<typeof PipelineInputSchema>;
 type Report = z.infer<typeof ReportSchema>;
@@ -46,12 +46,12 @@ function validateHandoff(prepared: PreparedWorkbook, pipeline: Pipeline, plans: 
             throw new Error("Instruction source context differs from pipeline; reconversion is required.");
     }
 }
-async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv) {
+async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv, progressSink?: WorkflowProgressSink) {
     validateHandoff(prepared, pipeline, plans, report); // No browser actions before all row checks pass.
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, progressSink };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -60,7 +60,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
             : "No READY browser test cases to execute.",
         percent: 38,
         totalCases: plans.length,
-    });
+    }, progressSink);
     const executed = await runBrowserCases(plans, runnerOptions, progress);
     const runMap = indexBySource(executed);
     const results: CaseResult[] = prepared.cases.map(c => {
@@ -88,7 +88,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         detail: "Writing execution results and embedding screenshots into workbook...",
         percent: 92,
         totalCases: prepared.cases.length,
-    });
+    }, progressSink);
     await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length, cases: results });
     applyResults(prepared, results);
     await embedScreenshots(prepared, results, screenshotDirectory);
@@ -99,7 +99,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         detail: "Execution complete. Loading report...",
         percent: 100,
         totalCases: prepared.cases.length,
-    });
+    }, progressSink);
     return { outputWorkbook: output, executionResults: resultPath, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length };
 }
 const ScreenshotSchema = z.object({ attempt: z.literal(ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
@@ -129,10 +129,11 @@ export interface WorkflowInput {
 
     progress?: (message: string) => void;
     env?: NodeJS.ProcessEnv;
+    progressSink?: WorkflowProgressSink;
 }
 
 export async function runWorkflow(input: WorkflowInput) {
-    const { original, existing, env = process.env } = input;
+    const { original, existing, env = process.env, progressSink } = input;
     const progress = input.progress ?? (() => { });
     if (path.extname(original).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");
@@ -150,7 +151,7 @@ export async function runWorkflow(input: WorkflowInput) {
         phaseLabel: "Workbook Pipeline",
         detail: "Reading and normalizing Excel workbook...",
         percent: 8,
-    });
+    }, progressSink);
     const prepared = await prepareWorkbook(snapshot);
     let pipeline: Pipeline;
     let plans: InstructionCase[] = [];
@@ -167,7 +168,7 @@ export async function runWorkflow(input: WorkflowInput) {
                 detail: `Converting ${readyCount} test case${readyCount === 1 ? "" : "s"} into Playwright instructions...`,
                 percent: 18,
                 totalCases: readyCount,
-            });
+            }, progressSink);
             const { convertPipelineData } = await import("../conversion/processors/conversion.processor.js");
             const { writeConversionOutputs } = await import("../conversion/outputs/instruction.compiler.js");
             const converted = await convertPipelineData(summary, (message) => {
@@ -185,7 +186,7 @@ export async function runWorkflow(input: WorkflowInput) {
                         currentCaseIndex: current,
                         totalCases: total,
                         currentTestCaseId: match[3],
-                    });
+                    }, progressSink);
                 }
             });
             const outputs = await writeConversionOutputs(dir, base, converted.instructions, converted.report);
@@ -201,5 +202,5 @@ export async function runWorkflow(input: WorkflowInput) {
         plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
-    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env);
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, progressSink);
 }
