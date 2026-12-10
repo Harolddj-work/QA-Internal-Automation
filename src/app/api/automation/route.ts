@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -26,6 +27,7 @@ import {
 import { TWO_FACTOR_TIMEOUT_MS } from "@/services/upload/auth-requirements";
 import { getZendeskOAuthSessionToken } from "@/services/upload/zendesk-oauth-store";
 import { runWorkerCommand } from "@/services/upload/worker-command";
+import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
 import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 
@@ -42,7 +44,6 @@ const ARTIFACT_BUCKET = "automation-artifacts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 }
 
 function normalizeAllowedOrigins(raw: string): string {
@@ -366,7 +367,7 @@ export async function POST(
   }
 
   const workbookName = safeWorkbookName(upload.name);
-  const project = await requireWorkbookProject(auth.supabase, formData.get("projectId"));
+  const project = await requireWorkbookProject(auth.supabase, validatedProjectId);
   if (project.error) return project.error;
   const projectId = project.id;
   const historyClient = createSupabaseAdminClient();
@@ -477,8 +478,6 @@ export async function POST(
       }
     }
 
-    const { mkdir } = await import("node:fs/promises");
-
     await mkdir(inputDirectory, {
       recursive: true,
     });
@@ -494,27 +493,36 @@ export async function POST(
         interactionDir,
       });
     }
-    await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], {
+    const workflowEnv = {
       ...envOverrides,
       QA_USAGE_PROJECT_ID: projectId,
       QA_USAGE_ACTIVITY: "Automation planning",
       QA_2FA_TIMEOUT_MS: String(TWO_FACTOR_TIMEOUT_MS),
       ...(interactionId ? { QA_INTERACTION_DIR: interactionDir } : {}),
       ...(zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: zendeskOAuthKey } : {}),
+    };
 
-    // Execute the workflow directly without npm or tsx.
-    const workflow = await runWorkflow({
-      original: workbookPath,
-      outputDir: artifactRoot,
-      progress: console.log,
-      env: {
-        ...process.env,
-        ...envOverrides,
-      },
-    });
-
-    const resultsPath = workflow.executionResults;
-    const outputWorkbookPath = workflow.outputWorkbook;
+    let resultsPath: string;
+    let outputWorkbookPath: string;
+    if (IS_VERCEL) {
+      const workflow = await runWorkflow({
+        original: workbookPath,
+        outputDir: artifactRoot,
+        progress: console.log,
+        env: { ...process.env, ...workflowEnv },
+      });
+      resultsPath = workflow.executionResults;
+      outputWorkbookPath = workflow.outputWorkbook;
+    } else {
+      await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], workflowEnv);
+      const runDirectory = await findWorkflowRunDirectory(auth.user.id, runId);
+      if (!runDirectory) {
+        throw new Error("The workflow did not produce exactly one result directory.");
+      }
+      const baseName = path.basename(workbookName, path.extname(workbookName));
+      resultsPath = path.join(runDirectory, `${baseName}.execution-results.json`);
+      outputWorkbookPath = path.join(runDirectory, `${baseName}.results.xlsx`);
+    }
 
     const executionResults: unknown = JSON.parse(
       await readFile(resultsPath, "utf8")
@@ -611,7 +619,7 @@ export async function POST(
         completed_at: new Date().toISOString(),
         metadata: {
           sourceFileName: workbookName,
-          outputFileName: `${baseName}.results.xlsx`,
+          outputFileName,
           alreadyPassed: executionResults.alreadyPassed,
         },
       })

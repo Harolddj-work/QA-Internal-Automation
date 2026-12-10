@@ -207,11 +207,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
   );
 
   React.useEffect(() => {
-    if (!isAutomating || !activeInteractionId) {
-      setActiveTwoFactorChallenge(null);
-      setActiveProgress(null);
-      return;
-    }
+    if (!isAutomating || !activeInteractionId) return;
 
     let cancelled = false;
     let inFlight = false;
@@ -743,17 +739,21 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         }}
       />
 
-      <AutomationProgressModal
-        open={isAutomating && !activeTwoFactorChallenge}
-        fileName={selectedFileMeta?.name ?? null}
-        progress={activeProgress}
-      />
+      {isAutomating && !activeTwoFactorChallenge && (
+        <AutomationProgressModal
+          fileName={selectedFileMeta?.name ?? null}
+          progress={activeProgress}
+        />
+      )}
 
-      <TwoFactorModal
-        challenge={activeTwoFactorChallenge}
-        onSubmitCode={handleSubmitTwoFactorCode}
-        onCancelChallenge={handleCancelTwoFactorChallenge}
-      />
+      {activeTwoFactorChallenge && (
+        <TwoFactorModal
+          key={activeTwoFactorChallenge.challengeId}
+          challenge={activeTwoFactorChallenge}
+          onSubmitCode={handleSubmitTwoFactorCode}
+          onCancelChallenge={handleCancelTwoFactorChallenge}
+        />
+      )}
 
       <RecordDetailDialog
         record={selectedRecord}

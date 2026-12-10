@@ -19,7 +19,7 @@ import { Progress } from "@/components/ui/progress";
 import type { AutomationTwoFactorChallenge } from "@/services/upload/automation-service";
 
 export interface TwoFactorModalProps {
-  challenge: AutomationTwoFactorChallenge | null;
+  challenge: AutomationTwoFactorChallenge;
   onSubmitCode: (challengeId: string, code: string) => Promise<void>;
   onCancelChallenge: (challengeId: string) => Promise<void>;
 }
@@ -39,42 +39,31 @@ export function TwoFactorModal({
   const [code, setCode] = React.useState("");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [remainingMs, setRemainingMs] = React.useState(0);
+  const [remainingMs, setRemainingMs] = React.useState(challenge.timeoutMs);
 
-  const challengeId = challenge?.challengeId ?? null;
-
+  const expiresAt = challenge.expiresAt;
   React.useEffect(() => {
-    setCode("");
-    setError(null);
-    setIsSubmitting(false);
-  }, [challengeId]);
-
-  React.useEffect(() => {
-    if (!challenge) {
-      setRemainingMs(0);
-      return;
-    }
-
-    const expiresAtMs = Date.parse(challenge.expiresAt);
+    const expiresAtMs = Date.parse(expiresAt);
     const updateRemaining = () => {
       setRemainingMs(Math.max(0, expiresAtMs - Date.now()));
     };
 
-    updateRemaining();
+    const initialUpdate = window.setTimeout(updateRemaining, 0);
     const timer = window.setInterval(updateRemaining, 250);
-    return () => window.clearInterval(timer);
-  }, [challenge]);
+    return () => {
+      window.clearTimeout(initialUpdate);
+      window.clearInterval(timer);
+    };
+  }, [expiresAt]);
 
-  const isExpired = Boolean(challenge) && remainingMs <= 0;
-  const totalMs = challenge?.timeoutMs || 120_000;
-  const progressPercent = challenge
-    ? Math.max(0, Math.min(100, (remainingMs / totalMs) * 100))
-    : 0;
+  const isExpired = remainingMs <= 0;
+  const totalMs = challenge.timeoutMs || 120_000;
+  const progressPercent = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
   const isUrgent = remainingMs > 0 && remainingMs <= 30_000;
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!challenge || isSubmitting || isExpired) return;
+    if (isSubmitting || isExpired) return;
     const trimmed = code.trim();
     if (!trimmed) {
       setError("Enter the 2FA verification code before submitting.");
@@ -91,7 +80,7 @@ export function TwoFactorModal({
   };
 
   const handleCancel = async () => {
-    if (!challenge || isSubmitting) return;
+    if (isSubmitting) return;
     setIsSubmitting(true);
     setError(null);
     try {
@@ -103,7 +92,7 @@ export function TwoFactorModal({
   };
 
   return (
-    <Dialog open={Boolean(challenge)}>
+    <Dialog open>
       <DialogContent
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}

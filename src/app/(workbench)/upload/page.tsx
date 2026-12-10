@@ -1,4 +1,9 @@
-import { redirect } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { PageContainer, PageHeader } from "@/components/layout/page-container";
+import { Button } from "@/components/ui/button";
+import { WorkbookUploadWorkbench } from "@/features/upload/workbook-upload-workbench";
 import { APP_ROUTES } from "@/lib/constants";
 import { requireUser } from "@/lib/supabase/require-user";
 import { requireApiUser } from "@/lib/supabase/require-api-user";

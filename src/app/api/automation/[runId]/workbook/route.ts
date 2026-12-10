@@ -93,16 +93,14 @@ export async function GET(
     });
   }
 
-  const runDirectory = await findWorkflowRunDirectory(
-    auth.user.id,
-    runId,
-  );
-  if (!runDirectory) {
-    return Response.json({ error: "Workbook not found." }, { status: 404 });
-  }
+  try {
+    const runDirectory = await findWorkflowRunDirectory(auth.user.id, runId);
+    if (!runDirectory) {
+      return Response.json({ error: "Workbook not found." }, { status: 404 });
+    }
 
-  const workbooks = (await readdir(runDirectory))
-    .filter((name) => name.endsWith(".results.xlsx"));
+    const workbooks = (await readdir(runDirectory))
+      .filter((name) => name.endsWith(".results.xlsx"));
     if (workbooks.length !== 1) {
       return Response.json(
         { error: "Workbook not found." },

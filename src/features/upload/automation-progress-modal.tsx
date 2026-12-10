@@ -17,7 +17,6 @@ import type {
 } from "@/services/upload/automation-service";
 
 export interface AutomationProgressModalProps {
-  open: boolean;
   fileName: string | null;
   progress: AutomationProgressSnapshot | null;
 }
@@ -64,23 +63,18 @@ function formatElapsed(seconds: number): string {
 }
 
 export function AutomationProgressModal({
-  open,
   fileName,
   progress,
 }: AutomationProgressModalProps) {
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
 
   React.useEffect(() => {
-    if (!open) {
-      setElapsedSeconds(0);
-      return;
-    }
     const startedAt = Date.now();
     const timer = window.setInterval(() => {
       setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [open]);
+  }, []);
 
   const currentPhase: AutomationProgressPhase = progress?.phase ?? "pipeline";
   const currentPhaseIdx = PHASE_ORDER[currentPhase] ?? 0;
@@ -89,7 +83,7 @@ export function AutomationProgressModal({
     progress?.detail ?? "Initializing automation run and preparing worker...";
 
   return (
-    <Dialog open={open}>
+    <Dialog open>
       <DialogContent
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}

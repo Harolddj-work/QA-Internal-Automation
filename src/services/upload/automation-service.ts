@@ -336,7 +336,6 @@ export async function runWorkbookAutomation(
   const body = new FormData();
 
   body.set("workbook", file);
-  body.set("projectId", projectId);
   if (options.allowedOrigins?.trim()) {
     body.set("allowedOrigins", options.allowedOrigins.trim());
   }

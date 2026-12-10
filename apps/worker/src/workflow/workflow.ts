@@ -46,12 +46,12 @@ function validateHandoff(prepared: PreparedWorkbook, pipeline: Pipeline, plans: 
             throw new Error("Instruction source context differs from pipeline; reconversion is required.");
     }
 }
-async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void) {
+async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv) {
     validateHandoff(prepared, pipeline, plans, report); // No browser actions before all row checks pass.
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const runnerOptions = { ...optionsFromEnv(), screenshotDirectory };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -132,7 +132,7 @@ export interface WorkflowInput {
 }
 
 export async function runWorkflow(input: WorkflowInput) {
-    const { original, existing } = input;
+    const { original, existing, env = process.env } = input;
     const progress = input.progress ?? (() => { });
     if (path.extname(original).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");
@@ -144,7 +144,7 @@ export async function runWorkflow(input: WorkflowInput) {
     await fs.copyFile(path.resolve(original), snapshot, fs.constants.COPYFILE_EXCL);
     const sourceSha256 = await hash(snapshot);
     progress(`Run directory: ${dir}`);
-    const interactionDirectory = process.env.QA_INTERACTION_DIR?.trim() || undefined;
+    const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
     await writeWorkflowProgress(interactionDirectory, {
         phase: "pipeline",
         phaseLabel: "Workbook Pipeline",
@@ -201,5 +201,5 @@ export async function runWorkflow(input: WorkflowInput) {
         plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
-    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress);
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env);
 }
