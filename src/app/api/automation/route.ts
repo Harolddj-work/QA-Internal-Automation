@@ -221,7 +221,7 @@ export async function POST(
         { status: 400 },
       );
     }
-    const sessionToken = getZendeskOAuthSessionToken(sessionId, auth.user.id);
+    const sessionToken = await getZendeskOAuthSessionToken(sessionId, auth.user.id);
     if (!sessionToken) {
       return Response.json(
         { error: "Your Zendesk OAuth session expired. Please reconnect Zendesk OAuth and retry." },

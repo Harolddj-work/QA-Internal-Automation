@@ -83,7 +83,7 @@ export async function GET(request: Request): Promise<Response> {
     });
   }
 
-  const pending = consumeZendeskOAuthState(state, auth.user.id);
+  const pending = await consumeZendeskOAuthState(state, auth.user.id);
   if (!pending) {
     return renderPopupResult({
       ok: false,
@@ -140,7 +140,7 @@ export async function GET(request: Request): Promise<Response> {
     });
   }
 
-  const saved = saveZendeskOAuthSession({
+  const saved = await saveZendeskOAuthSession({
     userId: auth.user.id,
     subdomain: pending.subdomain,
     scope: typeof record.scope === "string" && record.scope.trim() ? record.scope.trim() : pending.scope,

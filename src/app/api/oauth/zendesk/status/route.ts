@@ -34,7 +34,7 @@ export async function DELETE(request: Request): Promise<Response> {
 
   const sessionId = new URL(request.url).searchParams.get("sessionId")?.trim() ?? "";
   if (sessionId) {
-    deleteZendeskOAuthSession(sessionId, auth.user.id);
+    await deleteZendeskOAuthSession(sessionId, auth.user.id);
   }
   return Response.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

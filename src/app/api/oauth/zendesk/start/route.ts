@@ -128,7 +128,7 @@ export async function POST(request: Request): Promise<Response> {
   const redirectUri =
     cfg.configuredRedirectUri || `${origin}/api/oauth/zendesk/callback`;
 
-  const { pending, codeChallenge } = createZendeskOAuthState({
+  const { pending, codeChallenge } = await createZendeskOAuthState({
     userId: auth.user.id,
     subdomain: rawSubdomain,
     clientId,
@@ -177,7 +177,7 @@ export async function GET(request: Request): Promise<Response> {
   const redirectUri =
     cfg.configuredRedirectUri || `${url.origin}/api/oauth/zendesk/callback`;
 
-  const { pending, codeChallenge } = createZendeskOAuthState({
+  const { pending, codeChallenge } = await createZendeskOAuthState({
     userId: auth.user.id,
     subdomain: rawSubdomain,
     clientId: cfg.clientId,

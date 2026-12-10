@@ -177,7 +177,7 @@ export function ZendeskOAuthConnector({
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
           <span>
             Protected token: <code className="font-mono">{connectedSession.maskedPreview}</code>{" "}
-            (stored server-side in memory only; first 5 characters shown).
+            (first 5 characters shown).
           </span>
         </div>
       </div>

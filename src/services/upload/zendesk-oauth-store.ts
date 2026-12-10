@@ -1,10 +1,12 @@
 import "server-only";
 
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   maskSecretKeepPrefix,
   PROTECTED_KEY_VISIBLE_PREFIX,
 } from "@/services/upload/auth-requirements";
+
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -39,6 +41,43 @@ export interface ZendeskOAuthServerConfig {
   defaultSubdomain: string;
   defaultScope: string;
   configuredRedirectUri: string;
+}
+
+const useSharedStore = process.env.VERCEL === "1";
+const TABLE = "zendesk_oauth_entries";
+type EntryKind = "state" | "session";
+
+function encryptionKey() {
+  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  if (!secret) throw new Error("Zendesk OAuth storage is not configured.");
+  return createHash("sha256").update("zendesk-oauth-storage:").update(secret).digest();
+}
+
+async function storeEntry(kind: EntryKind, id: string, entry: { userId: string; expiresAt: number }) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(entry), "utf8"), cipher.final()]);
+  const payload = Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64");
+  const db = createSupabaseAdminClient();
+  const { error: cleanupError } = await db.from(TABLE).delete().lte("expires_at", new Date().toISOString());
+  if (cleanupError) throw new Error("Unable to clean up Zendesk OAuth storage.");
+  const { error } = await db.from(TABLE).insert({
+    id, kind, user_id: entry.userId, expires_at: new Date(entry.expiresAt).toISOString(), payload,
+  });
+  if (error) throw new Error("Unable to save Zendesk OAuth data.");
+}
+
+async function readEntry<T>(kind: EntryKind, id: string, userId: string, consume = false): Promise<T | null> {
+  const db = createSupabaseAdminClient();
+  const query = consume ? db.from(TABLE).delete().select("payload") : db.from(TABLE).select("payload");
+  const { data, error } = await query.eq("kind", kind).eq("id", id).eq("user_id", userId)
+    .gt("expires_at", new Date().toISOString()).maybeSingle();
+  if (error) throw new Error("Unable to retrieve Zendesk OAuth data.");
+  if (!data) return null;
+  const payload = Buffer.from(data.payload, "base64");
+  const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), payload.subarray(0, 12));
+  decipher.setAuthTag(payload.subarray(12, 28));
+  return JSON.parse(Buffer.concat([decipher.update(payload.subarray(28)), decipher.final()]).toString("utf8")) as T;
 }
 
 const STATE_SYMBOL = Symbol.for("qa.zendesk.oauth.states");
@@ -101,14 +140,14 @@ export function createPkcePair(): { codeVerifier: string; codeChallenge: string 
   return { codeVerifier, codeChallenge };
 }
 
-export function createZendeskOAuthState(input: {
+export async function createZendeskOAuthState(input: {
   userId: string;
   subdomain: string;
   clientId: string;
   clientSecret?: string | null;
   redirectUri: string;
   scope: string;
-}): { pending: ZendeskOAuthPendingState; codeChallenge: string } {
+}): Promise<{ pending: ZendeskOAuthPendingState; codeChallenge: string }> {
   pruneExpired();
   const { codeVerifier, codeChallenge } = createPkcePair();
   const pending: ZendeskOAuthPendingState = {
@@ -122,14 +161,16 @@ export function createZendeskOAuthState(input: {
     codeVerifier,
     expiresAt: Date.now() + STATE_TTL_MS,
   };
-  getStateMap().set(pending.state, pending);
+  if (useSharedStore) await storeEntry("state", pending.state, pending);
+  else getStateMap().set(pending.state, pending);
   return { pending, codeChallenge };
 }
 
-export function consumeZendeskOAuthState(
+export async function consumeZendeskOAuthState(
   state: string,
   userId: string,
-): ZendeskOAuthPendingState | null {
+): Promise<ZendeskOAuthPendingState | null> {
+  if (useSharedStore) return readEntry("state", state, userId, true);
   pruneExpired();
   const entry = getStateMap().get(state);
   if (!entry) return null;
@@ -140,12 +181,12 @@ export function consumeZendeskOAuthState(
   return entry;
 }
 
-export function saveZendeskOAuthSession(input: {
+export async function saveZendeskOAuthSession(input: {
   userId: string;
   subdomain: string;
   scope: string;
   accessToken: string;
-}): Omit<ZendeskOAuthSession, "accessToken"> {
+}): Promise<Omit<ZendeskOAuthSession, "accessToken">> {
   pruneExpired();
   const sessionId = randomUUID();
   const maskedPreview = maskSecretKeepPrefix(
@@ -161,7 +202,8 @@ export function saveZendeskOAuthSession(input: {
     maskedPreview,
     expiresAt: Date.now() + SESSION_TTL_MS,
   };
-  getSessionMap().set(sessionId, entry);
+  if (useSharedStore) await storeEntry("session", sessionId, entry);
+  else getSessionMap().set(sessionId, entry);
   return {
     sessionId: entry.sessionId,
     userId: entry.userId,
@@ -172,10 +214,14 @@ export function saveZendeskOAuthSession(input: {
   };
 }
 
-export function getZendeskOAuthSessionToken(
+export async function getZendeskOAuthSessionToken(
   sessionId: string,
   userId: string,
-): string | null {
+): Promise<string | null> {
+  if (useSharedStore) {
+    const entry = await readEntry<ZendeskOAuthSession>("session", sessionId, userId);
+    return entry?.accessToken ?? null;
+  }
   pruneExpired();
   const entry = getSessionMap().get(sessionId);
   if (!entry || entry.userId !== userId || entry.expiresAt <= Date.now()) {
@@ -184,10 +230,16 @@ export function getZendeskOAuthSessionToken(
   return entry.accessToken;
 }
 
-export function deleteZendeskOAuthSession(
+export async function deleteZendeskOAuthSession(
   sessionId: string,
   userId: string,
-): void {
+): Promise<void> {
+  if (useSharedStore) {
+    const { error } = await createSupabaseAdminClient().from(TABLE).delete()
+      .eq("kind", "session").eq("id", sessionId).eq("user_id", userId);
+    if (error) throw new Error("Unable to disconnect Zendesk OAuth.");
+    return;
+  }
   const entry = getSessionMap().get(sessionId);
   if (entry && entry.userId === userId) {
     getSessionMap().delete(sessionId);
