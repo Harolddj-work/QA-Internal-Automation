@@ -7,12 +7,14 @@ import {
   LayoutDashboard,
   LogIn,
   ShieldCheck,
+  ClipboardCheck,
 } from "lucide-react";
 import { NavigationPending } from "@/components/layout/navigation-pending";
 import { useAuthSession } from "@/features/auth/auth-context";
 import { APP_ROUTES } from "@/lib/constants";
 import { selectVisibleWorkbenchNavItems } from "@/lib/supabase/route-access-core";
 import { cn } from "@/lib/utils";
+import type { QaRole } from "@/services/projects/qa-workflow";
 
 export interface NavItem {
   href: string;
@@ -53,12 +55,14 @@ export interface WorkbenchNavigationProps {
   orientation?: "horizontal" | "vertical";
   onNavigate?: () => void;
   className?: string;
+  qaRole?: QaRole | null;
 }
 
 export function WorkbenchNavigation({
   orientation = "horizontal",
   onNavigate,
   className,
+  qaRole,
 }: WorkbenchNavigationProps) {
   const pathname = usePathname();
   const { session } = useAuthSession();
@@ -80,7 +84,9 @@ export function WorkbenchNavigation({
         className,
       )}
     >
-      {visibleItems.map((item) => {
+      {[...visibleItems, ...(qaRole === "qa_senior" || qaRole === "qa_manager" ? [{
+        href: "/reviews", label: qaRole === "qa_manager" ? "QA Manager Queue" : "Review Queue", icon: ClipboardCheck,
+      }] : [])].map((item: NavItem) => {
         const isActive = item.matchPrefix
           ? pathname === item.href || pathname.startsWith(`${item.href}/`)
           : pathname === item.href;

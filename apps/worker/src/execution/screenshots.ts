@@ -18,18 +18,18 @@ export function screenshotFilename(item: SourceIdentity, attempt: AttemptNumber,
 }
 export async function capturePage(page: Page, timeout: number): Promise<Buffer> {
     // Capture the real viewport, not an artificial success page. Mask common credential inputs.
-    return page.screenshot({ type: "png", fullPage: false, timeout: Math.min(timeout, 10000), caret: "hide", mask: [page.locator('input[type="password"], input[autocomplete="one-time-code"]')] });
+    return page.screenshot({ type: "png", fullPage: false, timeout: Math.min(timeout, 10000), caret: "hide", mask: [page.locator('input[type="password"], input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="token" i], input[name*="secret" i], input[name*="password" i]')] });
 }
 export async function saveScreenshot(directory: string, attempt: AttemptResult, bytes: Buffer): Promise<ScreenshotEvidence> {
     const filename = screenshotFilename(attempt, attempt.attempt, attempt.status);
     await fs.writeFile(path.join(directory, filename), bytes, { flag: "wx", mode: 0o600 });
     return { attempt: attempt.attempt, status: attempt.status, filename, sha256: digest(bytes) };
 }
-export async function retainScreenshots(directory: string, result: CaseResult): Promise<void> {
+export async function retainScreenshots(directory: string, result: CaseResult, keepAttempts = false): Promise<void> {
     const captured = result.attempts.flatMap(a => a.screenshot ? [a.screenshot] : []);
     const warnings = result.attempts.flatMap(a => a.screenshotIssue ? [`Attempt ${a.attempt}: ${a.screenshotIssue}`] : []);
     const preferred = result.status === "CANNOT RUN" ? captured.filter(s => s.status === "ERROR").at(-1) ?? captured.at(-1) : captured.at(-1);
-    const retained = result.status === "FLAKY" ? captured : preferred ? [preferred] : [];
+    const retained = keepAttempts || result.status === "FLAKY" ? captured : preferred ? [preferred] : [];
     for (const screenshot of captured) {
         if (retained.includes(screenshot)) continue;
         // Do not leave silently dangling references or pretend cleanup succeeded.

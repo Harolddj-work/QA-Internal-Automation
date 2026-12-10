@@ -9,6 +9,7 @@ export const WORKBENCH_ROUTE_PATHS = {
   projects: "/projects",
   settings: "/settings",
   admin: "/admin",
+  reviews: "/reviews",
 } as const;
 
 export type RouteProfileStatus =
@@ -33,6 +34,7 @@ const WORKBENCH_PAGE_PREFIXES = [
   WORKBENCH_ROUTE_PATHS.projects,
   WORKBENCH_ROUTE_PATHS.settings,
   WORKBENCH_ROUTE_PATHS.admin,
+  WORKBENCH_ROUTE_PATHS.reviews,
 ];
 
 export function isWorkbenchPage(pathname: string): boolean {

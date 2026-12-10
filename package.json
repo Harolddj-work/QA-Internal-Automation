@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test src/services/upload/__tests__/upload-import.test.ts src/services/upload/__tests__/auth-requirements.test.ts src/services/history/__tests__/history.test.ts src/services/auth/__tests__/auth.test.ts src/lib/__tests__/pagination.test.ts src/lib/supabase/__tests__/api-auth.test.ts src/lib/supabase/__tests__/admin-users.test.ts src/lib/supabase/__tests__/route-access.test.ts src/lib/supabase/__tests__/invite-setup.test.ts",
     "dev:api": "npm run dev --workspace=apps/api",
-    "dev:worker": "npm run dev --workspace=apps/worker",
+    "dev:worker": "npm run queue --workspace=apps/worker --",
     "build:api": "npm run build --workspace=apps/api"
   },
   "dependencies": {

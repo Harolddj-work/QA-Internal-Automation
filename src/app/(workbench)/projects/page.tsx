@@ -37,7 +37,8 @@ export default async function ProjectsPage({ searchParams }: {
   const filters = await searchParams;
   const page = readHistoryPage(filters.page);
   const start = (page - 1) * PROJECT_PAGE_SIZE;
-  const isAdmin = profile.role === "admin";
+  const role = await supabase.rpc("qa_role");
+  const isAdmin = profile.role === "admin" || role.data === "qa_manager";
   const defaultScope: ProjectScope = isAdmin ? "all" : "created";
   const scope = filters.scope === "created" || filters.scope === "shared" ? filters.scope : defaultScope;
   const availableScopes: ProjectScope[] = isAdmin ? ["all", "created", "shared"] : ["created", "shared"];

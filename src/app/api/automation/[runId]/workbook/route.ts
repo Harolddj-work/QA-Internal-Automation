@@ -3,7 +3,8 @@ import path from "node:path";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { isValidAutomationRunId } from "@/services/upload/automation-artifacts";
 import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
-import { verifyRunOwnership } from "@/lib/supabase/api-auth-core";
+import { redirectToQaArtifact } from "@/services/projects/qa-artifacts";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
 
@@ -35,66 +36,29 @@ export async function GET(
     );
   }
 
-  const ownership = await verifyRunOwnership(
-    {
-      getRun: async (id) => {
-        const { data, error } = await auth.supabase
-          .from("execution_runs")
-          .select("id, user_id, workbook_id")
-          .eq("id", id)
-          .eq("status", "COMPLETED")
-          .maybeSingle();
-
-        return { run: data, error };
-      },
-      getWorkbook: async (workbookId) => {
-        const { data, error } = await auth.supabase
-          .from("workbooks")
-          .select("id, user_id")
-          .eq("id", workbookId)
-          .maybeSingle();
-
-        return { workbook: data, error };
-      },
-    },
-    { runId, userId: auth.user.id },
-  );
-
-  if (!ownership.ok) {
-    return Response.json(
-      { error: ownership.error },
-      { status: ownership.status },
-    );
-  }
-
-  if (IS_VERCEL) {
-    const storagePath = `${auth.user.id}/${runId}/results.xlsx`;
-    const { data, error } = await auth.supabase.storage
-      .from(ARTIFACT_BUCKET)
-      .createSignedUrl(storagePath, 60, { download: true });
-
-    if (error || !data) {
-      console.error(
-        "Workbook signed URL generation failed:",
-        error?.message,
-      );
-      return Response.json(
-        { error: "Workbook not found." },
-        { status: 404 },
-      );
-    }
-
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: data.signedUrl,
-        "Cache-Control": "private, no-store",
-      },
-    });
-  }
+  const { data: run, error: runError } = await auth.supabase.from("execution_runs").select("user_id")
+    .eq("id", runId).eq("status", "COMPLETED").maybeSingle();
+  if (runError) return Response.json({ error: "Unable to verify workbook access." }, { status: 500 });
+  if (!run) return Response.json({ error: "Workbook not found." }, { status: 404 });
 
   try {
-    const runDirectory = await findWorkflowRunDirectory(auth.user.id, runId);
+    const managed = await redirectToQaArtifact(runId, "results.xlsx");
+    if (managed) return managed;
+    if (IS_VERCEL) {
+      const storagePath = `${run.user_id}/${runId}/results.xlsx`;
+      const { data, error } = await createSupabaseAdminClient().storage
+        .from(ARTIFACT_BUCKET)
+        .createSignedUrl(storagePath, 60, { download: true });
+
+      if (error || !data) return Response.json({ error: "Workbook not found." }, { status: 404 });
+
+      return new Response(null, {
+        status: 302,
+        headers: { Location: data.signedUrl, "Cache-Control": "private, no-store" },
+      });
+    }
+
+    const runDirectory = await findWorkflowRunDirectory(run.user_id, runId);
     if (!runDirectory) {
       return Response.json({ error: "Workbook not found." }, { status: 404 });
     }

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QA Workbench changes | December 10, 2026</title>
+<style>
+  :root { color-scheme: light; --navy: #112a2a; --muted: #486262; --accent: #006854; --line: #cddddd; --sheet: #f2f7f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--sheet); color: var(--navy); font: 1rem/1.55 system-ui, sans-serif; }
+  .wrap { width: min(100% - 2rem, 76rem); margin-inline: auto; }
+  header { background: var(--navy); color: #fff; padding: clamp(2rem, 6vw, 4.6rem) 0 2.5rem; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: clamp(2.05rem, 6vw, 4rem); line-height: 1.08; letter-spacing: -.04em; }
+  h2 { font-size: 1.55rem; letter-spacing: -.02em; margin-bottom: .8rem; }
+  h3 { font-size: 1.11rem; line-height: 1.3; }
+  header p { color: #d4ebdf; max-width: 54ch; margin-top: .75rem; }
+  time { display: block; color: #b6ddce; margin-bottom: .65rem; }
+  nav { display: flex; flex-wrap: wrap; gap: .6rem 1.3rem; padding-block: 1rem; border-bottom: 1px solid var(--line); }
+  a { color: var(--accent); text-underline-offset: .16em; }
+  nav a, footer a { font-weight: 650; }
+  main { padding-bottom: 2rem; }
+  section { margin-top: 2rem; scroll-margin-top: 1rem; }
+  .flow, .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .85rem; }
+  .flow { list-style: none; padding: 0; margin: 0; }
+  .flow li, .card, .notes { background: #fff; border: 1px solid var(--line); border-radius: .9rem; padding: 1rem; }
+  .flow li { border-top: .28rem solid var(--accent); }
+  .flow p, .card > p:not(.id) { color: var(--muted); margin-top: .45rem; }
+  .id { font-size: .8rem; color: var(--accent); font-weight: 720; margin-bottom: .35rem; }
+  details { margin-top: .9rem; border-top: 1px solid var(--line); padding-top: .65rem; }
+  summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+  details ul, .notes ul { padding-inline-start: 1.25rem; margin-bottom: 0; }
+  li + li { margin-top: .35rem; }
+  .flow li + li { margin-top: 0; }
+  code { font-size: .86em; overflow-wrap: anywhere; }
+  .notes p + p { margin-top: .6rem; }
+  footer { border-top: 1px solid var(--line); padding: 1.3rem 0 2rem; }
+  @media (max-width: 60rem) { .flow, .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 37rem) { .flow, .cards { grid-template-columns: minmax(0, 1fr); } }
+  @media print {
+    body, header, .card, .flow li, .notes { color: #111; background: #fff; }
+    header p, time { color: #333; }
+    header { padding: 0; }
+    nav { display: none; }
+    .wrap { width: 100%; }
+    .flow, .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .flow li, .card { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <time datetime="2026-12-10">December 10, 2026</time>
+    <h1>QA Workbench changes</h1>
+    <p>What changed across 12 features, how a project reaches certification, and which files to edit next.</p>
+  </div>
+</header>
+<main class="wrap">
+  <nav aria-label="Report sections">
+    <a href="#workflow">Workflow</a>
+    <a href="#features-1">Cases and validation</a>
+    <a href="#features-2">Execution and results</a>
+    <a href="#features-3">Approvals and administration</a>
+    <a href="#rollout">Rollout and verification</a>
+  </nav>
+  <section id="workflow" aria-labelledby="workflow-title">
+    <h2 id="workflow-title">How a project moves through QA</h2>
+    <ol class="flow">
+      <li><h3>QA runs and submits</h3><p>Create or import cases, prepare instructions, and run selected cases. Assign a Senior before sending the entire project for review.</p></li>
+      <li><h3>QA Senior reviews</h3><p>Claim the review, check the results, and send it to the Manager or return it to QA with a reason. Add a note for unrun, flaky, or skipped cases.</p></li>
+      <li><h3>QA Manager certifies</h3><p>Open the Manager queue and review the evidence. Unrun, flaky, and skipped cases need a reason per case to certify with exceptions. Failed, blocked, or errored cases must be resolved.</p></li>
+    </ol>
+  </section>
+<section id="features-1" class="feature-group" aria-labelledby="title-1">
+  <h2 id="title-1">Cases and validation</h2>
+  <div class="cards">
+    <article class="card" id="TCM-01">
+      <p class="id">TCM-01</p>
+      <h3>Test case library</h3>
+      <p>Create cases by hand or import Excel. Prepare instructions, edit cases with version history, and retire or restore them.</p>
+      <details>
+        <summary>Files to edit (6)</summary>
+        <ul><li><a href="src/features/projects/qa-case-library.tsx"><code>src/features/projects/qa-case-library.tsx</code></a></li><li><a href="src/app/(workbench)/projects/%5BprojectId%5D/cases/page.tsx"><code>src/app/(workbench)/projects/[projectId]/cases/page.tsx</code></a></li><li><a href="src/app/(workbench)/projects/%5BprojectId%5D/cases/%5BcaseId%5D/page.tsx"><code>src/app/(workbench)/projects/[projectId]/cases/[caseId]/page.tsx</code></a></li><li><a href="src/app/api/projects/%5BprojectId%5D/qa/route.ts"><code>src/app/api/projects/[projectId]/qa/route.ts</code></a></li><li><a href="src/services/projects/qa-case-import.ts"><code>src/services/projects/qa-case-import.ts</code></a></li><li><a href="src/services/projects/qa-preparation.ts"><code>src/services/projects/qa-preparation.ts</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="AIV-01">
+      <p class="id">AIV-01</p>
+      <h3>See how a result was decided</h3>
+      <p>Open a test result to see its input, expected result, actual result, and the explanation for each check.</p>
+      <details>
+        <summary>Files to edit (4)</summary>
+        <ul><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="src/services/projects/qa-preparation.ts"><code>src/services/projects/qa-preparation.ts</code></a></li><li><a href="apps/worker/src/execution/browser.ts"><code>apps/worker/src/execution/browser.ts</code></a></li><li><a href="apps/worker/src/execution/results.ts"><code>apps/worker/src/execution/results.ts</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="AIV-02">
+      <p class="id">AIV-02</p>
+      <h3>Choose a matching method</h3>
+      <p>Choose exact, contains, keyword, regex, or semantic matching for supported checks. Semantic matching needs worker configuration.</p>
+      <details>
+        <summary>Files to edit (6)</summary>
+        <ul><li><a href="src/features/projects/qa-case-library.tsx"><code>src/features/projects/qa-case-library.tsx</code></a></li><li><a href="src/services/projects/qa-workflow.ts"><code>src/services/projects/qa-workflow.ts</code></a></li><li><a href="apps/worker/src/qa/contracts.ts"><code>apps/worker/src/qa/contracts.ts</code></a></li><li><a href="apps/worker/src/qa/matching.ts"><code>apps/worker/src/qa/matching.ts</code></a></li><li><a href="apps/worker/src/qa/semantic.ts"><code>apps/worker/src/qa/semantic.ts</code></a></li><li><a href="apps/worker/src/execution/browser.ts"><code>apps/worker/src/execution/browser.ts</code></a></li></ul>
+      </details>
+    </article>
+  </div>
+</section>
+<section id="features-2" class="feature-group" aria-labelledby="title-2">
+  <h2 id="title-2">Execution and results</h2>
+  <div class="cards">
+    <article class="card" id="EXE-01">
+      <p class="id">EXE-01</p>
+      <h3>Run selected cases in the background</h3>
+      <p>Select cases, start a run, or rerun failures. The worker waits up to two minutes when it needs a 2FA code.</p>
+      <details>
+        <summary>Files to edit (9)</summary>
+        <ul><li><a href="src/features/projects/qa-case-library.tsx"><code>src/features/projects/qa-case-library.tsx</code></a></li><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="src/app/api/projects/%5BprojectId%5D/qa/route.ts"><code>src/app/api/projects/[projectId]/qa/route.ts</code></a></li><li><a href="src/app/api/qa/runs/%5BrunId%5D/route.ts"><code>src/app/api/qa/runs/[runId]/route.ts</code></a></li><li><a href="apps/worker/src/qa/worker.ts"><code>apps/worker/src/qa/worker.ts</code></a></li><li><a href="apps/worker/src/execution/runner.ts"><code>apps/worker/src/execution/runner.ts</code></a></li><li><a href="apps/worker/src/workflow/workflow.ts"><code>apps/worker/src/workflow/workflow.ts</code></a></li><li><a href="package.json"><code>package.json</code></a></li><li><a href="apps/worker/package.json"><code>apps/worker/package.json</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="EXE-02">
+      <p class="id">EXE-02</p>
+      <h3>Tell failures apart from errors</h3>
+      <p>Case outcomes show Pass, Fail, Flaky, Error, Skipped, or Blocked. Project reviews also show Not yet tested.</p>
+      <details>
+        <summary>Files to edit (5)</summary>
+        <ul><li><a href="apps/worker/src/qa/contracts.ts"><code>apps/worker/src/qa/contracts.ts</code></a></li><li><a href="apps/worker/src/execution/runner.ts"><code>apps/worker/src/execution/runner.ts</code></a></li><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="src/features/projects/qa-review-details.tsx"><code>src/features/projects/qa-review-details.tsx</code></a></li><li><a href="src/features/dashboard/workbench-overview.tsx"><code>src/features/dashboard/workbench-overview.tsx</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="RPT-01">
+      <p class="id">RPT-01</p>
+      <h3>Download and print results</h3>
+      <p>Download the Excel results or print a review using your browser’s Save as PDF option.</p>
+      <details>
+        <summary>Files to edit (7)</summary>
+        <ul><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="src/features/projects/qa-review-details.tsx"><code>src/features/projects/qa-review-details.tsx</code></a></li><li><a href="src/app/api/qa/runs/%5BrunId%5D/route.ts"><code>src/app/api/qa/runs/[runId]/route.ts</code></a></li><li><a href="src/app/api/automation/%5BrunId%5D/workbook/route.ts"><code>src/app/api/automation/[runId]/workbook/route.ts</code></a></li><li><a href="apps/worker/src/qa/workbook.ts"><code>apps/worker/src/qa/workbook.ts</code></a></li><li><a href="apps/worker/src/excel-update/update.ts"><code>apps/worker/src/excel-update/update.ts</code></a></li><li><a href="src/app/globals.css"><code>src/app/globals.css</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="EXE-03">
+      <p class="id">EXE-03</p>
+      <h3>See the history of a failed test</h3>
+      <p>Open a result to see each attempt, why it failed, and any screenshots captured. Reruns are linked to the original run.</p>
+      <details>
+        <summary>Files to edit (5)</summary>
+        <ul><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="apps/worker/src/execution/runner.ts"><code>apps/worker/src/execution/runner.ts</code></a></li><li><a href="apps/worker/src/execution/results.ts"><code>apps/worker/src/execution/results.ts</code></a></li><li><a href="apps/worker/src/workflow/workflow.ts"><code>apps/worker/src/workflow/workflow.ts</code></a></li><li><a href="src/app/api/qa/runs/%5BrunId%5D/route.ts"><code>src/app/api/qa/runs/[runId]/route.ts</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="DEF-01">
+      <p class="id">DEF-01</p>
+      <h3>Open evidence in place</h3>
+      <p>Attempt screenshots appear inside the results and open in a popup. Text evidence is available when the run recorded it.</p>
+      <details>
+        <summary>Files to edit (7)</summary>
+        <ul><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="src/features/upload/workflow-screenshot-gallery.tsx"><code>src/features/upload/workflow-screenshot-gallery.tsx</code></a></li><li><a href="apps/worker/src/execution/screenshots.ts"><code>apps/worker/src/execution/screenshots.ts</code></a></li><li><a href="apps/worker/src/qa/worker.ts"><code>apps/worker/src/qa/worker.ts</code></a></li><li><a href="src/services/projects/qa-artifacts.ts"><code>src/services/projects/qa-artifacts.ts</code></a></li><li><a href="src/app/api/automation/%5BrunId%5D/screenshots/%5Bfilename%5D/route.ts"><code>src/app/api/automation/[runId]/screenshots/[filename]/route.ts</code></a></li><li><a href="src/app/api/automation/%5BrunId%5D/workbook/route.ts"><code>src/app/api/automation/[runId]/workbook/route.ts</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="DEF-02">
+      <p class="id">DEF-02</p>
+      <h3>Tag the cause of a failure</h3>
+      <p>Choose Product, Test, Automation, Environment, Data, or AI Variance. The change is recorded in the audit trail.</p>
+      <details>
+        <summary>Files to edit (3)</summary>
+        <ul><li><a href="src/features/projects/qa-run-details.tsx"><code>src/features/projects/qa-run-details.tsx</code></a></li><li><a href="src/app/api/qa/runs/%5BrunId%5D/route.ts"><code>src/app/api/qa/runs/[runId]/route.ts</code></a></li><li><a href="apps/worker/src/qa/contracts.ts"><code>apps/worker/src/qa/contracts.ts</code></a></li></ul>
+      </details>
+    </article>
+  </div>
+</section>
+<section id="features-3" class="feature-group" aria-labelledby="title-3">
+  <h2 id="title-3">Approvals and administration</h2>
+  <div class="cards">
+    <article class="card" id="RPT-03">
+      <p class="id">RPT-03</p>
+      <h3>Review and certify the whole project</h3>
+      <p>QA Senior reviews the submitted snapshot. QA Manager releases certification and records a reason for each approved exception.</p>
+      <details>
+        <summary>Files to edit (7)</summary>
+        <ul><li><a href="src/app/(workbench)/projects/%5BprojectId%5D/page.tsx"><code>src/app/(workbench)/projects/[projectId]/page.tsx</code></a></li><li><a href="src/features/projects/qa-project-review.tsx"><code>src/features/projects/qa-project-review.tsx</code></a></li><li><a href="src/features/projects/qa-review-details.tsx"><code>src/features/projects/qa-review-details.tsx</code></a></li><li><a href="src/app/(workbench)/projects/%5BprojectId%5D/reviews/%5BreviewId%5D/page.tsx"><code>src/app/(workbench)/projects/[projectId]/reviews/[reviewId]/page.tsx</code></a></li><li><a href="src/app/(workbench)/reviews/page.tsx"><code>src/app/(workbench)/reviews/page.tsx</code></a></li><li><a href="src/app/api/qa/reviews/route.ts"><code>src/app/api/qa/reviews/route.ts</code></a></li><li><a href="src/services/projects/qa-workflow.ts"><code>src/services/projects/qa-workflow.ts</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="ADM-01">
+      <p class="id">ADM-01</p>
+      <h3>Control who can see projects</h3>
+      <p>QA sees projects they own or belong to. Owners and admins can assign a QA Senior and grant access in one step. Managers and admins can view all evidence.</p>
+      <details>
+        <summary>Files to edit (8)</summary>
+        <ul><li><a href="src/features/admin/admin-workbench.tsx"><code>src/features/admin/admin-workbench.tsx</code></a></li><li><a href="src/app/api/admin/users/route.ts"><code>src/app/api/admin/users/route.ts</code></a></li><li><a href="src/app/api/admin/users/%5BuserId%5D/qa-role/route.ts"><code>src/app/api/admin/users/[userId]/qa-role/route.ts</code></a></li><li><a href="src/app/(workbench)/projects/page.tsx"><code>src/app/(workbench)/projects/page.tsx</code></a></li><li><a href="src/features/projects/project-form.tsx"><code>src/features/projects/project-form.tsx</code></a></li><li><a href="src/app/(workbench)/settings/page.tsx"><code>src/app/(workbench)/settings/page.tsx</code></a></li><li><a href="src/features/settings/change-username-form.tsx"><code>src/features/settings/change-username-form.tsx</code></a></li><li><a href="src/lib/supabase/route-access-core.ts"><code>src/lib/supabase/route-access-core.ts</code></a></li></ul>
+      </details>
+    </article>
+    <article class="card" id="ADM-02">
+      <p class="id">ADM-02</p>
+      <h3>Protect credentials and keep an audit trail</h3>
+      <p>The import flags detected credentials for cleanup. 2FA responses are encrypted, key actions are audited, and operational logs expire after 90 days.</p>
+      <details>
+        <summary>Files to edit (5)</summary>
+        <ul><li><a href="src/services/projects/qa-credentials.ts"><code>src/services/projects/qa-credentials.ts</code></a></li><li><a href="src/services/projects/qa-case-import.ts"><code>src/services/projects/qa-case-import.ts</code></a></li><li><a href="src/services/projects/qa-artifacts.ts"><code>src/services/projects/qa-artifacts.ts</code></a></li><li><a href="apps/worker/src/qa/sealed-response.ts"><code>apps/worker/src/qa/sealed-response.ts</code></a></li><li><a href="apps/worker/src/qa/worker.ts"><code>apps/worker/src/qa/worker.ts</code></a></li></ul>
+      </details>
+    </article>
+  </div>
+</section>
+  <section id="rollout" aria-labelledby="rollout-title">
+    <h2 id="rollout-title">Rollout and verification</h2>
+    <div class="notes">
+      <p><strong>Setup.</strong> Apply the Supabase migrations in order. Run the app and queue worker against the same Supabase instance.</p>
+      <p><strong>Verified locally.</strong> The 85-test app suite passed during the work. Chromium covered the key user flows, a browser fixture tested 50 cases, and a test database applied migrations through 07. The live target pilot and shared database migration state were outside that verification.</p>
+      <details>
+        <summary>Supabase migrations (7)</summary>
+        <ol><li><a href="supabase/migrations/20261210000001_qa_workflow.sql"><code>20261210000001_qa_workflow.sql</code></a> <span>QA roles, versioned cases, managed queue, evidence and reviews, classification, auditing, and operational retention.</span></li><li><a href="supabase/migrations/20261210000002_restore_qa_cases.sql"><code>20261210000002_restore_qa_cases.sql</code></a> <span>Adds Unretire.</span></li><li><a href="supabase/migrations/20261210000003_project_review.sql"><code>20261210000003_project_review.sql</code></a> <span>Whole-project snapshots, Senior routing, progress and review history, and restore compatibility.</span></li><li><a href="supabase/migrations/20261210000004_preserve_qa_drafts.sql"><code>20261210000004_preserve_qa_drafts.sql</code></a> <span>Prevents permanent draft removal through the case-removal function.</span></li><li><a href="supabase/migrations/20261210000005_require_assigned_qa_senior.sql"><code>20261210000005_require_assigned_qa_senior.sql</code></a> <span>One-step Senior assignment and grant of project access. Requires an eligible assignee before submission.</span></li><li><a href="supabase/migrations/20261210000006_allow_manager_review_before_all_cases_run.sql"><code>20261210000006_allow_manager_review_before_all_cases_run.sql</code></a> <span>Allows Manager review with unrun cases and a Senior note.</span></li><li><a href="supabase/migrations/20261210000007_certify_unrun_cases_with_exceptions.sql"><code>20261210000007_certify_unrun_cases_with_exceptions.sql</code></a> <span>Allows Managers to certify unrun cases with a per-case reason and keeps their original outcome.</span></li></ol>
+      </details>
+    </div>
+  </section>
+</main>
+<footer class="wrap">
+  <a href="workbench-change-report-2026-12-10.md">Open the full technical report</a>
+</footer>
+</body>
+</html>

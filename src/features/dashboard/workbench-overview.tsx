@@ -5,10 +5,10 @@ import {
   PlayCircle,
   Upload,
 } from "lucide-react";
-import { StatusBadge } from "@/components/ui/badge";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DashboardHero } from "@/features/dashboard/dashboard-hero";
-import type { TestOutcome } from "@/types";
+import { outcomeLabels } from "@/services/projects/qa-workflow";
 
 const WORKFLOW_GUIDE_ITEMS: readonly {
   title: string;
@@ -17,13 +17,13 @@ const WORKFLOW_GUIDE_ITEMS: readonly {
 }[] = [
   {
     title: "Create or Open a Project",
-    description: "Give the project a name and add the people who need access before uploading test cases.",
+    description: "Create a project and add the people who need access.",
     icon: FolderOpen,
   },
   {
-    title: "Upload Test Cases",
+    title: "Create or Import Test Cases",
     description:
-      "Import an Excel or CSV workbook and inspect the parsed test cases.",
+      "Create cases in the project or import Excel rows into the versioned library.",
     icon: Upload,
   },
   {
@@ -35,19 +35,19 @@ const WORKFLOW_GUIDE_ITEMS: readonly {
   {
     title: "Prepare and Run Tests",
     description:
-      "Convert eligible cases into browser instructions and run supported tests against the configured target system.",
+      "Run selected cases in the background against the approved QA target.",
     icon: PlayCircle,
   },
   {
-    title: "Review Results",
+    title: "Review and Certify Results",
     description:
-      "Inspect test outcomes, error details, and download the updated results workbook.",
+      "Review evidence, rerun failures, and submit the completed suite for senior approval and manager certification.",
     icon: BarChart3,
   },
 ] as const;
 
 const OUTCOME_GUIDE: readonly {
-  status: TestOutcome;
+  status: keyof typeof outcomeLabels;
   summary: string;
 }[] = [
   {
@@ -63,9 +63,11 @@ const OUTCOME_GUIDE: readonly {
     summary: "Result differed across test attempts.",
   },
   {
-    status: "CANNOT_RUN",
+    status: "BLOCKED",
     summary: "Blocked by missing prerequisite or environment guard.",
   },
+  { status: "ERROR", summary: "Execution stopped because of a browser, login, or runtime error." },
+  { status: "SKIPPED", summary: "The run records why the case did not execute." },
 ] as const;
 
 export function WorkbenchOverview() {
@@ -109,13 +111,13 @@ export function WorkbenchOverview() {
             <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               Test Result Guide
             </p>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {OUTCOME_GUIDE.map((item) => (
                 <div
                   key={item.status}
                   className="flex flex-col items-start gap-1.5 rounded-lg border border-[var(--border-subtle)]/80 bg-[var(--surface-secondary)]/25 px-3 py-2.5"
                 >
-                  <StatusBadge status={item.status} />
+                  <Badge variant={item.status === "PASS" ? "emerald" : item.status === "FLAKY" ? "gold" : "muted"}>{outcomeLabels[item.status]}</Badge>
                   <p className="text-xs leading-snug text-[var(--text-secondary)]">
                     {item.summary}
                   </p>

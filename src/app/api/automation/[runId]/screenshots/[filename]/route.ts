@@ -5,6 +5,7 @@ import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { isValidAutomationRunId } from "@/services/upload/automation-artifacts";
 import { parseWorkflowCaseResult } from "@/services/upload/automation-service";
 import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
+import { redirectToQaArtifact } from "@/services/projects/qa-artifacts";
 
 export const runtime = "nodejs";
 
@@ -28,6 +29,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ run
   if (!run) return missingScreenshot();
 
   try {
+    const managed = await redirectToQaArtifact(runId, filename);
+    if (managed) return managed;
     const folder = await findWorkflowRunDirectory(run.user_id, runId);
     if (!folder) return missingScreenshot();
     const manifests = (await readdir(folder, { withFileTypes: true }))

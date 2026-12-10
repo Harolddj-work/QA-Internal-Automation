@@ -1,5 +1,19 @@
 # Playwright Automation Workbench
 
+## Versioned QA workflow
+
+Open a project and choose **Test Cases** to create cases, import an `.xlsx`, edit versions, and run selected cases. Open **Project Activity** to return to a background run or review its workbook and evidence. The separate workbook preview route still supports the original Excel-first workflow.
+
+1. Apply the SQL migrations in [`supabase/migrations`](supabase/migrations) in order. The project review migration installs the Unretire function, and `20261210000005_require_assigned_qa_senior.sql` enables one-step reviewer assignment and requires an eligible QA Senior before project submission.
+2. In **Admin → Employee Management**, assign the **QA Senior** and **QA Manager** roles separately from system admin access. Add reviewers to the projects they review.
+3. Run the Next.js application and start `npm run dev:worker` from the repo root in a separate terminal. Install Playwright Chromium on the worker host. The worker uses process environment variables first, then `apps/worker/.env`, then root `.env.local` and `.env`. Use the same Supabase project as the app. Set `QA_ALLOWED_ORIGINS` to the exact QA target origins and `QA_ALLOW_REPEAT=1` to authorize retries. `npm run dev:worker -- --check` checks configuration, Chromium, and the Supabase connection without claiming a run. For hosted use, keep the worker running as a separate Node process.
+4. Use the configured test account or `QA_STORAGE_STATE` on the worker host for browser authentication. For Zendesk API requests that require OAuth, configure the worker's server-only `QA_ZENDESK_OAUTH_TOKEN`. A live verification prompt is answered from the run page within two minutes. The worker stores the response encrypted until it is consumed or expires.
+5. On the project page, use **Send Project to QA Senior** to submit all active current case versions together. An owner or Admin can assign a QA Senior from the project. When the project is unassigned, eligible project seniors can claim the review. A handoff with non-passing cases requires confirmation. Project Progress shows the current stage and Review History shows who sent, approved, or returned a review and why.
+
+**Semantics and reports.** Browser comparisons use the selected matching method on text, value, and URL assertions. Set `QA_SEMANTIC_VALIDATION=1` with worker-side `OPENAI_API_KEY` and `OPENAI_MODEL` to enable semantic comparisons on redacted observations. Inconclusive comparisons require manual review. Use **Print or Save PDF** from a QA review or certification. Keeping a test case's login dependency group consistent lets the worker block later dependent cases after a 2FA failure while leaving independent cases eligible to run.
+
+**Retention.** Operational logs expire after 90 days. The running queue worker prunes expired records, and databases with `pg_cron` also schedule a daily purge. This policy applies to operational logs. Audit history, certifications, workbooks, and screenshot evidence are retained separately.
+
 Frontend foundation for an Excel-driven QA automation workbench that will eventually parse test workbooks, execute Playwright browser steps against a configured **Zendesk** target website, classify outcomes, review run history, and export updated Excel result workbooks.
 
 > **Current Milestone (Task 1):** Project foundation, folder structure, global design system, reusable UI primitives, typed service boundaries, and minimal route-group shells only. Real Playwright execution, Zendesk browser authentication, Excel parsing, dashboard analytics, and run history workflows are **deferred to subsequent tasks**.

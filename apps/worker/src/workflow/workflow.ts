@@ -9,6 +9,8 @@ import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execut
 import { ATTEMPT_NUMBERS, MAX_ATTEMPTS } from "../execution/attempt-policy.js";
 import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } from "../execution/results.js";
 import { writeWorkflowProgress } from "./progress.js";
+import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
+import type { SemanticEvaluator } from "../qa/matching.ts";
 const ReportSchema = z.object({ contractVersion: z.literal(4), sourceFile: z.string().nullable().optional(), sourceProcessedAt: z.string().nullable().optional(), cases: z.array(z.object({ sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), testCaseId: z.string().min(1), status: z.enum(["READY", "NEEDS_CLARIFICATION", "UNSUPPORTED", "INVALID", "CONVERSION_ERROR"]), issues: z.array(z.string()).optional(), clarificationQuestions: z.array(z.string()).optional() })) });
 type Pipeline = z.infer<typeof PipelineInputSchema>;
 type Report = z.infer<typeof ReportSchema>;
@@ -46,12 +48,12 @@ function validateHandoff(prepared: PreparedWorkbook, pipeline: Pipeline, plans: 
             throw new Error("Instruction source context differs from pipeline; reconversion is required.");
     }
 }
-async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv) {
+async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv, validation: WorkflowInput["validation"]) {
     validateHandoff(prepared, pipeline, plans, report); // No browser actions before all row checks pass.
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ...validation };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -65,6 +67,8 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const runMap = indexBySource(executed);
     const results: CaseResult[] = prepared.cases.map(c => {
         const key = sourceKey(c);
+        const skipReason = validation?.caseValidation.get(c.testCaseId)?.skipReason;
+        if (skipReason) return blocked(c, "NOT_SELECTED", `Skipped: ${skipReason}`);
         if (c.classification === "SKIPPED_ALREADY_PASSED")
             return alreadyPassed(c);
         if (c.classification === "NEEDS_MANUAL_REVIEW")
@@ -90,8 +94,8 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         totalCases: prepared.cases.length,
     });
     await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length, cases: results });
-    applyResults(prepared, results);
-    await embedScreenshots(prepared, results, screenshotDirectory);
+    applyResults(prepared, results, validation ? row => outcomeLabels[qaOutcome(row)] : undefined);
+    await embedScreenshots(prepared, results, screenshotDirectory, Boolean(validation));
     await saveWorkbook(prepared, output);
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "completed",
@@ -129,6 +133,11 @@ export interface WorkflowInput {
 
     progress?: (message: string) => void;
     env?: NodeJS.ProcessEnv;
+    validation?: {
+        caseValidation: ReadonlyMap<string, QaCaseContent>;
+        semantic?: SemanticEvaluator;
+        signal?: AbortSignal;
+    };
 }
 
 export async function runWorkflow(input: WorkflowInput) {
@@ -159,7 +168,8 @@ export async function runWorkflow(input: WorkflowInput) {
         const summary = await processWorkbook(snapshot, path.join(dir, `${base}.pipeline.xlsx`));
         await writeJson(path.join(dir, `${base}.pipeline.json`), summary);
         pipeline = PipelineInputSchema.parse(summary);
-        const readyCount = pipeline.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
+        const conversionInput = input.validation ? { ...summary, cases: summary.cases.filter(item => !input.validation?.caseValidation.get(item.testCaseId)?.skipReason) } : summary;
+        const readyCount = conversionInput.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
         if (readyCount > 0) {
             await writeWorkflowProgress(interactionDirectory, {
                 phase: "conversion",
@@ -170,7 +180,7 @@ export async function runWorkflow(input: WorkflowInput) {
             });
             const { convertPipelineData } = await import("../conversion/processors/conversion.processor.js");
             const { writeConversionOutputs } = await import("../conversion/outputs/instruction.compiler.js");
-            const converted = await convertPipelineData(summary, (message) => {
+            const converted = await convertPipelineData(conversionInput, (message) => {
                 progress(message);
                 const match = message.match(/^Converting\s+(\d+)\/(\d+):\s*(.+)$/);
                 if (match) {
@@ -201,5 +211,5 @@ export async function runWorkflow(input: WorkflowInput) {
         plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
-    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env);
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation);
 }

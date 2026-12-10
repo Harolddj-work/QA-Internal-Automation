@@ -11,12 +11,13 @@ import { Button, IconButton } from "@/components/ui/button";
 import { useAuthSession } from "@/features/auth/auth-context";
 import { APP_ROUTES } from "@/lib/constants";
 import { getPublicAppConfig } from "@/lib/env";
+import type { QaRole } from "@/services/projects/qa-workflow";
 
 /**
  * Shared workbench header with Concentrix brand mark, primary navigation
  * navigation, theme control, and account actions.
  */
-export function WorkbenchHeader() {
+export function WorkbenchHeader({ qaRole = null }: { qaRole?: QaRole | null }) {
   const router = useRouter();
   const { appName } = getPublicAppConfig();
   const { session, signOut } = useAuthSession();
@@ -103,7 +104,7 @@ export function WorkbenchHeader() {
 
         <div className="flex shrink-0 items-center gap-2">
           <div className="hidden lg:flex lg:items-center">
-            <WorkbenchNavigation orientation="horizontal" />
+            <WorkbenchNavigation orientation="horizontal" qaRole={qaRole} />
           </div>
 
           <ThemeToggle />
@@ -203,6 +204,7 @@ export function WorkbenchHeader() {
         >
           <div className="mx-auto max-w-[1400px]">
             <WorkbenchNavigation
+              qaRole={qaRole}
               orientation="vertical"
               onNavigate={() => setMobileMenuOpen(false)}
             />

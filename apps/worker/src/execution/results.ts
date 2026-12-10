@@ -1,5 +1,6 @@
 import type { ScreenshotEvidence } from "./screenshots.js";
 import { MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.ts";
+import type { AssertionEvidence } from "../qa/matching.ts";
 export interface SourceIdentity {
     testCaseId: string;
     sourceSheet: string;
@@ -12,6 +13,7 @@ export interface StepResult {
     status: StepStatus;
     detail: string;
     evidence?: string;
+    validation?: AssertionEvidence;
 }
 export interface AttemptResult extends SourceIdentity {
     attempt: AttemptNumber;

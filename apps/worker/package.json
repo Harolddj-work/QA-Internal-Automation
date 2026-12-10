@@ -11,6 +11,7 @@
     "pipeline": "tsx src/pipeline/cli.ts",
     "conversion": "tsx src/conversion/cli.ts",
     "workflow": "tsx src/workflow/cli.ts",
+    "queue": "tsx src/qa/worker.ts",
     "test:execution": "tsx --test src/execution/tests/*.test.ts src/excel-update/tests/*.test.ts"
   },
   "dependencies": {

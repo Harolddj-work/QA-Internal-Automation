@@ -13,7 +13,7 @@ export function WorkflowScreenshotGallery({ screenshots }: { screenshots: Workfl
   if (!screenshots.length) return null;
 
   return (
-    <ul aria-label="Screenshots" className="grid max-w-3xl gap-3 sm:grid-cols-2">
+    <ul aria-label="Screenshots" className={screenshots.length === 1 ? "max-w-sm" : "grid max-w-3xl gap-3 sm:grid-cols-2"}>
       {screenshots.map(({ url, attempt, status }) => (
         <li key={url}>
           <Dialog>
