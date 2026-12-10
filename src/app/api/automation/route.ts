@@ -395,14 +395,14 @@ export async function POST(
 
     const approvedOrigins = new Set(configuredOrigins.split(","));
 
-    if (
-      requestedOrigins &&
-      requestedOrigins
-        .split(",")
-        .some((origin) => !approvedOrigins.has(origin))
-    ) {
+    const rejectedOrigins = requestedOrigins
+      ? requestedOrigins.split(",").filter((origin) => !approvedOrigins.has(origin))
+      : [];
+    if (rejectedOrigins.length > 0) {
       return Response.json(
-        { error: "One or more requested origins are not approved." },
+        {
+          error: `Origins missing from the deployment's QA_ALLOWED_ORIGINS: ${rejectedOrigins.join(", ")}. Remove unused origins from this run or ask an administrator to approve the required origins.`,
+        },
         { status: 403 },
       );
     }

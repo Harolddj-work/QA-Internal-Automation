@@ -706,10 +706,10 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
             disabled={isAutomating}
           />
           <p className="text-xs text-[var(--text-secondary)]">
-            Comma-separated HTTP(S) origins applied dynamically when running workbook automation
-            (auto-filled from uploaded workbook URLs; full URLs are normalized to origins
-            automatically). Leave blank to auto-extract on the server or fall back to{" "}
-            <code>apps/worker/.env</code>.
+            Comma-separated HTTP(S) origins, initially filled from the workbook. On Vercel,
+            every listed origin must be in the deployment&apos;s <code>QA_ALLOWED_ORIGINS</code>.
+            Clear this field to use the deployment&apos;s allowlist. Local runs can detect origins
+            from the workbook when the field is blank.
           </p>
         </CardContent>
       </Card>
