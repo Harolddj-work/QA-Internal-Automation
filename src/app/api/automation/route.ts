@@ -1,65 +1,127 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+
 import os from "node:os";
 import path from "node:path";
 import * as XLSX from "xlsx";
+
 import {
   buildUserScopedArtifactBase,
   isValidUuid,
   verifyWorkbookOwnership,
 } from "@/lib/supabase/api-auth-core";
+
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { runWorkerCommand } from "@/services/upload/worker-command";
 import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
+import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 
 export const runtime = "nodejs";
+export const maxDuration = 300;
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const IS_VERCEL = process.env.VERCEL === "1";
+
+const MAX_UPLOAD_BYTES = IS_VERCEL
+  ? 4 * 1024 * 1024
+  : 10 * 1024 * 1024;
+
+const ARTIFACT_BUCKET = "automation-artifacts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+}
 
 function normalizeAllowedOrigins(raw: string): string {
   const origins = new Set<string>();
-  for (const entry of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+
+  for (const entry of raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)) {
     let parsed: URL;
+
     try {
       parsed = new URL(entry);
     } catch {
-      throw new Error(`Invalid origin "${entry}". Provide HTTP(S) URLs or origins.`);
+      throw new Error(
+        "Invalid origin. Provide HTTP(S) URLs or origins."
+      );
     }
-    if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) {
-      throw new Error("Allowed origins must be HTTP(S) origins without credentials.");
+
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error(
+        "Allowed origins must be HTTP(S) origins without credentials."
+      );
     }
+
     origins.add(parsed.origin);
   }
+
   return Array.from(origins).join(",");
 }
 
-function extractOriginsFromWorkbookBuffer(buffer: Uint8Array): string {
+function extractOriginsFromWorkbookBuffer(
+  buffer: Uint8Array
+): string {
   const origins = new Set<string>();
   const urlPattern = /https?:\/\/[^\s"'<>`)\]},;]+/gi;
 
   try {
-    const workbook = XLSX.read(buffer, { type: "array" });
+    const workbook = XLSX.read(buffer, {
+      type: "array",
+    });
+
     for (const sheetName of workbook.SheetNames) {
       const sheet = workbook.Sheets[sheetName];
+
       if (!sheet) continue;
-      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: "" });
+
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(
+        sheet,
+        {
+          header: 1,
+          raw: false,
+          defval: "",
+        }
+      );
+
       for (const row of rows) {
         if (!Array.isArray(row)) continue;
+
         for (const cell of row) {
-          if (typeof cell !== "string" || !cell.includes("http")) continue;
+          if (
+            typeof cell !== "string" ||
+            !cell.includes("http")
+          ) {
+            continue;
+          }
+
           const matches = cell.match(urlPattern);
+
           if (!matches) continue;
+
           for (const rawUrl of matches) {
             const cleaned = rawUrl.replace(/[.,;:]+$/, "");
+
             try {
               const parsed = new URL(cleaned);
+
               if (
-                ["http:", "https:"].includes(parsed.protocol) &&
+                ["http:", "https:"].includes(
+                  parsed.protocol
+                ) &&
                 parsed.hostname &&
                 !parsed.username &&
                 !parsed.password
@@ -67,7 +129,7 @@ function extractOriginsFromWorkbookBuffer(buffer: Uint8Array): string {
                 origins.add(parsed.origin);
               }
             } catch {
-              // Skip malformed URL-like text inside cells.
+              // Skip malformed workbook URLs.
             }
           }
         }
@@ -80,31 +142,44 @@ function extractOriginsFromWorkbookBuffer(buffer: Uint8Array): string {
   return Array.from(origins).join(",");
 }
 
-export async function POST(request: Request): Promise<Response> {
+export async function POST(
+  request: Request
+): Promise<Response> {
   const auth = await requireApiUser();
+
   if (!auth.ok) {
     return auth.response;
   }
 
   let formData: FormData;
+
   try {
     formData = await request.formData();
   } catch {
     return Response.json(
-      { error: "Submit the workbook as multipart form data." },
-      { status: 400 },
+      {
+        error: "Submit the workbook as multipart form data.",
+      },
+      { status: 400 }
     );
   }
 
-  if (formData.has("userId") || formData.has("user_id")) {
+  if (
+    formData.has("userId") ||
+    formData.has("user_id")
+  ) {
     return Response.json(
-      { error: "Client-supplied user identifiers are not permitted." },
-      { status: 400 },
+      {
+        error: "Client-supplied user identifiers are not permitted.",
+      },
+      { status: 400 }
     );
   }
 
   const upload = formData.get("workbook");
-  const rawAllowedOrigins = formData.get("allowedOrigins");
+  const rawAllowedOrigins =
+    formData.get("allowedOrigins");
+
   const rawWorkbookId = formData.get("workbookId");
   const rawProjectId = formData.get("projectId");
 
@@ -137,8 +212,47 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  const rawProjectId = formData.get("projectId");
+
+  if (
+    typeof rawProjectId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawProjectId.trim())
+  ) {
+    return Response.json(
+      { error: "A valid project ID is required." },
+      { status: 400 }
+    );
+  }
+
+  const validatedProjectId = rawProjectId.trim();
+
+  const { data: hasProjectAccess, error: projectAccessError } =
+    await auth.supabase.rpc("can_access_project", {
+      target_project: validatedProjectId,
+    });
+
+  if (projectAccessError) {
+    console.error("Project access validation failed:", projectAccessError);
+
+    return Response.json(
+      { error: "Unable to validate project access." },
+      { status: 500 }
+    );
+  }
+
+  if (hasProjectAccess !== true) {
+    return Response.json(
+      { error: "You do not have access to this project." },
+      { status: 403 }
+    );
+  }
+
   let validatedWorkbookId: string | null = null;
-  if (typeof rawWorkbookId === "string" && rawWorkbookId.trim().length > 0) {
+
+  if (
+    typeof rawWorkbookId === "string" &&
+    rawWorkbookId.trim().length > 0
+  ) {
     const ownership = await verifyWorkbookOwnership(
       async (workbookId) => {
         const { data, error } = await auth.supabase
@@ -146,47 +260,91 @@ export async function POST(request: Request): Promise<Response> {
           .select("id, user_id")
           .eq("id", workbookId)
           .maybeSingle();
-        return { workbook: data, error };
+
+        return {
+          workbook: data,
+          error,
+        };
       },
-      { workbookId: rawWorkbookId.trim(), userId: auth.user.id },
+      {
+        workbookId: rawWorkbookId.trim(),
+        userId: auth.user.id,
+      }
     );
+
     if (!ownership.ok) {
-      return Response.json({ error: ownership.error }, { status: ownership.status });
+      return Response.json(
+        { error: ownership.error },
+        { status: ownership.status }
+      );
     }
+
     validatedWorkbookId = ownership.workbook.id;
   }
 
   if (!(upload instanceof File)) {
-    return Response.json({ error: "Upload an .xlsx workbook to continue." }, { status: 400 });
+    return Response.json(
+      {
+        error: "Upload an .xlsx workbook to continue.",
+      },
+      { status: 400 }
+    );
   }
-  if (!upload.name.toLocaleLowerCase().endsWith(".xlsx")) {
-    return Response.json({ error: "Automation currently accepts .xlsx workbooks only." }, { status: 415 });
+
+  if (
+    !upload.name
+      .toLocaleLowerCase()
+      .endsWith(".xlsx")
+  ) {
+    return Response.json(
+      {
+        error: "Automation currently accepts .xlsx workbooks only.",
+      },
+      { status: 415 }
+    );
   }
+
   if (upload.size === 0) {
-    return Response.json({ error: "The selected workbook is empty." }, { status: 400 });
+    return Response.json(
+      {
+        error: "The selected workbook is empty.",
+      },
+      { status: 400 }
+    );
   }
+
   if (upload.size > MAX_UPLOAD_BYTES) {
-    return Response.json({ error: "The workbook exceeds the 10 MB upload limit." }, { status: 413 });
+    return Response.json(
+      {
+        error: `The workbook exceeds the ${IS_VERCEL ? 4 : 10
+          } MB upload limit.`,
+      },
+      { status: 413 }
+    );
   }
 
   const envOverrides: Record<string, string> = {};
-  if (typeof rawAllowedOrigins === "string" && rawAllowedOrigins.trim()) {
-    try {
-      const normalized = normalizeAllowedOrigins(rawAllowedOrigins);
-      if (normalized) {
-        envOverrides.QA_ALLOWED_ORIGINS = normalized;
-      }
-    } catch (error) {
-      return Response.json(
-        {
-          error:
-            error instanceof Error
-              ? error.message
-              : "Invalid Allowed Origins value.",
-        },
-        { status: 400 },
-      );
+
+  let requestedOrigins = "";
+
+  try {
+    if (
+      typeof rawAllowedOrigins === "string" &&
+      rawAllowedOrigins.trim()
+    ) {
+      requestedOrigins =
+        normalizeAllowedOrigins(rawAllowedOrigins);
     }
+  } catch (error) {
+    return Response.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Invalid Allowed Origins value.",
+      },
+      { status: 400 }
+    );
   }
 
   const workbookName = safeWorkbookName(upload.name);
@@ -194,16 +352,66 @@ export async function POST(request: Request): Promise<Response> {
   if (project.error) return project.error;
   const projectId = project.id;
   const historyClient = createSupabaseAdminClient();
-  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "qa-automation-"));
+
+  if (IS_VERCEL) {
+    let configuredOrigins: string;
+
+    try {
+      configuredOrigins = normalizeAllowedOrigins(
+        process.env.QA_ALLOWED_ORIGINS ?? "",
+      );
+    } catch {
+      return Response.json(
+        { error: "Server browser origins are incorrectly configured." },
+        { status: 503 },
+      );
+    }
+
+    if (!configuredOrigins) {
+      return Response.json(
+        { error: "QA_ALLOWED_ORIGINS is not configured on the server." },
+        { status: 503 },
+      );
+    }
+
+    const approvedOrigins = new Set(configuredOrigins.split(","));
+
+    if (
+      requestedOrigins &&
+      requestedOrigins
+        .split(",")
+        .some((origin) => !approvedOrigins.has(origin))
+    ) {
+      return Response.json(
+        { error: "One or more requested origins are not approved." },
+        { status: 403 },
+      );
+    }
+
+    envOverrides.QA_ALLOWED_ORIGINS =
+      requestedOrigins || configuredOrigins;
+    envOverrides.QA_HEADLESS = "true";
+  } else if (requestedOrigins) {
+    envOverrides.QA_ALLOWED_ORIGINS = requestedOrigins;
+  }
+
+  const temporaryDirectory = await mkdtemp(
+    path.join(os.tmpdir(), "qa-automation-"),
+  );
   const runId = randomUUID();
-  const workerDirectory = path.join(process.cwd(), "apps", "worker");
+
+  const workerDirectory = IS_VERCEL
+    ? path.join(temporaryDirectory, "worker")
+    : path.join(process.cwd(), "apps", "worker");
+
   const artifactRoot = buildUserScopedArtifactBase(
     workerDirectory,
     "workflow",
     auth.user.id,
-    runId,
+    runId
   );
-  const workbookPath = path.join(/*turbopackIgnore: true*/ temporaryDirectory, workbookName);
+  const inputDirectory = path.join(temporaryDirectory, "input");
+  const workbookPath = path.join(inputDirectory, workbookName);
   const startedAt = new Date().toISOString();
 
   const { error: createRunError } = await auth.supabase
@@ -224,51 +432,136 @@ export async function POST(request: Request): Promise<Response> {
     console.error("Failed to initialize execution run record:", createRunError);
     await rm(temporaryDirectory, { recursive: true, force: true });
     return Response.json(
-      { error: "Unable to initialize the execution run record." },
-      { status: 500 },
+      {
+        error: "Unable to initialize the execution run record.",
+        code: createRunError.code,
+      },
+      { status: 500 }
     );
   }
 
   try {
-    const workbookBytes = new Uint8Array(await upload.arrayBuffer());
-    if (!envOverrides.QA_ALLOWED_ORIGINS) {
-      const autoOrigins = extractOriginsFromWorkbookBuffer(workbookBytes);
+    const workbookBytes = new Uint8Array(
+      await upload.arrayBuffer()
+    );
+
+    // Preserve existing automatic origin detection locally.
+    // Never authorize arbitrary workbook URLs on Vercel.
+    if (
+      !IS_VERCEL &&
+      !envOverrides.QA_ALLOWED_ORIGINS
+    ) {
+      const autoOrigins =
+        extractOriginsFromWorkbookBuffer(workbookBytes);
+
       if (autoOrigins) {
         envOverrides.QA_ALLOWED_ORIGINS = autoOrigins;
       }
     }
-    await writeFile(workbookPath, workbookBytes);
-    await mkdir(path.dirname(artifactRoot), { recursive: true });
-    await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], {
-      ...envOverrides,
-      QA_USAGE_PROJECT_ID: projectId,
-      QA_USAGE_ACTIVITY: "Automation planning",
+
+    const { mkdir } = await import("node:fs/promises");
+
+    await mkdir(inputDirectory, {
+      recursive: true,
     });
 
-    const runDirectories = (await readdir(artifactRoot, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith("run-"));
-    if (runDirectories.length !== 1) {
-      throw new Error("The workflow did not produce exactly one result directory.");
+    await writeFile(workbookPath, workbookBytes);
+
+    // Execute the workflow directly without npm or tsx.
+    const workflow = await runWorkflow({
+      original: workbookPath,
+      outputDir: artifactRoot,
+      progress: console.log,
+      env: {
+        ...process.env,
+        ...envOverrides,
+      },
+    });
+
+    const resultsPath = workflow.executionResults;
+    const outputWorkbookPath = workflow.outputWorkbook;
+
+    const executionResults: unknown = JSON.parse(
+      await readFile(resultsPath, "utf8")
+    );
+
+    if (
+      !isRecord(executionResults) ||
+      typeof executionResults.generatedAt !== "string" ||
+      !isRecord(executionResults.counts) ||
+      typeof executionResults.alreadyPassed !== "number" ||
+      !Array.isArray(executionResults.cases)
+    ) {
+      throw new Error(
+        "The workflow produced an invalid execution results file."
+      );
     }
 
-    const runDirectory = path.join(artifactRoot, runDirectories[0]!.name);
-    const baseName = path.basename(workbookName, path.extname(workbookName)) || "workbook";
-    const resultsPath = path.join(runDirectory, `${baseName}.execution-results.json`);
-    const outputWorkbookPath = path.join(runDirectory, `${baseName}.results.xlsx`);
-    const executionResults: unknown = JSON.parse(await readFile(resultsPath, "utf8"));
-    if (!isRecord(executionResults)
-      || typeof executionResults.generatedAt !== "string"
-      || !isRecord(executionResults.counts)
-      || typeof executionResults.alreadyPassed !== "number"
-      || !Array.isArray(executionResults.cases)) {
-      throw new Error("The workflow produced an invalid execution results file.");
-    }
     await stat(outputWorkbookPath);
 
-    const passedCases = Number(executionResults.counts.PASS ?? 0);
-    const failedCases = Number(executionResults.counts.FAIL ?? 0);
-    const flakyCases = Number(executionResults.counts.FLAKY ?? 0);
-    const cannotRunCases = Number(executionResults.counts["CANNOT RUN"] ?? 0);
+    const outputFileName = path.basename(
+      outputWorkbookPath
+    );
+
+    // Persist the results before Vercel deletes temporary files.
+    if (IS_VERCEL) {
+      const storagePath =
+        `${auth.user.id}/${runId}/results.xlsx`;
+
+      const { error: uploadError } =
+        await auth.supabase.storage
+          .from(ARTIFACT_BUCKET)
+          .upload(
+            storagePath,
+            await readFile(outputWorkbookPath),
+            {
+              contentType:
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              upsert: false,
+            }
+          );
+
+      if (uploadError) {
+        throw new Error(
+          `Failed to upload results workbook: ${uploadError.message}`
+        );
+      }
+
+      const { error: resultsUploadError } =
+        await auth.supabase.storage
+          .from(ARTIFACT_BUCKET)
+          .upload(
+            `${auth.user.id}/${runId}/execution-results.json`,
+            await readFile(resultsPath),
+            {
+              contentType: "application/json",
+              upsert: false,
+            }
+          );
+
+      if (resultsUploadError) {
+        throw new Error(
+          `Failed to upload execution results: ${resultsUploadError.message}`
+        );
+      }
+    }
+
+    const passedCases = Number(
+      executionResults.counts.PASS ?? 0
+    );
+
+    const failedCases = Number(
+      executionResults.counts.FAIL ?? 0
+    );
+
+    const flakyCases = Number(
+      executionResults.counts.FLAKY ?? 0
+    );
+
+    const cannotRunCases = Number(
+      executionResults.counts["CANNOT RUN"] ?? 0
+    );
+
     const totalCases = executionResults.cases.length;
 
     const { data: updated, error: updateRunError } = await historyClient
@@ -290,8 +583,11 @@ export async function POST(request: Request): Promise<Response> {
       .eq("id", runId)
       .eq("user_id", auth.user.id)
       .eq("project_id", projectId)
-      .select("id").maybeSingle();
-    if (updateRunError || !updated) throw new Error("Unable to update the execution run record.");
+      .select("id")
+      .maybeSingle();
+    if (updateRunError || !updated) {
+      throw new Error("Unable to update the execution run record.");
+    }
 
     const currentAccess = await requireWorkbookProject(auth.supabase, projectId);
     if (currentAccess.error) return currentAccess.error;
@@ -302,7 +598,7 @@ export async function POST(request: Request): Promise<Response> {
       counts: executionResults.counts,
       alreadyPassed: executionResults.alreadyPassed,
       cases: executionResults.cases,
-      outputFileName: `${baseName}.results.xlsx`,
+      outputFileName,
       workbookUrl: `/api/automation/${runId}/workbook`,
     });
   } catch (error) {
@@ -316,15 +612,21 @@ export async function POST(request: Request): Promise<Response> {
       .eq("id", runId)
       .eq("user_id", auth.user.id)
       .eq("project_id", projectId);
-    if (historyError) console.error("Unable to mark execution run as failed.", historyError.code);
-    await rm(artifactRoot, { recursive: true, force: true });
+    if (historyError) {
+      console.error("Unable to mark execution run as failed.", historyError.code);
+    }
+    await rm(artifactRoot, { recursive: true, force: true }).catch(console.error);
     return Response.json(
       {
-        error: error instanceof Error ? error.message : "The workbook automation failed.",
+        error:
+          "The workbook automation failed. Check the server logs for details.",
       },
-      { status: 500 },
+      { status: 500 }
     );
   } finally {
-    await rm(temporaryDirectory, { recursive: true, force: true });
+    await rm(temporaryDirectory, {
+      recursive: true,
+      force: true,
+    }).catch(console.error);
   }
 }

@@ -23,8 +23,10 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
             throw new Error("QA_ALLOWED_ORIGINS must contain HTTP(S) origins only.");
         return u.origin;
     }));
-    const timeout = (name: string, fallback: number) => { const v = Number(env[name] ?? fallback); if (!Number.isInteger(v) || v < 100 || v > 120000)
-        throw new Error(`${name} must be 100–120000 milliseconds.`); return v; };
+    const timeout = (name: string, fallback: number) => {
+        const v = Number(env[name] ?? fallback); if (!Number.isInteger(v) || v < 100 || v > 120000)
+            throw new Error(`${name} must be 100–120000 milliseconds.`); return v;
+    };
     return { origins, timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000), assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000), headless: env.QA_HEADLESS !== "false", ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}), captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1", allowRepeat: env.QA_ALLOW_REPEAT === "1" };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
@@ -78,10 +80,12 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
     let page: Page | undefined;
     let blockedNavigation = false;
     let crashed = false;
-    const checkPage = () => { if (!page || page.isClosed() || crashed)
-        throw new Error("Browser page closed or crashed."); if (blockedNavigation)
-        throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
-        throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), options.origins); };
+    const checkPage = () => {
+        if (!page || page.isClosed() || crashed)
+            throw new Error("Browser page closed or crashed."); if (blockedNavigation)
+            throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
+            throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), options.origins);
+    };
     try {
         context = await browser.newContext({ serviceWorkers: "block", ...(options.storageState ? { storageState: options.storageState } : {}) });
         await context.route("**/*", async (route) => {
@@ -179,7 +183,23 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             if (!browser && !launchFailed) {
                 try {
                     const { chromium } = await import("playwright");
-                    browser = await chromium.launch({ headless: options.headless, timeout: options.timeout });
+
+                    if (process.env.VERCEL === "1") {
+                        const { default: serverlessChromium } =
+                            await import("@sparticuz/chromium");
+
+                        browser = await chromium.launch({
+                            args: serverlessChromium.args,
+                            executablePath: await serverlessChromium.executablePath(),
+                            headless: true,
+                            timeout: options.timeout
+                        });
+                    } else {
+                        browser = await chromium.launch({
+                            headless: options.headless,
+                            timeout: options.timeout
+                        });
+                    }
                 }
                 catch {
                     launchFailed = true;

@@ -182,6 +182,7 @@ export async function runWorkbookAutomation(
   projectId?: string,
 ): Promise<WorkbookAutomationResult> {
   const body = new FormData();
+
   body.set("workbook", file);
   body.set("projectId", projectId);
   if (allowedOrigins?.trim()) {
@@ -192,21 +193,33 @@ export async function runWorkbookAutomation(
   }
   body.set("projectId", projectId.trim());
 
+  if (!projectId?.trim()) {
+    throw new Error("A valid project ID is required.");
+  }
+
+  body.set("projectId", projectId.trim());
+
   const response = await fetch("/api/automation", {
     method: "POST",
     body,
   });
+
   let payload: unknown;
+
   try {
     payload = await response.json();
   } catch {
-    throw new Error(`Automation returned an unreadable response (HTTP ${response.status}).`);
+    throw new Error(
+      `Automation returned an unreadable response (HTTP ${response.status}).`,
+    );
   }
 
   if (!response.ok) {
-    const message = isRecord(payload) && typeof payload.error === "string"
-      ? payload.error
-      : `Automation failed with HTTP ${response.status}.`;
+    const message =
+      isRecord(payload) && typeof payload.error === "string"
+        ? payload.error
+        : `Automation failed with HTTP ${response.status}.`;
+
     throw new Error(message);
   }
 

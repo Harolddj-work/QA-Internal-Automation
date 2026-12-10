@@ -81,7 +81,11 @@ function extractWorkbookOrigins(parsed: ParsedWorkbookResult): string[] {
   return Array.from(originSet);
 }
 
-export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
+type WorkbookUploadWorkbenchProps = {
+  projectId: string;
+};
+
+export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchProps) {
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [selectedFileMeta, setSelectedFileMeta] = React.useState<{
     name: string;
