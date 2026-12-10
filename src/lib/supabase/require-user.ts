@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cache } from "react";
 import type { User } from "@supabase/supabase-js";
 import { redirect } from "next/navigation";
 import { APP_ROUTES } from "@/lib/constants";
@@ -67,7 +68,7 @@ function buildVerifiedProfile(
  * `public.profiles` row on the server without redirecting.
  * Never derives role or activation status from auth metadata or client state.
  */
-export async function getVerifiedUserContext(): Promise<VerifiedSessionLookup> {
+export const getVerifiedUserContext = cache(async (): Promise<VerifiedSessionLookup> => {
   let supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>;
   try {
     supabase = await createSupabaseServerClient();
@@ -112,7 +113,7 @@ export async function getVerifiedUserContext(): Promise<VerifiedSessionLookup> {
     profile,
     mustChangePassword: profileRow.must_change_password === true,
   };
-}
+});
 
 /**
  * Enforces authenticated + active-profile access inside Server Components and layouts.

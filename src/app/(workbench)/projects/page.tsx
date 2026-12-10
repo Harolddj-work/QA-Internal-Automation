@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { NavigationPending } from "@/components/layout/navigation-pending";
 import { PageContainer, PageHeader } from "@/components/layout/page-container";
 import { HistoryList, HistoryPageLinks, historyTimestamp, readHistoryPage } from "@/components/layout/history-list";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -98,7 +99,10 @@ export default async function ProjectsPage({ searchParams }: {
       <nav aria-label="Project views" className="flex flex-wrap gap-2">
         {availableScopes.map((view) => (
           <Button key={view} variant={scope === view ? "secondary" : "outline"} size="sm" asChild>
-            <Link href={pageHref(1, view)} aria-current={scope === view ? "page" : undefined}>{PROJECT_SCOPES[view]}</Link>
+            <Link className="relative" href={pageHref(1, view)} aria-current={scope === view ? "page" : undefined}>
+              {PROJECT_SCOPES[view]}
+              <NavigationPending />
+            </Link>
           </Button>
         ))}
       </nav>

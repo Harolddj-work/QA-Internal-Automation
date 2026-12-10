@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { WorkbookUploadWorkbench } from "@/features/upload/workbook-upload-workbench";
 import { APP_ROUTES } from "@/lib/constants";
 import { requireUser } from "@/lib/supabase/require-user";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
   title: "Upload Workbook",
@@ -23,19 +23,10 @@ export default async function UploadPage({
 }: UploadPageProps) {
   await requireUser();
 
-  const auth = await requireApiUser();
-
-  if (!auth.ok) {
-    return (
-      <PageContainer>
-        <p>Unable to authenticate your session.</p>
-      </PageContainer>
-    );
-  }
-
+  const supabase = await createSupabaseServerClient();
   const params = await searchParams;
 
-  const { data: projects, error } = await auth.supabase
+  const { data: projects, error } = await supabase
     .from("projects")
     .select("id, name")
     .order("name", { ascending: true });

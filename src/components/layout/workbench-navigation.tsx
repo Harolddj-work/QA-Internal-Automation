@@ -8,6 +8,7 @@ import {
   LogIn,
   ShieldCheck,
 } from "lucide-react";
+import { NavigationPending } from "@/components/layout/navigation-pending";
 import { useAuthSession } from "@/features/auth/auth-context";
 import { APP_ROUTES } from "@/lib/constants";
 import { selectVisibleWorkbenchNavItems } from "@/lib/supabase/route-access-core";
@@ -89,7 +90,7 @@ export function WorkbenchNavigation({
           <Link
             key={item.href}
             href={item.href}
-            onClick={onNavigate}
+            onNavigate={onNavigate}
             aria-current={isActive ? "page" : undefined}
             className={cn(
               "relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border text-[13px] transition-colors",
@@ -101,6 +102,7 @@ export function WorkbenchNavigation({
           >
             <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{item.label}</span>
+            <NavigationPending />
             {isActive ? (
               <span
                 aria-hidden="true"
