@@ -217,12 +217,21 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   }
 
   // Wait for <selector> to be visible|hidden|attached|detached
-  match = step.match(/^wait (?:for|until)\s+(?:the\s+)?(.+?)\s+(?:is|to be|to become)\s+(visible|hidden|attached|detached)$/i);
+  // Also supports quoted visible text: Wait for "Your request was successfully submitted" to be visible
+  match = step.match(/^wait (?:for|until)\s+(?:the\s+)?(?:text\s+|message\s+)?(.+?)\s+(?:is|to be|to become)\s+(visible|hidden|attached|detached)$/i);
   if (match?.[1] && match[2]) {
     const selector = parseSelector(match[1]);
     if (selector) return [{
       type: "waitFor", locator: locatorFrom(selector), state: match[2].toLocaleLowerCase(),
       description: `Wait for the explicitly identified element to become ${match[2].toLocaleLowerCase()}.`, sourceStep,
+    }];
+    const quotedText = match[1].trim().match(/^["“](.+?)["”]$/);
+    if (quotedText?.[1]) return [{
+      type: "waitFor",
+      locator: { strategy: "text", value: quotedText[1], exact: false },
+      state: match[2].toLocaleLowerCase(),
+      description: `Wait for the explicitly quoted text "${quotedText[1]}" to become ${match[2].toLocaleLowerCase()}.`,
+      sourceStep,
     }];
   }
 
@@ -304,9 +313,15 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
 }
 
 /** Steps that still contain an unfilled placeholder can never be executed. */
-const PLACEHOLDER = /\b(?:tbd|tba|to be (?:confirmed|determined|defined|provided)|n\/a|lorem ipsum)\b|\?\?\?|<[^<>\s][^<>]*>|\{\{[^}]*\}\}/i;
+const RUNTIME_TOKEN = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE)\s*\}\}$/i;
+const PLACEHOLDER = /\b(?:tbd|tba|to be (?:confirmed|determined|defined|provided)|n\/a|lorem ipsum)\b|\?\?\?|<[^<>\s][^<>]*>|\{\{[^}]*\}\}/gi;
 export function findPlaceholder(text: string): string | null {
-  return text.match(PLACEHOLDER)?.[0] ?? null;
+  PLACEHOLDER.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PLACEHOLDER.exec(text)) !== null) {
+    if (!RUNTIME_TOKEN.test(match[0])) return match[0];
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -636,7 +651,13 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   if (!expected) return { status: "UNKNOWN", assertions: [], questions: [], notes: [] };
 
   // Backend/ticket/handover semantics stay with the existing rules and AI.
-  if (/\b(ticket|zendesk|cognigy|protected|lookup|backend|handover|hand.?off|transfer|reference number|assistance number|representative)\b/i.test(expected)) {
+  // Strip explicit URLs and XPath expressions so a Zendesk hostname or JSON
+  // XPath check (e.g. https://*.zendesk.com or //pre[contains(.,'"ticket"')])
+  // does not falsely bail out of deterministic browser assertions.
+  const proseWithoutUrlsOrXpath = expected
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\(?\/\/[^\s]+/g, " ");
+  if (/\b(ticket|zendesk|cognigy|protected|lookup|backend|handover|hand.?off|transfer|reference number|assistance number|representative)\b/i.test(proseWithoutUrlsOrXpath)) {
     return { status: "UNKNOWN", assertions: [], questions: [], notes: [] };
   }
 

@@ -9,7 +9,13 @@ type Input = {
 type Item = Record<string, unknown>;
 type Locator = { strategy: "css" | "xpath" | "role" | "label" | "text"; value: string; name?: string; exact?: boolean };
 const quoted = '"(?:[^"\\\\\\r\\n]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*"';
+const runtimeToken = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE)\s*\}\}$/i;
 const placeholder = /^(?:tbd|tba|n\/a|to be (?:confirmed|determined|defined|provided)|\?\?\?)$|\{\{[^}]*\}\}|<[^<>]+>/i;
+function hasUnresolvedPlaceholder(value: string): boolean {
+  const trimmed = value.trim();
+  if (runtimeToken.test(trimmed)) return false;
+  return placeholder.test(trimmed);
+}
 const keyName = /^[A-Za-z][A-Za-z0-9 _-]*$/;
 const keyOf = (value: string) => value.trim().toLowerCase();
 const lines = (text?: string | null) => (text ?? "").split(/\r?\n/).map(s => s.trim()).filter(s => Boolean(s) && !/^```(?:\s*\[cite:\s*[\d,\s]+\])?$/i.test(s));
@@ -18,7 +24,7 @@ function fail(reason: string): never { throw new Error(reason); }
 function literal(raw: string): string {
   if (!new RegExp(`^${quoted}$`).test(raw)) fail('Use a double-quoted JSON string.');
   const value: string = JSON.parse(raw);
-  if (placeholder.test(value.trim())) fail('Replace the unresolved placeholder.');
+  if (hasUnresolvedPlaceholder(value)) fail('Replace the unresolved placeholder.');
   return value;
 }
 function dataMap(text?: string | null): Map<string, string> {
@@ -34,7 +40,7 @@ function dataMap(text?: string | null): Map<string, string> {
 }
 function dataValue(data: Map<string, string>, key: string): string {
   const value = data.get(keyOf(key));
-  if (value === undefined || !value.trim() || placeholder.test(value)) fail(`Provide a concrete Test Data value for ${key}.`);
+  if (value === undefined || !value.trim() || hasUnresolvedPlaceholder(value)) fail(`Provide a concrete Test Data value for ${key}.`);
   return value.startsWith('"') ? literal(value) : value;
 }
 function url(raw: string): string {
