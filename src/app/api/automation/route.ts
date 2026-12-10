@@ -10,6 +10,12 @@ import {
 } from "@/lib/supabase/api-auth-core";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import {
+  registerAutomationInteraction,
+  unregisterAutomationInteraction,
+} from "@/services/upload/automation-interactions";
+import { TWO_FACTOR_TIMEOUT_MS } from "@/services/upload/auth-requirements";
+import { getZendeskOAuthSessionToken } from "@/services/upload/zendesk-oauth-store";
 import { runWorkerCommand } from "@/services/upload/worker-command";
 import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
 
@@ -106,35 +112,46 @@ export async function POST(request: Request): Promise<Response> {
   const upload = formData.get("workbook");
   const rawAllowedOrigins = formData.get("allowedOrigins");
   const rawWorkbookId = formData.get("workbookId");
-  const rawProjectId = formData.get("projectId");
+  const rawInteractionId = formData.get("interactionId");
+  const rawZendeskOAuthKey = formData.get("zendeskOAuthKey");
+  const rawZendeskOAuthSessionId = formData.get("zendeskOAuthSessionId");
 
-  if (typeof rawProjectId !== "string" || !isValidUuid(rawProjectId.trim())) {
-    return Response.json(
-      { error: "A valid project ID is required." },
-      { status: 400 },
-    );
+  let interactionId: string | null = null;
+  if (typeof rawInteractionId === "string" && rawInteractionId.trim().length > 0) {
+    if (!isValidUuid(rawInteractionId.trim())) {
+      return Response.json(
+        { error: "Invalid automation interaction identifier." },
+        { status: 400 },
+      );
+    }
+    interactionId = rawInteractionId.trim();
   }
 
-  const validatedProjectId = rawProjectId.trim();
+  let zendeskOAuthKey =
+    typeof rawZendeskOAuthKey === "string" && rawZendeskOAuthKey.trim().length > 0
+      ? rawZendeskOAuthKey.trim()
+      : null;
 
-  const { data: hasProjectAccess, error: projectAccessError } =
-    await auth.supabase.rpc("can_access_project", {
-      target_project: validatedProjectId,
-    });
-
-  if (projectAccessError) {
-    console.error("Project access validation failed:", projectAccessError);
-    return Response.json(
-      { error: "Unable to validate project access." },
-      { status: 500 },
-    );
-  }
-
-  if (hasProjectAccess !== true) {
-    return Response.json(
-      { error: "You do not have access to this project." },
-      { status: 403 },
-    );
+  if (
+    !zendeskOAuthKey
+    && typeof rawZendeskOAuthSessionId === "string"
+    && rawZendeskOAuthSessionId.trim().length > 0
+  ) {
+    const sessionId = rawZendeskOAuthSessionId.trim();
+    if (!isValidUuid(sessionId)) {
+      return Response.json(
+        { error: "Invalid Zendesk OAuth session identifier." },
+        { status: 400 },
+      );
+    }
+    const sessionToken = getZendeskOAuthSessionToken(sessionId, auth.user.id);
+    if (!sessionToken) {
+      return Response.json(
+        { error: "Your Zendesk OAuth session expired. Please reconnect Zendesk OAuth and retry." },
+        { status: 401 },
+      );
+    }
+    zendeskOAuthKey = sessionToken;
   }
 
   let validatedWorkbookId: string | null = null;
@@ -239,10 +256,22 @@ export async function POST(request: Request): Promise<Response> {
     }
     await writeFile(workbookPath, workbookBytes);
     await mkdir(path.dirname(artifactRoot), { recursive: true });
+    const interactionDir = path.join(temporaryDirectory, "interaction");
+    if (interactionId) {
+      await mkdir(interactionDir, { recursive: true, mode: 0o700 });
+      registerAutomationInteraction(interactionId, {
+        userId: auth.user.id,
+        projectId,
+        interactionDir,
+      });
+    }
     await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], {
       ...envOverrides,
       QA_USAGE_PROJECT_ID: projectId,
       QA_USAGE_ACTIVITY: "Automation planning",
+      QA_2FA_TIMEOUT_MS: String(TWO_FACTOR_TIMEOUT_MS),
+      ...(interactionId ? { QA_INTERACTION_DIR: interactionDir } : {}),
+      ...(zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: zendeskOAuthKey } : {}),
     });
 
     const runDirectories = (await readdir(artifactRoot, { withFileTypes: true }))
@@ -325,6 +354,9 @@ export async function POST(request: Request): Promise<Response> {
       { status: 500 },
     );
   } finally {
+    if (interactionId) {
+      unregisterAutomationInteraction(interactionId);
+    }
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
 }

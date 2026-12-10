@@ -8,6 +8,7 @@ import { applyResults, embedScreenshots, prepareWorkbook, saveWorkbook, type Pre
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
 import { ATTEMPT_NUMBERS, MAX_ATTEMPTS } from "../execution/attempt-policy.js";
 import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } from "../execution/results.js";
+import { writeWorkflowProgress } from "./progress.js";
 const ReportSchema = z.object({ contractVersion: z.literal(4), sourceFile: z.string().nullable().optional(), sourceProcessedAt: z.string().nullable().optional(), cases: z.array(z.object({ sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), testCaseId: z.string().min(1), status: z.enum(["READY", "NEEDS_CLARIFICATION", "UNSUPPORTED", "INVALID", "CONVERSION_ERROR"]), issues: z.array(z.string()).optional(), clarificationQuestions: z.array(z.string()).optional() })) });
 type Pipeline = z.infer<typeof PipelineInputSchema>;
 type Report = z.infer<typeof ReportSchema>;
@@ -50,7 +51,17 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const executed = await runBrowserCases(plans, { ...optionsFromEnv(), screenshotDirectory }, progress);
+    const runnerOptions = { ...optionsFromEnv(), screenshotDirectory };
+    await writeWorkflowProgress(runnerOptions.interactionDirectory, {
+        phase: "execution",
+        phaseLabel: "Browser Execution",
+        detail: plans.length > 0
+            ? `Launching Chromium for ${plans.length} ready test case${plans.length === 1 ? "" : "s"}...`
+            : "No READY browser test cases to execute.",
+        percent: 38,
+        totalCases: plans.length,
+    });
+    const executed = await runBrowserCases(plans, runnerOptions, progress);
     const runMap = indexBySource(executed);
     const results: CaseResult[] = prepared.cases.map(c => {
         const key = sourceKey(c);
@@ -71,10 +82,24 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const counts = Object.fromEntries(["PASS", "FAIL", "FLAKY", "CANNOT RUN"].map(status => [status, results.filter(c => c.status === status && c.disposition !== "ALREADY_PASSED").length]));
     if (await hash(snapshot) !== sourceSha256)
         throw new Error("Source snapshot changed during execution; refusing writeback.");
+    await writeWorkflowProgress(runnerOptions.interactionDirectory, {
+        phase: "writeback",
+        phaseLabel: "Excel Writeback",
+        detail: "Writing execution results and embedding screenshots into workbook...",
+        percent: 92,
+        totalCases: prepared.cases.length,
+    });
     await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length, cases: results });
     applyResults(prepared, results);
     await embedScreenshots(prepared, results, screenshotDirectory);
     await saveWorkbook(prepared, output);
+    await writeWorkflowProgress(runnerOptions.interactionDirectory, {
+        phase: "completed",
+        phaseLabel: "Finalizing",
+        detail: "Execution complete. Loading report...",
+        percent: 100,
+        totalCases: prepared.cases.length,
+    });
     return { outputWorkbook: output, executionResults: resultPath, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length };
 }
 const ScreenshotSchema = z.object({ attempt: z.literal(ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
@@ -115,6 +140,13 @@ export async function runWorkflow(input: WorkflowInput) {
     await fs.copyFile(path.resolve(original), snapshot, fs.constants.COPYFILE_EXCL);
     const sourceSha256 = await hash(snapshot);
     progress(`Run directory: ${dir}`);
+    const interactionDirectory = process.env.QA_INTERACTION_DIR?.trim() || undefined;
+    await writeWorkflowProgress(interactionDirectory, {
+        phase: "pipeline",
+        phaseLabel: "Workbook Pipeline",
+        detail: "Reading and normalizing Excel workbook...",
+        percent: 8,
+    });
     const prepared = await prepareWorkbook(snapshot);
     let pipeline: Pipeline;
     let plans: InstructionCase[] = [];
@@ -123,10 +155,35 @@ export async function runWorkflow(input: WorkflowInput) {
         const summary = await processWorkbook(snapshot, path.join(dir, `${base}.pipeline.xlsx`));
         await writeJson(path.join(dir, `${base}.pipeline.json`), summary);
         pipeline = PipelineInputSchema.parse(summary);
-        if (pipeline.cases.some(c => c.classification === "READY_FOR_PLANNING")) {
+        const readyCount = pipeline.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
+        if (readyCount > 0) {
+            await writeWorkflowProgress(interactionDirectory, {
+                phase: "conversion",
+                phaseLabel: "Instruction Conversion",
+                detail: `Converting ${readyCount} test case${readyCount === 1 ? "" : "s"} into Playwright instructions...`,
+                percent: 18,
+                totalCases: readyCount,
+            });
             const { convertPipelineData } = await import("../conversion/processors/conversion.processor.js");
             const { writeConversionOutputs } = await import("../conversion/outputs/instruction.compiler.js");
-            const converted = await convertPipelineData(summary, progress);
+            const converted = await convertPipelineData(summary, (message) => {
+                progress(message);
+                const match = message.match(/^Converting\s+(\d+)\/(\d+):\s*(.+)$/);
+                if (match) {
+                    const current = Number(match[1]);
+                    const total = Number(match[2]);
+                    const pct = total > 0 ? 18 + Math.round((current / total) * 16) : 24;
+                    void writeWorkflowProgress(interactionDirectory, {
+                        phase: "conversion",
+                        phaseLabel: "Instruction Conversion",
+                        detail: message,
+                        percent: pct,
+                        currentCaseIndex: current,
+                        totalCases: total,
+                        currentTestCaseId: match[3],
+                    });
+                }
+            });
             const outputs = await writeConversionOutputs(dir, base, converted.instructions, converted.report);
             plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
             report = ReportSchema.parse(await readJson(outputs.reportFile));

@@ -175,22 +175,179 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
   };
 }
 
+export interface AutomationRunOptions {
+  allowedOrigins?: string;
+  zendeskOAuthKey?: string;
+  zendeskOAuthSessionId?: string;
+  interactionId?: string;
+}
+
+export type AutomationProgressPhase =
+  | "pipeline"
+  | "conversion"
+  | "execution"
+  | "writeback"
+  | "completed";
+
+export interface AutomationProgressSnapshot {
+  phase: AutomationProgressPhase;
+  phaseLabel: string;
+  detail: string;
+  percent: number;
+  currentCaseIndex?: number;
+  totalCases?: number;
+  currentTestCaseId?: string;
+  updatedAt: string;
+}
+
+export interface AutomationTwoFactorChallenge {
+  challengeId: string;
+  type: "2fa";
+  testCaseId: string;
+  sourceSheet: string;
+  sourceRow: number;
+  attempt: number;
+  prompt: string;
+  pageUrl: string;
+  createdAt: string;
+  expiresAt: string;
+  timeoutMs: number;
+}
+
+export async function fetchAutomationChallenge(
+  interactionId: string,
+): Promise<{
+  active: boolean;
+  challenge: AutomationTwoFactorChallenge | null;
+  progress: AutomationProgressSnapshot | null;
+}> {
+  const response = await fetch(
+    `/api/automation/interaction/${encodeURIComponent(interactionId)}`,
+    {
+      method: "GET",
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) {
+    return { active: false, challenge: null, progress: null };
+  }
+  const payload = (await response.json()) as unknown;
+  if (!isRecord(payload)) {
+    return { active: false, challenge: null, progress: null };
+  }
+  const active = payload.active === true;
+
+  let progress: AutomationProgressSnapshot | null = null;
+  const rawProgress = payload.progress;
+  if (
+    isRecord(rawProgress)
+    && typeof rawProgress.phase === "string"
+    && ["pipeline", "conversion", "execution", "writeback", "completed"].includes(rawProgress.phase)
+    && typeof rawProgress.phaseLabel === "string"
+    && typeof rawProgress.detail === "string"
+    && typeof rawProgress.percent === "number"
+    && typeof rawProgress.updatedAt === "string"
+  ) {
+    progress = {
+      phase: rawProgress.phase as AutomationProgressPhase,
+      phaseLabel: rawProgress.phaseLabel,
+      detail: rawProgress.detail,
+      percent: rawProgress.percent,
+      ...(typeof rawProgress.currentCaseIndex === "number" ? { currentCaseIndex: rawProgress.currentCaseIndex } : {}),
+      ...(typeof rawProgress.totalCases === "number" ? { totalCases: rawProgress.totalCases } : {}),
+      ...(typeof rawProgress.currentTestCaseId === "string" ? { currentTestCaseId: rawProgress.currentTestCaseId } : {}),
+      updatedAt: rawProgress.updatedAt,
+    };
+  }
+
+  const rawChallenge = payload.challenge;
+  if (
+    isRecord(rawChallenge)
+    && typeof rawChallenge.challengeId === "string"
+    && rawChallenge.type === "2fa"
+    && typeof rawChallenge.testCaseId === "string"
+    && typeof rawChallenge.sourceSheet === "string"
+    && typeof rawChallenge.sourceRow === "number"
+    && typeof rawChallenge.attempt === "number"
+    && typeof rawChallenge.prompt === "string"
+    && typeof rawChallenge.pageUrl === "string"
+    && typeof rawChallenge.createdAt === "string"
+    && typeof rawChallenge.expiresAt === "string"
+    && typeof rawChallenge.timeoutMs === "number"
+  ) {
+    return {
+      active,
+      progress,
+      challenge: {
+        challengeId: rawChallenge.challengeId,
+        type: "2fa",
+        testCaseId: rawChallenge.testCaseId,
+        sourceSheet: rawChallenge.sourceSheet,
+        sourceRow: rawChallenge.sourceRow,
+        attempt: rawChallenge.attempt,
+        prompt: rawChallenge.prompt,
+        pageUrl: rawChallenge.pageUrl,
+        createdAt: rawChallenge.createdAt,
+        expiresAt: rawChallenge.expiresAt,
+        timeoutMs: rawChallenge.timeoutMs,
+      },
+    };
+  }
+  return { active, challenge: null, progress };
+}
+
+export async function submitAutomationTwoFactorCode(
+  interactionId: string,
+  input: { challengeId: string; code?: string; cancel?: boolean },
+): Promise<void> {
+  const response = await fetch(
+    `/api/automation/interaction/${encodeURIComponent(interactionId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    // Ignore non-JSON body
+  }
+  if (!response.ok) {
+    const message =
+      isRecord(payload) && typeof payload.error === "string"
+        ? payload.error
+        : `Unable to submit 2FA code (HTTP ${response.status}).`;
+    throw new Error(message);
+  }
+}
+
 export async function runWorkbookAutomation(
   file: File,
   projectId: string,
-  allowedOrigins?: string,
-  projectId?: string,
+  optionsOrOrigins?: string | AutomationRunOptions,
 ): Promise<WorkbookAutomationResult> {
+  const options: AutomationRunOptions =
+    typeof optionsOrOrigins === "string"
+      ? { allowedOrigins: optionsOrOrigins }
+      : optionsOrOrigins ?? {};
+
   const body = new FormData();
   body.set("workbook", file);
   body.set("projectId", projectId);
-  if (allowedOrigins?.trim()) {
-    body.set("allowedOrigins", allowedOrigins.trim());
+  if (options.allowedOrigins?.trim()) {
+    body.set("allowedOrigins", options.allowedOrigins.trim());
   }
-  if (!projectId?.trim()) {
-    throw new Error("A valid project ID is required.");
+  if (options.interactionId?.trim()) {
+    body.set("interactionId", options.interactionId.trim());
   }
-  body.set("projectId", projectId.trim());
+  if (options.zendeskOAuthKey?.trim()) {
+    body.set("zendeskOAuthKey", options.zendeskOAuthKey.trim());
+  }
+  if (options.zendeskOAuthSessionId?.trim()) {
+    body.set("zendeskOAuthSessionId", options.zendeskOAuthSessionId.trim());
+  }
 
   const response = await fetch("/api/automation", {
     method: "POST",

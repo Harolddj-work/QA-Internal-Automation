@@ -4,7 +4,19 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
 import { blocked, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import { writeWorkflowProgress } from "../workflow/progress.js";
+import {
+    caseInvolvesLogin,
+    DEFAULT_TWO_FACTOR_TIMEOUT_MS,
+    detectLiveTwoFactorInput,
+    fillAndSubmitDetectedTwoFactor,
+    isExplicitTwoFactorAction,
+    requestTwoFactorCode,
+    TwoFactorCancelledError,
+    TwoFactorTimeoutError,
+} from "./two-factor.js";
 export type InstructionCase = z.infer<typeof InstructionCaseSchema>;
 export interface RunnerOptions {
     origins: ReadonlySet<string>;
@@ -15,6 +27,9 @@ export interface RunnerOptions {
     captureText: boolean;
     allowRepeat: boolean;
     screenshotDirectory?: string;
+    zendeskOAuthToken?: string;
+    interactionDirectory?: string;
+    twoFactorTimeoutMs?: number;
 }
 export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOptions {
     const origins = new Set((env.QA_ALLOWED_ORIGINS ?? "").split(",").map(s => s.trim()).filter(Boolean).map(s => {
@@ -25,7 +40,24 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     }));
     const timeout = (name: string, fallback: number) => { const v = Number(env[name] ?? fallback); if (!Number.isInteger(v) || v < 100 || v > 120000)
         throw new Error(`${name} must be 100–120000 milliseconds.`); return v; };
-    return { origins, timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000), assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000), headless: env.QA_HEADLESS !== "false", ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}), captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1", allowRepeat: env.QA_ALLOW_REPEAT === "1" };
+    const twoFactorTimeoutRaw = env.QA_2FA_TIMEOUT_MS ? Number(env.QA_2FA_TIMEOUT_MS) : DEFAULT_TWO_FACTOR_TIMEOUT_MS;
+    if (!Number.isInteger(twoFactorTimeoutRaw) || twoFactorTimeoutRaw < 1000 || twoFactorTimeoutRaw > 600000) {
+        throw new Error("QA_2FA_TIMEOUT_MS must be 1000–600000 milliseconds.");
+    }
+    const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
+    const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
+    return {
+        origins,
+        timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000),
+        assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000),
+        headless: env.QA_HEADLESS !== "false",
+        ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}),
+        captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
+        allowRepeat: env.QA_ALLOW_REPEAT === "1",
+        ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
+        ...(interactionDirectory ? { interactionDirectory } : {}),
+        twoFactorTimeoutMs: twoFactorTimeoutRaw,
+    };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
     if (item.status !== "READY" || item.defaultAssertionApplied !== false || item.verificationRequirements.length || item.unmappableSteps.length || item.clarificationQuestions.length)
@@ -57,6 +89,9 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
 }
 // Error output is deliberately limited; raw Playwright logs may contain secrets and input values.
 export function errorKind(error: unknown): string {
+    if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError || error instanceof MissingZendeskOAuthError) {
+        return error.message;
+    }
     const message = error instanceof Error ? error.message : "";
     if (message.startsWith(`${RENDERED_MESSAGE_VERSION}: `)) return message;
     if (/Multiple pages are not supported/i.test(message)) return "Multiple browser pages are not supported by the current adapter.";
@@ -72,12 +107,19 @@ export function errorKind(error: unknown): string {
         return "Browser network/navigation error.";
     return "Browser operation or setup failed; inspect locally in a secured development environment.";
 }
-export async function executeAttempt(browser: Browser, item: InstructionCase, attempt: AttemptNumber, options: RunnerOptions): Promise<AttemptResult> {
+export async function executeAttempt(
+    browser: Browser,
+    item: InstructionCase,
+    attempt: AttemptNumber,
+    options: RunnerOptions,
+    progress?: (message: string) => void,
+): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
     let page: Page | undefined;
     let blockedNavigation = false;
     let crashed = false;
+    const twoFactorTimeoutMs = options.twoFactorTimeoutMs ?? DEFAULT_TWO_FACTOR_TIMEOUT_MS;
     const checkPage = () => { if (!page || page.isClosed() || crashed)
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
@@ -96,19 +138,101 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
                     return;
                 }
             }
+            if (options.zendeskOAuthToken && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
+                await route.continue({
+                    headers: {
+                        ...request.headers(),
+                        authorization: `Bearer ${options.zendeskOAuthToken}`,
+                    },
+                });
+                return;
+            }
             await route.fallback();
         });
         page = await context.newPage();
         page.on("crash", () => { crashed = true; });
         page.setDefaultTimeout(options.timeout);
         page.setDefaultNavigationTimeout(options.timeout);
+        const loginFlowDetected = caseInvolvesLogin(item);
+        let handledLiveTwoFactorSignature: string | null = null;
         for (const [index, action] of item.actions.entries()) {
             try {
-                await runAction(page, action, options.origins, options.timeout);
+                if (isExplicitTwoFactorAction(action)) {
+                    const code = await requestTwoFactorCode({
+                        interactionDirectory: options.interactionDirectory,
+                        timeoutMs: twoFactorTimeoutMs,
+                        testCaseId: item.testCaseId,
+                        sourceSheet: item.sourceSheet,
+                        sourceRow: item.sourceRow,
+                        attempt,
+                        pageUrl: page.url(),
+                        prompt: action.description || "Enter the 2FA verification code to continue automation.",
+                        progress,
+                    });
+                    if (action.type === "fill" || action.type === "select") {
+                        await runAction(page, action, options.origins, options.timeout, {
+                            zendeskOAuthToken: options.zendeskOAuthToken,
+                            overrideValue: code,
+                        });
+                    } else {
+                        const detected = await detectLiveTwoFactorInput(page);
+                        if (detected) {
+                            await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
+                        } else {
+                            await runAction(page, action, options.origins, options.timeout, {
+                                zendeskOAuthToken: options.zendeskOAuthToken,
+                            });
+                        }
+                    }
+                    handledLiveTwoFactorSignature = `${page.url()}::explicit`;
+                    checkPage();
+                    result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed after 2FA verification.` });
+                    continue;
+                }
+
+                await runAction(page, action, options.origins, options.timeout, {
+                    zendeskOAuthToken: options.zendeskOAuthToken,
+                });
                 checkPage();
                 result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
+
+                const nextAction = item.actions[index + 1];
+                const nextIsExplicitTwoFactor = nextAction ? isExplicitTwoFactorAction(nextAction) : false;
+                if (
+                    loginFlowDetected
+                    && !nextIsExplicitTwoFactor
+                    && (action.type === "click" || action.type === "press" || action.type === "navigate")
+                ) {
+                    if (action.type === "click" || action.type === "press") {
+                        await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 3000) }).catch(() => undefined);
+                        await page.waitForTimeout(700).catch(() => undefined);
+                    }
+                    const detected = await detectLiveTwoFactorInput(page);
+                    const signature = detected ? `${page.url()}::${detected.selector}` : null;
+                    if (detected && signature && signature !== handledLiveTwoFactorSignature) {
+                        const code = await requestTwoFactorCode({
+                            interactionDirectory: options.interactionDirectory,
+                            timeoutMs: twoFactorTimeoutMs,
+                            testCaseId: item.testCaseId,
+                            sourceSheet: item.sourceSheet,
+                            sourceRow: item.sourceRow,
+                            attempt,
+                            pageUrl: page.url(),
+                            prompt: detected.promptHint
+                                ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
+                            progress,
+                        });
+                        await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
+                        handledLiveTwoFactorSignature = signature;
+                        checkPage();
+                    }
+                }
             }
             catch (error) {
+                if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
+                    result.actions.push({ index, status: "FAIL", detail: `Action ${index + 1} (${action.type}): ${error.message}` });
+                    throw error;
+                }
                 result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${errorKind(error)}` });
                 throw error;
             }
@@ -128,8 +252,14 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
         result.status = result.assertions.some(a => a.status === "FAIL") ? "FAIL" : "PASS";
     }
     catch (error) {
-        result.status = "ERROR";
-        result.errors.push(errorKind(error));
+        if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
+            result.status = "FAIL";
+            result.runtime.twoFactorFailed = true;
+            result.errors.push(error.message);
+        } else {
+            result.status = "ERROR";
+            result.errors.push(errorKind(error));
+        }
     }
     finally {
         let screenshot: Buffer | undefined;
@@ -165,7 +295,10 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     let browser: Browser | undefined;
     let launchFailed = false;
     try {
-        for (const item of items) {
+        for (const [caseIdx, item] of items.entries()) {
+            const caseNumber = caseIdx + 1;
+            const totalCases = items.length;
+            const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
             const reason = preflight(item, options);
             if (reason) {
                 results.push(blocked(item, "PREFLIGHT_BLOCKED", reason));
@@ -192,14 +325,32 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             const attempts: AttemptResult[] = [];
             for (const n of ATTEMPT_NUMBERS) {
                 progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`);
-                const result = await executeAttempt(browser, item, n, options);
+                await writeWorkflowProgress(options.interactionDirectory, {
+                    phase: "execution",
+                    phaseLabel: "Browser Execution",
+                    detail: `Running ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})...`,
+                    percent: basePercent,
+                    currentCaseIndex: caseNumber,
+                    totalCases,
+                    currentTestCaseId: item.testCaseId,
+                });
+                const result = await executeAttempt(browser, item, n, options, progress);
                 attempts.push(result);
-                if (result.status !== "FAIL")
+                if (result.status !== "FAIL" || result.runtime.twoFactorFailed === true)
                     break;
             }
             const summary = summarize(item, attempts);
             if (options.screenshotDirectory) await retainScreenshots(options.screenshotDirectory, summary);
             results.push(summary);
+            await writeWorkflowProgress(options.interactionDirectory, {
+                phase: "execution",
+                phaseLabel: "Browser Execution",
+                detail: `Finished ${item.testCaseId}: ${summary.status} (${caseNumber}/${totalCases})`,
+                percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
+                currentCaseIndex: caseNumber,
+                totalCases,
+                currentTestCaseId: item.testCaseId,
+            });
         }
     }
     finally {

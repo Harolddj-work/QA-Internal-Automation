@@ -321,6 +321,11 @@ function normalizeAssertions(
     if (mappingSource !== "PRESERVE") assertion.mappingSource = mappingSource;
     else if (assertion.mappingSource !== "DETERMINISTIC" && assertion.mappingSource !== "AI") assertion.mappingSource = "AI";
 
+    if (["visible", "hidden", "enabled", "disabled"].includes(type)) {
+      delete assertion.expected;
+      delete assertion.match;
+    }
+
     if (type === "conversationBehavior") {
       const behavior = String(assertion.expectedBehavior ?? "The expected bot behavior is not specified.");
       assertion.evaluator = "semantic";
