@@ -312,7 +312,23 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             if (!browser && !launchFailed) {
                 try {
                     const { chromium } = await import("playwright");
-                    browser = await chromium.launch({ headless: options.headless, timeout: options.timeout });
+
+                    if (process.env.VERCEL === "1") {
+                        const { default: serverlessChromium } =
+                            await import("@sparticuz/chromium");
+
+                        browser = await chromium.launch({
+                            args: serverlessChromium.args,
+                            executablePath: await serverlessChromium.executablePath(),
+                            headless: true,
+                            timeout: options.timeout
+                        });
+                    } else {
+                        browser = await chromium.launch({
+                            headless: options.headless,
+                            timeout: options.timeout
+                        });
+                    }
                 }
                 catch {
                     launchFailed = true;
