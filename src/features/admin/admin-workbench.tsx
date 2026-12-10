@@ -51,6 +51,7 @@ import {
   fetchSystemStatus,
   type SystemStatus,
 } from "@/services/system/system-status-service";
+import { qaRequest, qaRoleLabels, qaRoles, type QaRole } from "@/services/projects/qa-workflow";
 
 type PendingConfirmAction =
   | {
@@ -544,7 +545,7 @@ export function AdminWorkbench() {
                       <tr key={employee.id} className="align-middle">
                         <td className="px-3 py-2.5 font-medium text-[var(--text-primary)]">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span>{employee.display_name || "Pending setup"}</span>
+                            <span>{employee.display_name?.trim() || "Name not set"}</span>
                             {isSelf ? (
                               <Badge variant="muted">You</Badge>
                             ) : null}
@@ -561,6 +562,7 @@ export function AdminWorkbench() {
                           >
                             {employee.role === "admin" ? "Admin" : "User"}
                           </Badge>
+                          <QaRoleControl user={employee} />
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -572,7 +574,7 @@ export function AdminWorkbench() {
                               {employee.is_active ? "Active" : "Inactive"}
                             </Badge>
                             {(!employee.email_confirmed || employee.must_change_password) ? (
-                              <Badge variant="gold">Pending Invite</Badge>
+                              <Badge variant="gold">{employee.must_change_password ? "Password setup required" : "Invite pending"}</Badge>
                             ) : null}
                           </div>
                         </td>
@@ -928,6 +930,30 @@ export function AdminWorkbench() {
       </Dialog>
     </div>
   );
+}
+
+function QaRoleControl({ user }: { user: AdminManagedUser }) {
+  const [role, setRole] = React.useState(user.qa_role ?? "qa");
+  const [saved, setSaved] = React.useState(role);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  return <div className="mt-2 flex flex-wrap gap-1">
+    <select aria-label={`QA role for ${user.email}`} className="rounded border bg-background p-1 text-xs" value={role} disabled={busy}
+      onChange={event => setRole(event.target.value as QaRole)}>
+      {qaRoles.map(option => <option key={option} value={option}>{qaRoleLabels[option]}</option>)}
+    </select>
+    {role !== saved && <Button size="sm" variant="outline" disabled={busy} onClick={async () => {
+      setBusy(true);
+      setError("");
+      try {
+        await qaRequest(`/api/admin/users/${user.id}/qa-role`, { role });
+        setSaved(role);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Unable to save the QA role.");
+      } finally { setBusy(false); }
+    }}>Save Role</Button>}
+    {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+  </div>;
 }
 
 function OverviewMetric({

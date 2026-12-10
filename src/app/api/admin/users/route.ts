@@ -1,5 +1,6 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
+import type { QaRole } from "@/services/projects/qa-workflow";
 
 export const runtime = "nodejs";
 
@@ -8,6 +9,7 @@ export interface AdminManagedUser {
   email: string;
   display_name: string | null;
   role: "user" | "admin";
+  qa_role?: QaRole;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -30,7 +32,7 @@ export async function GET(): Promise<Response> {
       await Promise.all([
         supabaseAdmin
           .from("profiles")
-          .select("id, email, display_name, role, is_active, created_at, updated_at, must_change_password")
+          .select("id, email, display_name, role, qa_role, is_active, created_at, updated_at, must_change_password")
           .order("created_at", { ascending: false }),
         supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
       ]);
@@ -68,6 +70,7 @@ export async function GET(): Promise<Response> {
         email: row.email,
         display_name: row.display_name ?? null,
         role: row.role === "admin" ? "admin" : "user",
+        qa_role: row.qa_role === "qa_senior" || row.qa_role === "qa_manager" ? row.qa_role : "qa",
         is_active: Boolean(row.is_active),
         created_at: row.created_at,
         updated_at: row.updated_at,

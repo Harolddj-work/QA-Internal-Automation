@@ -402,3 +402,14 @@
     scroll-behavior: auto !important;
   }
 }
+@media print {
+  body:has([data-qa-print-report]),
+  body:has([data-qa-print-report]) #main-content,
+  [data-qa-print-report] [data-slot="card"] {
+    background: white;
+    color: black;
+  }
+
+  [data-qa-print-report] thead { display: table-header-group; }
+  [data-qa-print-report] tr { break-inside: avoid; }
+}

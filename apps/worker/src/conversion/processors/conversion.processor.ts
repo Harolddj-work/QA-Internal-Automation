@@ -116,6 +116,7 @@ export async function convertPipelineData(
   onProgress?: (message: string) => void,
   limit?: number,
   plannerOverride?: (input: Parameters<typeof planTestCase>[0]) => Promise<PlannerResult>,
+  options?: { deterministicOnly?: boolean; browserMode?: string },
 ) {
   const input: PipelineInput = PipelineInputSchema.parse(raw);
   assertUniqueSourceIdentity(input);
@@ -143,12 +144,12 @@ export async function convertPipelineData(
     aiGeneratedAssertions: number;
     stepDispositions: Array<{ sourceStep: string; disposition: string; reason?: string }>;
   }> = [];
-  const aiMode = (process.env.CONVERSION_AI_MODE ?? "assisted").trim().toLowerCase();
+  const aiMode = options?.deterministicOnly ? "disabled" : (process.env.CONVERSION_AI_MODE ?? "assisted").trim().toLowerCase();
   if (!new Set(["assisted", "disabled"]).has(aiMode)) {
     throw new Error(`Invalid CONVERSION_AI_MODE '${aiMode}'. Use 'assisted' or 'disabled'.`);
   }
   const aiEnabled = aiMode === "assisted";
-  const browserMode = (process.env.CONVERSION_BROWSER_MODE ?? "legacy").trim().toLowerCase();
+  const browserMode = (options?.browserMode ?? process.env.CONVERSION_BROWSER_MODE ?? "legacy").trim().toLowerCase();
   if (browserMode !== "strict" && browserMode !== "legacy") {
     throw new Error(`Invalid CONVERSION_BROWSER_MODE '${browserMode}'. Use 'strict' or 'legacy'.`);
   }

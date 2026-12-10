@@ -4,36 +4,50 @@ import * as React from "react";
 import {
   AlertCircle,
   Globe,
+  KeyRound,
   LoaderCircle,
   WandSparkles,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
+import { AutomationProgressModal } from "@/features/upload/automation-progress-modal";
 import { ColumnMappingPanel } from "@/features/upload/column-mapping-panel";
 import { ConversionResultsPanel } from "@/features/upload/conversion-results-panel";
 import { FileDropzone } from "@/features/upload/file-dropzone";
 import { ImportSummaryBar } from "@/features/upload/import-summary-bar";
 import { RecordDetailDialog } from "@/features/upload/record-detail-dialog";
 import { TestCasePreviewTable } from "@/features/upload/test-case-preview-table";
+import { TwoFactorModal } from "@/features/upload/two-factor-modal";
 import {
   UploadedFileCard,
   type UploadedFileStatus,
 } from "@/features/upload/uploaded-file-card";
 import { ValidationPanel } from "@/features/upload/validation-panel";
 import {
+  ZendeskOAuthConnector,
+  type ConnectedZendeskOAuth,
+} from "@/features/upload/zendesk-oauth-connector";
+import { ZendeskOAuthModal } from "@/features/upload/zendesk-oauth-modal";
+import {
   parseBrowserWorkbookFile,
   processParsedWorksheet,
   WorkbookImportError,
 } from "@/services/upload";
+import { detectWorkbookAuthRequirements } from "@/services/upload/auth-requirements";
 import {
   runWorkbookConversion,
   type WorkbookConversionResult,
 } from "@/services/upload/conversion-service";
 import {
+  fetchAutomationChallenge,
   runWorkbookAutomation,
+  submitAutomationTwoFactorCode,
+  type AutomationProgressSnapshot,
+  type AutomationTwoFactorChallenge,
   type WorkbookAutomationResult,
 } from "@/services/upload/automation-service";
 import type {
@@ -81,7 +95,11 @@ function extractWorkbookOrigins(parsed: ParsedWorkbookResult): string[] {
   return Array.from(originSet);
 }
 
-export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
+type WorkbookUploadWorkbenchProps = {
+  projectId: string;
+};
+
+export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchProps) {
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [selectedFileMeta, setSelectedFileMeta] = React.useState<{
     name: string;
@@ -99,6 +117,15 @@ export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
     React.useState<WorkbookConversionResult | null>(null);
   const [isAutomating, setIsAutomating] = React.useState(false);
   const [allowedOrigins, setAllowedOrigins] = React.useState("");
+  const [zendeskOAuthKey, setZendeskOAuthKey] = React.useState("");
+  const [connectedOAuth, setConnectedOAuth] =
+    React.useState<ConnectedZendeskOAuth | null>(null);
+  const [isOAuthModalOpen, setIsOAuthModalOpen] = React.useState(false);
+  const [activeInteractionId, setActiveInteractionId] = React.useState<string | null>(null);
+  const [activeTwoFactorChallenge, setActiveTwoFactorChallenge] =
+    React.useState<AutomationTwoFactorChallenge | null>(null);
+  const [activeProgress, setActiveProgress] =
+    React.useState<AutomationProgressSnapshot | null>(null);
   const [automationError, setAutomationError] = React.useState<string | null>(null);
   const [automationResult, setAutomationResult] =
     React.useState<WorkbookAutomationResult | null>(null);
@@ -134,6 +161,12 @@ export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
     setConversionError(null);
     setConversionResult(null);
     setIsAutomating(false);
+    setZendeskOAuthKey("");
+    setConnectedOAuth(null);
+    setIsOAuthModalOpen(false);
+    setActiveInteractionId(null);
+    setActiveTwoFactorChallenge(null);
+    setActiveProgress(null);
     setAutomationError(null);
     setAutomationResult(null);
     setParseError(null);
@@ -168,27 +201,145 @@ export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
     }
   }, [selectedFile, isConverting, isAutomating, projectId]);
 
+  const authRequirements = React.useMemo(
+    () => detectWorkbookAuthRequirements(parsedWorkbook),
+    [parsedWorkbook],
+  );
+
+  React.useEffect(() => {
+    if (!isAutomating || !activeInteractionId) return;
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollChallenge = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const result = await fetchAutomationChallenge(activeInteractionId);
+        if (!cancelled) {
+          setActiveTwoFactorChallenge(result.challenge);
+          if (result.progress) {
+            setActiveProgress(result.progress);
+          }
+        }
+      } catch {
+        // Ignore transient polling errors while run is active.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void pollChallenge();
+    const interval = window.setInterval(() => {
+      void pollChallenge();
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [isAutomating, activeInteractionId]);
+
+  const executeAutomation = React.useCallback(
+    async (overrides?: { oauthKey?: string; oauthSessionId?: string }) => {
+      if (!selectedFile || isAutomating || isConverting) return;
+      const interactionId = crypto.randomUUID();
+      const effectiveOAuthKey = (overrides?.oauthKey ?? zendeskOAuthKey).trim();
+      const effectiveSessionId = (
+        overrides?.oauthSessionId ?? connectedOAuth?.sessionId ?? ""
+      ).trim();
+
+      setIsReportMinimized(true);
+      setIsAutomating(true);
+      setActiveInteractionId(interactionId);
+      setActiveTwoFactorChallenge(null);
+      setActiveProgress(null);
+      setAutomationError(null);
+      setAutomationResult(null);
+      try {
+        setAutomationResult(
+          await runWorkbookAutomation(selectedFile, projectId, {
+            allowedOrigins,
+            interactionId,
+            ...(effectiveOAuthKey ? { zendeskOAuthKey: effectiveOAuthKey } : {}),
+            ...(!effectiveOAuthKey && effectiveSessionId
+              ? { zendeskOAuthSessionId: effectiveSessionId }
+              : {}),
+          }),
+        );
+      } catch (error) {
+        setAutomationError(
+          error instanceof Error ? error.message : "Test execution failed.",
+        );
+      } finally {
+        setIsAutomating(false);
+        setActiveInteractionId(null);
+        setActiveTwoFactorChallenge(null);
+        setActiveProgress(null);
+      }
+    },
+    [
+      selectedFile,
+      projectId,
+      allowedOrigins,
+      zendeskOAuthKey,
+      connectedOAuth,
+      isAutomating,
+      isConverting,
+    ],
+  );
+
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
-    setIsReportMinimized(true);
-    setIsAutomating(true);
-    setAutomationError(null);
-    setAutomationResult(null);
-    try {
-      setAutomationResult(await runWorkbookAutomation(selectedFile, projectId, allowedOrigins));
-    } catch (error) {
-      setAutomationError(
-        error instanceof Error ? error.message : "Test execution failed.",
-      );
-    } finally {
-      setIsAutomating(false);
+    if (
+      authRequirements.requiresZendeskOAuth
+      && !connectedOAuth
+      && !zendeskOAuthKey.trim()
+    ) {
+      setIsOAuthModalOpen(true);
+      return;
     }
-  }, [selectedFile, projectId, allowedOrigins, isAutomating, isConverting]);
+    await executeAutomation();
+  }, [
+    selectedFile,
+    isAutomating,
+    isConverting,
+    authRequirements.requiresZendeskOAuth,
+    connectedOAuth,
+    zendeskOAuthKey,
+    executeAutomation,
+  ]);
+
+  const handleSubmitTwoFactorCode = React.useCallback(
+    async (challengeId: string, code: string) => {
+      if (!activeInteractionId) return;
+      await submitAutomationTwoFactorCode(activeInteractionId, { challengeId, code });
+      setActiveTwoFactorChallenge(null);
+    },
+    [activeInteractionId],
+  );
+
+  const handleCancelTwoFactorChallenge = React.useCallback(
+    async (challengeId: string) => {
+      if (!activeInteractionId) return;
+      await submitAutomationTwoFactorCode(activeInteractionId, {
+        challengeId,
+        cancel: true,
+      });
+      setActiveTwoFactorChallenge(null);
+    },
+    [activeInteractionId],
+  );
 
   const runFileImport = React.useCallback(async (file: File) => {
     setSelectedFile(file);
     setSelectedFileMeta({ name: file.name, size: file.size });
     setParseError(null);
+    setZendeskOAuthKey("");
+    setIsOAuthModalOpen(false);
+    setActiveInteractionId(null);
+    setActiveTwoFactorChallenge(null);
     setConversionError(null);
     setConversionResult(null);
     setAutomationError(null);
@@ -500,6 +651,43 @@ export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
         </div>
       ) : null}
 
+      {authRequirements.requiresZendeskOAuth ? (
+        <Card>
+          <CardContent className="space-y-3 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <KeyRound className="h-4 w-4 text-[var(--gold-primary)]" aria-hidden="true" />
+                Zendesk OAuth
+              </div>
+              <Badge variant={connectedOAuth ? "emerald" : "gold"}>
+                {connectedOAuth ? "Connected" : "Detected in workbook"}
+              </Badge>
+            </div>
+            <ZendeskOAuthConnector
+              idPrefix="zendesk-oauth-inline"
+              detectedSubdomain={authRequirements.zendeskSubdomain}
+              connectedSession={connectedOAuth}
+              manualKey={zendeskOAuthKey}
+              disabled={isAutomating}
+              onConnected={(session) => {
+                setConnectedOAuth(session);
+                setZendeskOAuthKey("");
+              }}
+              onDisconnected={() => setConnectedOAuth(null)}
+              onChangeManualKey={(next) => {
+                setZendeskOAuthKey(next);
+                if (next.trim()) setConnectedOAuth(null);
+              }}
+            />
+            <p className="text-xs text-[var(--text-secondary)]">
+              Applied as <code>Authorization: Bearer</code> for <code>*.zendesk.com</code>{" "}
+              requests and runtime <code>{"{{ZENDESK_OAUTH_KEY}}"}</code> placeholders during
+              execution.
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
       <Card>
         <CardContent className="space-y-2 p-5">
           <Label
@@ -525,6 +713,47 @@ export function WorkbookUploadWorkbench({ projectId }: { projectId: string }) {
           </p>
         </CardContent>
       </Card>
+
+      <ZendeskOAuthModal
+        open={isOAuthModalOpen}
+        detectedSubdomain={authRequirements.zendeskSubdomain}
+        connectedSession={connectedOAuth}
+        manualKey={zendeskOAuthKey}
+        matchedSignals={authRequirements.matchedSignals}
+        onConnected={(session) => {
+          setConnectedOAuth(session);
+          setZendeskOAuthKey("");
+        }}
+        onDisconnected={() => setConnectedOAuth(null)}
+        onChangeManualKey={(next) => {
+          setZendeskOAuthKey(next);
+          if (next.trim()) setConnectedOAuth(null);
+        }}
+        onCancel={() => setIsOAuthModalOpen(false)}
+        onConfirm={() => {
+          setIsOAuthModalOpen(false);
+          void executeAutomation({
+            oauthKey: zendeskOAuthKey,
+            oauthSessionId: connectedOAuth?.sessionId,
+          });
+        }}
+      />
+
+      {isAutomating && !activeTwoFactorChallenge && (
+        <AutomationProgressModal
+          fileName={selectedFileMeta?.name ?? null}
+          progress={activeProgress}
+        />
+      )}
+
+      {activeTwoFactorChallenge && (
+        <TwoFactorModal
+          key={activeTwoFactorChallenge.challengeId}
+          challenge={activeTwoFactorChallenge}
+          onSubmitCode={handleSubmitTwoFactorCode}
+          onCancelChallenge={handleCancelTwoFactorChallenge}
+        />
+      )}
 
       <RecordDetailDialog
         record={selectedRecord}

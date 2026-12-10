@@ -3,7 +3,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuthSession } from "@/features/auth/auth-context";
@@ -59,12 +58,8 @@ export function ChangeUsernameForm({ userId, displayName }: { userId: string; di
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Change Username</CardTitle>
-        <CardDescription>Choose the name shown in the workbench. You’ll still sign in with your email.</CardDescription>
-      </CardHeader>
-      <CardContent>
+    <section aria-labelledby="change-display-name">
+        <h3 id="change-display-name" className="mb-3 text-sm font-semibold">Change Name</h3>
         <form onSubmit={saveUsername} className="max-w-md space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor={inputId}>Display name</Label>
@@ -91,7 +86,6 @@ export function ChangeUsernameForm({ userId, displayName }: { userId: string; di
             {saving ? "Saving…" : "Save Name"}
           </Button>
         </form>
-      </CardContent>
-    </Card>
+    </section>
   );
 }

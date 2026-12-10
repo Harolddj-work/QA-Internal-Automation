@@ -1,4 +1,5 @@
 import { pngDimensions, readScreenshot, type ScreenshotEvidence } from "../execution/screenshots.js";
+import { MAX_ATTEMPTS } from "../execution/attempt-policy.js";
 import ExcelJS from "exceljs";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -87,7 +88,8 @@ export async function prepareWorkbook(input: string): Promise<PreparedWorkbook> 
     return { workbook, cases, columns };
 }
 function safeCellText(s: string): string { return s.length > 32000 ? s.slice(0, 31970) + " … [see execution-results.json]" : s; }
-export function applyResults(prepared: PreparedWorkbook, results: readonly Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "actualResult" | "remarks">[]): void {
+type WorkbookResult = Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "actualResult" | "remarks">;
+export function applyResults(prepared: PreparedWorkbook, results: readonly WorkbookResult[], statusLabel = (result: WorkbookResult) => excelStatus[result.status]): void {
     const bySource = indexBySource(results);
     if (bySource.size !== prepared.cases.length || prepared.cases.some(c => !bySource.has(sourceKey(c))))
         throw new Error("Execution result rows do not exactly match the original workbook.");
@@ -113,7 +115,7 @@ export function applyResults(prepared: PreparedWorkbook, results: readonly Pick<
             continue;
         }
         put(cols.actualResult, result.actualResult);
-        put(cols.status, excelStatus[result.status]);
+        put(cols.status, statusLabel(result));
         // Preserve existing remarks as history, but separate them from the current automation result.
         const previous = original.remarks ? `Previous remarks: ${original.remarks}` : "";
         put(cols.remarks, [result.remarks ? `QA automation: ${result.remarks}` : "", previous].filter(Boolean).join("\n"));
@@ -133,15 +135,15 @@ export async function saveWorkbook(prepared: PreparedWorkbook, output: string): 
 
 // Images are embedded in the workbook, not external Excel hyperlinks. Existing result
 // mutation stays synchronous; both workflow entry points call this before publishing.
-export async function embedScreenshots(prepared: PreparedWorkbook, results: readonly Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "screenshots" | "screenshotWarnings">[], directory: string): Promise<void> {
+export async function embedScreenshots(prepared: PreparedWorkbook, results: readonly Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "screenshots" | "screenshotWarnings">[], directory: string, keepAttempts = false): Promise<void> {
     const bySource = indexBySource(results);
     if (bySource.size !== prepared.cases.length || prepared.cases.some(c => !bySource.has(sourceKey(c)))) throw new Error("Screenshot rows do not match workbook.");
     for (const original of prepared.cases) {
         const result = bySource.get(sourceKey(original))!;
         const images: ScreenshotEvidence[] = [...(result.screenshots ?? [])].sort((a, b) => a.attempt - b.attempt);
-        if (images.length > (result.status === "FLAKY" ? 3 : 1) || new Set(images.map(i => i.attempt)).size !== images.length || (result.disposition !== "EXECUTED" && images.length)) throw new Error("Invalid screenshot retention contract.");
+        if (images.length > (keepAttempts || result.status === "FLAKY" ? MAX_ATTEMPTS : 1) || new Set(images.map(i => i.attempt)).size !== images.length || (result.disposition !== "EXECUTED" && images.length)) throw new Error("Invalid screenshot retention contract.");
         if ((result.status === "PASS" || result.status === "FAIL") && images.some(i => i.status !== result.status)) throw new Error("Screenshot status differs from case result.");
-        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === 3 && new Set(images.map(i => i.status)).size !== 2))) throw new Error("Invalid flaky screenshot statuses.");
+        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === MAX_ATTEMPTS && new Set(images.map(i => i.status)).size !== 2))) throw new Error("Invalid flaky screenshot statuses.");
         if (result.disposition === "ALREADY_PASSED") continue;
         const sheet = prepared.workbook.getWorksheet(original.sourceSheet)!;
         const col = prepared.columns.get(original.sourceSheet)!.screenshots;
@@ -158,12 +160,13 @@ export async function embedScreenshots(prepared: PreparedWorkbook, results: read
         cell.value = `${original.testCaseId.slice(0, 80)}\n${labels}${result.screenshotWarnings?.length ? " | See remarks" : ""}`;
         cell.alignment = { ...cell.alignment, wrapText: true, vertical: "top", horizontal: "left", shrinkToFit: false };
         cell.font = { name: "Calibri", size: 10 };
-        // reserve 88px for the title and ordered attempt labels, then up to 120px/image.
+        // Use shorter thumbnails for four attempts to stay within Excel's row height limit.
+        const thumbnailHeight = images.length === MAX_ATTEMPTS ? 100 : 120;
         let y = 88;
         for (const evidence of images) {
             const bytes = await readScreenshot(directory, original, evidence);
             const { width, height } = pngDimensions(bytes);
-            const scale = Math.min(1, 380 / width, 120 / height);
+            const scale = Math.min(1, 380 / width, thumbnailHeight / height);
             const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
             const imageId = prepared.workbook.addImage({ base64: `data:image/png;base64,${bytes.toString("base64")}`, extension: "png" });
             // ExcelJS accepts native anchor offsets in EMUs (9525 EMU per pixel).

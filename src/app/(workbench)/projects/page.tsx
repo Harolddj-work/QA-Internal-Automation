@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { NavigationPending } from "@/components/layout/navigation-pending";
 import { PageContainer, PageHeader } from "@/components/layout/page-container";
 import { HistoryList, HistoryPageLinks, historyTimestamp, readHistoryPage } from "@/components/layout/history-list";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -36,7 +37,8 @@ export default async function ProjectsPage({ searchParams }: {
   const filters = await searchParams;
   const page = readHistoryPage(filters.page);
   const start = (page - 1) * PROJECT_PAGE_SIZE;
-  const isAdmin = profile.role === "admin";
+  const role = await supabase.rpc("qa_role");
+  const isAdmin = profile.role === "admin" || role.data === "qa_manager";
   const defaultScope: ProjectScope = isAdmin ? "all" : "created";
   const scope = filters.scope === "created" || filters.scope === "shared" ? filters.scope : defaultScope;
   const availableScopes: ProjectScope[] = isAdmin ? ["all", "created", "shared"] : ["created", "shared"];
@@ -98,7 +100,10 @@ export default async function ProjectsPage({ searchParams }: {
       <nav aria-label="Project views" className="flex flex-wrap gap-2">
         {availableScopes.map((view) => (
           <Button key={view} variant={scope === view ? "secondary" : "outline"} size="sm" asChild>
-            <Link href={pageHref(1, view)} aria-current={scope === view ? "page" : undefined}>{PROJECT_SCOPES[view]}</Link>
+            <Link className="relative" href={pageHref(1, view)} aria-current={scope === view ? "page" : undefined}>
+              {PROJECT_SCOPES[view]}
+              <NavigationPending />
+            </Link>
           </Button>
         ))}
       </nav>

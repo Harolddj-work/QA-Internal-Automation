@@ -1,9 +1,24 @@
 import { capturePage, saveScreenshot, retainScreenshots } from "./screenshots.js";
+import { ATTEMPT_NUMBERS, MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.js";
 import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
 import { blocked, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import { writeWorkflowProgress } from "../workflow/progress.js";
+import type { QaCaseContent } from "../qa/contracts.ts";
+import type { SemanticEvaluator } from "../qa/matching.ts";
+import {
+    caseInvolvesLogin,
+    DEFAULT_TWO_FACTOR_TIMEOUT_MS,
+    detectLiveTwoFactorInput,
+    fillAndSubmitDetectedTwoFactor,
+    isExplicitTwoFactorAction,
+    requestTwoFactorCode,
+    TwoFactorCancelledError,
+    TwoFactorTimeoutError,
+} from "./two-factor.js";
 export type InstructionCase = z.infer<typeof InstructionCaseSchema>;
 export interface RunnerOptions {
     origins: ReadonlySet<string>;
@@ -14,6 +29,12 @@ export interface RunnerOptions {
     captureText: boolean;
     allowRepeat: boolean;
     screenshotDirectory?: string;
+    zendeskOAuthToken?: string;
+    interactionDirectory?: string;
+    twoFactorTimeoutMs?: number;
+    caseValidation?: ReadonlyMap<string, QaCaseContent>;
+    semantic?: SemanticEvaluator;
+    signal?: AbortSignal;
 }
 export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOptions {
     const origins = new Set((env.QA_ALLOWED_ORIGINS ?? "").split(",").map(s => s.trim()).filter(Boolean).map(s => {
@@ -24,7 +45,24 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     }));
     const timeout = (name: string, fallback: number) => { const v = Number(env[name] ?? fallback); if (!Number.isInteger(v) || v < 100 || v > 120000)
         throw new Error(`${name} must be 100–120000 milliseconds.`); return v; };
-    return { origins, timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000), assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000), headless: env.QA_HEADLESS !== "false", ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}), captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1", allowRepeat: env.QA_ALLOW_REPEAT === "1" };
+    const twoFactorTimeoutRaw = env.QA_2FA_TIMEOUT_MS ? Number(env.QA_2FA_TIMEOUT_MS) : DEFAULT_TWO_FACTOR_TIMEOUT_MS;
+    if (!Number.isInteger(twoFactorTimeoutRaw) || twoFactorTimeoutRaw < 1000 || twoFactorTimeoutRaw > 600000) {
+        throw new Error("QA_2FA_TIMEOUT_MS must be 1000–600000 milliseconds.");
+    }
+    const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
+    const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
+    return {
+        origins,
+        timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000),
+        assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000),
+        headless: env.QA_HEADLESS !== "false",
+        ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}),
+        captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
+        allowRepeat: env.QA_ALLOW_REPEAT === "1",
+        ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
+        ...(interactionDirectory ? { interactionDirectory } : {}),
+        twoFactorTimeoutMs: twoFactorTimeoutRaw,
+    };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
     if (item.status !== "READY" || item.defaultAssertionApplied !== false || item.verificationRequirements.length || item.unmappableSteps.length || item.clarificationQuestions.length)
@@ -39,7 +77,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !BROWSER_ASSERTIONS.has(a.type)))
         return "Plan requires an unavailable or undeclared execution capability.";
     if (!options.allowRepeat)
-        return "Set QA_ALLOW_REPEAT=1 only after authorizing three independent attempts in a test environment.";
+        return "Set QA_ALLOW_REPEAT=1 only after authorizing up to three retries in a test environment.";
     if (!options.origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
     if (item.actions[0]?.type !== "navigate")
@@ -56,6 +94,9 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
 }
 // Error output is deliberately limited; raw Playwright logs may contain secrets and input values.
 export function errorKind(error: unknown): string {
+    if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError || error instanceof MissingZendeskOAuthError) {
+        return error.message;
+    }
     const message = error instanceof Error ? error.message : "";
     if (message.startsWith(`${RENDERED_MESSAGE_VERSION}: `)) return message;
     if (/Multiple pages are not supported/i.test(message)) return "Multiple browser pages are not supported by the current adapter.";
@@ -71,13 +112,23 @@ export function errorKind(error: unknown): string {
         return "Browser network/navigation error.";
     return "Browser operation or setup failed; inspect locally in a secured development environment.";
 }
-export async function executeAttempt(browser: Browser, item: InstructionCase, attempt: 1 | 2 | 3, options: RunnerOptions): Promise<AttemptResult> {
+export async function executeAttempt(
+    browser: Browser,
+    item: InstructionCase,
+    attempt: AttemptNumber,
+    options: RunnerOptions,
+    progress?: (message: string) => void,
+): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
     let page: Page | undefined;
     let blockedNavigation = false;
     let crashed = false;
-    const checkPage = () => { if (!page || page.isClosed() || crashed)
+    const validation = options.caseValidation?.get(item.testCaseId);
+    const sensitiveValues: string[] = options.zendeskOAuthToken ? [options.zendeskOAuthToken] : [];
+    let suppliedTwoFactor = false;
+    const twoFactorTimeoutMs = options.twoFactorTimeoutMs ?? DEFAULT_TWO_FACTOR_TIMEOUT_MS;
+    const checkPage = () => { options.signal?.throwIfAborted(); if (!page || page.isClosed() || crashed)
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), options.origins); };
@@ -95,29 +146,137 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
                     return;
                 }
             }
+            if (options.zendeskOAuthToken && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
+                await route.continue({
+                    headers: {
+                        ...request.headers(),
+                        authorization: `Bearer ${options.zendeskOAuthToken}`,
+                    },
+                });
+                return;
+            }
             await route.fallback();
         });
         page = await context.newPage();
         page.on("crash", () => { crashed = true; });
         page.setDefaultTimeout(options.timeout);
         page.setDefaultNavigationTimeout(options.timeout);
+        const loginFlowDetected = caseInvolvesLogin(item);
+        let handledLiveTwoFactorSignature: string | null = null;
         for (const [index, action] of item.actions.entries()) {
             try {
-                await runAction(page, action, options.origins, options.timeout);
+                options.signal?.throwIfAborted();
+                if (isExplicitTwoFactorAction(action)) {
+                    const code = await requestTwoFactorCode({
+                        interactionDirectory: options.interactionDirectory,
+                        timeoutMs: twoFactorTimeoutMs,
+                        testCaseId: item.testCaseId,
+                        sourceSheet: item.sourceSheet,
+                        sourceRow: item.sourceRow,
+                        attempt,
+                        pageUrl: validation ? new URL(page.url()).origin : page.url(),
+                        prompt: action.description || "Enter the 2FA verification code to continue automation.",
+                        progress,
+                    });
+                    suppliedTwoFactor = true;
+                    sensitiveValues.push(code);
+                    if (action.type === "fill" || action.type === "select") {
+                        await runAction(page, action, options.origins, options.timeout, {
+                            zendeskOAuthToken: options.zendeskOAuthToken,
+                            overrideValue: code,
+                        });
+                    } else {
+                        const detected = await detectLiveTwoFactorInput(page);
+                        if (detected) {
+                            await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
+                        } else {
+                            await runAction(page, action, options.origins, options.timeout, {
+                                zendeskOAuthToken: options.zendeskOAuthToken,
+                            });
+                        }
+                    }
+                    handledLiveTwoFactorSignature = `${page.url()}::explicit`;
+                    checkPage();
+                    result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed after 2FA verification.` });
+                    continue;
+                }
+
+                await runAction(page, action, options.origins, options.timeout, {
+                    zendeskOAuthToken: options.zendeskOAuthToken,
+                });
                 checkPage();
                 result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
+
+                const nextAction = item.actions[index + 1];
+                const nextIsExplicitTwoFactor = nextAction ? isExplicitTwoFactorAction(nextAction) : false;
+                if (
+                    loginFlowDetected
+                    && !nextIsExplicitTwoFactor
+                    && (action.type === "click" || action.type === "press" || action.type === "navigate")
+                ) {
+                    if (action.type === "click" || action.type === "press") {
+                        await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 3000) }).catch(() => undefined);
+                        await page.waitForTimeout(700).catch(() => undefined);
+                    }
+                    const detected = await detectLiveTwoFactorInput(page);
+                    const signature = detected ? `${page.url()}::${detected.selector}` : null;
+                    if (detected && signature && signature !== handledLiveTwoFactorSignature) {
+                        const code = await requestTwoFactorCode({
+                            interactionDirectory: options.interactionDirectory,
+                            timeoutMs: twoFactorTimeoutMs,
+                            testCaseId: item.testCaseId,
+                            sourceSheet: item.sourceSheet,
+                            sourceRow: item.sourceRow,
+                            attempt,
+                            pageUrl: validation ? new URL(page.url()).origin : page.url(),
+                            prompt: detected.promptHint
+                                ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
+                            progress,
+                        });
+                        suppliedTwoFactor = true;
+                        sensitiveValues.push(code);
+                        await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
+                        handledLiveTwoFactorSignature = signature;
+                        checkPage();
+                    }
+                }
             }
             catch (error) {
+                if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
+                    result.actions.push({ index, status: "FAIL", detail: `Action ${index + 1} (${action.type}): ${error.message}` });
+                    throw error;
+                }
                 result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${errorKind(error)}` });
                 throw error;
+            }
+        }
+        if (validation && suppliedTwoFactor && await detectLiveTwoFactorInput(page)) {
+            const verificationDeadline = Date.now() + Math.min(options.assertionTimeout, 3000);
+            while (await detectLiveTwoFactorInput(page) && Date.now() < verificationDeadline) {
+                await new Promise<void>(resolve => setTimeout(resolve, 150));
+                checkPage();
+            }
+            if (await detectLiveTwoFactorInput(page)) {
+                result.runtime.twoFactorFailed = true;
+                result.errors.push("The verification challenge remained open after submitting the code.");
+                return result;
             }
         }
         for (const [index, assertion] of item.assertions.entries()) {
             try {
                 checkPage();
-                const outcome = await runAssertion(page, assertion, options.assertionTimeout, options.captureText);
+                const outcome = await runAssertion(page, assertion, options.assertionTimeout, options.captureText, validation ? {
+                    method: validation.assertionMethods[String(index + 1)] ?? validation.method,
+                    sensitiveValues,
+                    semantic: options.semantic,
+                } : undefined);
                 checkPage();
-                result.assertions.push({ index, status: outcome.passed ? "PASS" : "FAIL", detail: `Assertion ${index + 1} (${assertion.type}): ${outcome.detail}`, evidence: outcome.detail });
+                result.assertions.push({ index, status: outcome.reviewRequired ? "ERROR" : outcome.passed ? "PASS" : "FAIL", detail: `Assertion ${index + 1} (${assertion.type}): ${outcome.detail}`, evidence: outcome.detail, ...(outcome.structured ? { validation: outcome.structured } : {}) });
+                if (outcome.reviewRequired) {
+                    result.runtime.reviewRequired = true;
+                    result.errors.push(outcome.detail);
+                    return result;
+                }
             }
             catch (error) {
                 result.assertions.push({ index, status: "ERROR", detail: `Assertion ${index + 1} (${assertion.type}): ${errorKind(error)}` });
@@ -127,8 +286,14 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
         result.status = result.assertions.some(a => a.status === "FAIL") ? "FAIL" : "PASS";
     }
     catch (error) {
-        result.status = "ERROR";
-        result.errors.push(errorKind(error));
+        if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
+            result.status = validation ? "ERROR" : "FAIL";
+            result.runtime.twoFactorFailed = true;
+            result.errors.push(error.message);
+        } else {
+            result.status = "ERROR";
+            result.errors.push(errorKind(error));
+        }
     }
     finally {
         let screenshot: Buffer | undefined;
@@ -136,7 +301,9 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
-                screenshot = await capturePage(page!, options.timeout);
+                if (validation && (suppliedTwoFactor || await detectLiveTwoFactorInput(page!))) {
+                    result.screenshotIssue = "Screenshot withheld for a verification challenge.";
+                } else screenshot = await capturePage(page!, options.timeout);
                 checkPage();
             } catch {
                 screenshot = undefined;
@@ -161,10 +328,20 @@ export async function executeAttempt(browser: Browser, item: InstructionCase, at
 }
 export async function runBrowserCases(items: readonly InstructionCase[], options: RunnerOptions, progress: (message: string) => void = () => { }): Promise<CaseResult[]> {
     const results: CaseResult[] = [];
+    const blockedLoginGroups = new Set<string>();
     let browser: Browser | undefined;
     let launchFailed = false;
     try {
-        for (const item of items) {
+        for (const [caseIdx, item] of items.entries()) {
+            options.signal?.throwIfAborted();
+            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
+            if (loginGroup && blockedLoginGroups.has(loginGroup)) {
+                results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`));
+                continue;
+            }
+            const caseNumber = caseIdx + 1;
+            const totalCases = items.length;
+            const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
             const reason = preflight(item, options);
             if (reason) {
                 results.push(blocked(item, "PREFLIGHT_BLOCKED", reason));
@@ -178,7 +355,23 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             if (!browser && !launchFailed) {
                 try {
                     const { chromium } = await import("playwright");
-                    browser = await chromium.launch({ headless: options.headless, timeout: options.timeout });
+
+                    if (process.env.VERCEL === "1") {
+                        const { default: serverlessChromium } =
+                            await import("@sparticuz/chromium");
+
+                        browser = await chromium.launch({
+                            args: serverlessChromium.args,
+                            executablePath: await serverlessChromium.executablePath(),
+                            headless: true,
+                            timeout: options.timeout
+                        });
+                    } else {
+                        browser = await chromium.launch({
+                            headless: options.headless,
+                            timeout: options.timeout
+                        });
+                    }
                 }
                 catch {
                     launchFailed = true;
@@ -189,16 +382,35 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 continue;
             }
             const attempts: AttemptResult[] = [];
-            for (const n of [1, 2, 3] as const) {
-                progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/3`);
-                const result = await executeAttempt(browser, item, n, options);
+            for (const n of ATTEMPT_NUMBERS) {
+                progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`);
+                await writeWorkflowProgress(options.interactionDirectory, {
+                    phase: "execution",
+                    phaseLabel: "Browser Execution",
+                    detail: `Running ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})...`,
+                    percent: basePercent,
+                    currentCaseIndex: caseNumber,
+                    totalCases,
+                    currentTestCaseId: item.testCaseId,
+                });
+                const result = await executeAttempt(browser, item, n, options, progress);
                 attempts.push(result);
-                if (result.status === "ERROR")
+                if (result.status !== "FAIL" || result.runtime.twoFactorFailed === true)
                     break;
             }
             const summary = summarize(item, attempts);
-            if (options.screenshotDirectory) await retainScreenshots(options.screenshotDirectory, summary);
+            if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
+            if (options.screenshotDirectory) await retainScreenshots(options.screenshotDirectory, summary, Boolean(options.caseValidation));
             results.push(summary);
+            await writeWorkflowProgress(options.interactionDirectory, {
+                phase: "execution",
+                phaseLabel: "Browser Execution",
+                detail: `Finished ${item.testCaseId}: ${summary.status} (${caseNumber}/${totalCases})`,
+                percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
+                currentCaseIndex: caseNumber,
+                totalCases,
+                currentTestCaseId: item.testCaseId,
+            });
         }
     }
     finally {

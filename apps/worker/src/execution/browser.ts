@@ -1,6 +1,9 @@
 import { messagePattern } from "./message-match.js";
+import { resolveOAuthPlaceholders } from "./oauth.js";
 import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
+import type { MatchingMethod } from "../qa/contracts.ts";
+import { evaluateMatch, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
 export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "waitFor"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
@@ -21,10 +24,21 @@ export function assertApprovedUrl(value: string, origins: ReadonlySet<string>): 
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || !origins.has(url.origin))
         throw new Error("Navigation URL is outside the configured approved origins.");
 }
-export async function runAction(page: Page, action: PlannedAction, origins: ReadonlySet<string>, timeout: number): Promise<void> {
+export interface ActionRuntimeSecrets {
+    zendeskOAuthToken?: string | undefined;
+    overrideValue?: string | undefined;
+}
+export async function runAction(
+    page: Page,
+    action: PlannedAction,
+    origins: ReadonlySet<string>,
+    timeout: number,
+    runtimeSecrets?: ActionRuntimeSecrets,
+): Promise<void> {
     if (action.type === "navigate") {
-        assertApprovedUrl(action.url, origins);
-        await page.goto(action.url, { waitUntil: "domcontentloaded", timeout });
+        const targetUrl = resolveOAuthPlaceholders(action.url, runtimeSecrets?.zendeskOAuthToken);
+        assertApprovedUrl(targetUrl, origins);
+        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
         return;
     }
     if (!('locator' in action))
@@ -48,13 +62,20 @@ export async function runAction(page: Page, action: PlannedAction, origins: Read
                     }
                 }
             }
-            await fillTarget.fill(action.value, { timeout });
+            const resolvedValue = runtimeSecrets?.overrideValue !== undefined
+                ? runtimeSecrets.overrideValue
+                : resolveOAuthPlaceholders(action.value, runtimeSecrets?.zendeskOAuthToken);
+            await fillTarget.fill(resolvedValue, { timeout });
             break;
         }
         // v4 stores a value, not a label. Never guess between the two.
-        case "select":
-            await target.selectOption({ value: action.value }, { timeout });
+        case "select": {
+            const resolvedOption = runtimeSecrets?.overrideValue !== undefined
+                ? runtimeSecrets.overrideValue
+                : resolveOAuthPlaceholders(action.value, runtimeSecrets?.zendeskOAuthToken);
+            await target.selectOption({ value: resolvedOption }, { timeout });
             break;
+        }
         case "check":
             await target.check({ timeout });
             break;
@@ -67,13 +88,36 @@ export async function runAction(page: Page, action: PlannedAction, origins: Read
         case "hover":
             await target.hover({ timeout });
             break;
-        case "waitFor":
-            await target.waitFor({ state: action.state, timeout });
+        case "waitFor": {
+            // For visible waits using a wildcard XPath (e.g. (//*[contains(...,"...")])[last()]),
+            // exclude non-rendered tags (<script>/<style>) and hidden DOM nodes so embedded JSON
+            // or hidden screen-reader elements do not mask the visible UI element.
+            if (
+                action.state === "visible"
+                && action.locator.strategy === "xpath"
+                && action.locator.value.includes("//*[")
+            ) {
+                const unwrapped = action.locator.value.replace(/^\(([\s\S]+)\)\[last\(\)\]$/, "$1");
+                const safeXpath = unwrapped.includes("self::script")
+                    ? unwrapped
+                    : unwrapped.replace(
+                        /\/\/\*\[/g,
+                        "//*[not(self::script or self::style or self::noscript or self::template)][",
+                    );
+                await page.locator(`xpath=${safeXpath}`).filter({ visible: true }).first().waitFor({ state: "visible", timeout });
+            } else if (action.state === "visible" && action.locator.strategy === "text") {
+                await target.filter({ visible: true }).first().waitFor({ state: "visible", timeout });
+            } else {
+                await target.waitFor({ state: action.state, timeout });
+            }
             break;
+        }
         default: throw new Error("Unsupported browser action.");
     }
 }
 export interface Observation {
+    structured?: AssertionEvidence;
+    reviewRequired?: boolean;
     passed: boolean;
     detail: string;
 }
@@ -241,12 +285,55 @@ export async function observe(page: Page, assertion: PlannedAssertion, timeout: 
         default: throw new Error("Unsupported browser assertion.");
     }
 }
-export async function runAssertion(page: Page, assertion: PlannedAssertion, timeout: number, captureText = false): Promise<Observation> {
+interface ConfiguredAssertion {
+    method: MatchingMethod;
+    sensitiveValues: readonly string[];
+    semantic?: SemanticEvaluator | undefined;
+}
+
+async function observeConfigured(page: Page, assertion: PlannedAssertion, timeout: number, config: ConfiguredAssertion): Promise<Observation> {
+    const { method, sensitiveValues, semantic } = config;
+    const safe = (value: string) => safeObservation(value, sensitiveValues);
+    let observed: string;
+    let expected: string;
+    if (assertion.type === "url") {
+        observed = page.url();
+        expected = assertion.expected;
+    } else if (assertion.type === "text" || assertion.type === "value") {
+        const locator = assertion.locator;
+        const target = resolveLocator(page, locator);
+        const count = await target.count();
+        if (count > 1) throw new Error("Assertion locator matched more than one element.");
+        if (!count) {
+            const explanation = "The element to validate was not found.";
+            return { passed: false, detail: explanation, structured: { method, expected: safe(assertion.expected), observed: "", explanation } };
+        }
+        if (await target.evaluate(element => element.matches('input[type="password"], input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="token" i], input[name*="secret" i]'))) {
+            const explanation = "Validation of credential fields requires manual review.";
+            return { passed: false, reviewRequired: true, detail: explanation, structured: { method, expected: "[redacted]", observed: "[redacted]", explanation } };
+        }
+        observed = assertion.type === "text" ? normalizeText((await target.textContent({ timeout })) ?? "") : await target.inputValue({ timeout });
+        expected = assertion.type === "text" && method !== "regex" ? normalizeText(assertion.expected) : assertion.expected;
+    } else {
+        const result = await observe(page, assertion, timeout);
+        return { ...result, structured: { method: "exact", expected: safe(assertion.description), observed: result.detail, explanation: result.detail } };
+    }
+    if (method === "semantic") {
+        const result = semantic ? await semantic(safe(expected), safe(observed)) : { passed: false, reviewRequired: true, explanation: "Semantic validation is unavailable. Review this assertion manually." };
+        return { passed: result.passed, reviewRequired: result.reviewRequired, detail: result.explanation, structured: { method, expected: safe(expected), observed: safe(observed), explanation: result.explanation } };
+    }
+    const passed = evaluateMatch(observed, expected, method);
+    const explanation = passed ? `Observed result matched using ${method} validation.` : `Observed result did not match using ${method} validation.`;
+    return { passed, detail: explanation, structured: { method, expected: safe(expected), observed: safe(observed), explanation } };
+}
+
+export async function runAssertion(page: Page, assertion: PlannedAssertion, timeout: number, captureText = false, configured?: ConfiguredAssertion): Promise<Observation> {
     const deadline = Date.now() + timeout;
     let result: Observation;
     for (;;) {
         try {
-            result = await observe(page, assertion, Math.max(100, deadline - Date.now()), captureText);
+            const remaining = Math.max(100, deadline - Date.now());
+            result = configured ? await observeConfigured(page, assertion, remaining, configured) : await observe(page, assertion, remaining, captureText);
         } catch (error) {
             // A form submit can replace the document during a DOM observation.
             // Retry only known transient navigation errors, not ambiguity/crashes.
@@ -254,7 +341,7 @@ export async function runAssertion(page: Page, assertion: PlannedAssertion, time
             if (!/Execution context was destroyed|Cannot find context with specified id|because of a navigation|Unable to adopt element handle from a different document/i.test(message) || page.isClosed()) throw error;
             result = { passed: false, detail: "Document changed during assertion observation." };
         }
-        if (result.passed || Date.now() >= deadline) return result;
+        if (result.passed || result.reviewRequired || configured?.method === "semantic" || Date.now() >= deadline) return result;
         await new Promise<void>(resolve => setTimeout(resolve, Math.min(50, Math.max(1, deadline - Date.now()))));
     }
 }

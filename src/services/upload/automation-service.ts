@@ -1,3 +1,6 @@
+import { isAttemptNumber, type AttemptNumber } from "../../../apps/worker/src/execution/attempt-policy.ts";
+import type { ScreenshotEvidence } from "../../../apps/worker/src/execution/screenshots.ts";
+
 export type WorkflowStatus = "PASS" | "FAIL" | "FLAKY" | "CANNOT RUN";
 export type WorkflowStepStatus = "PASS" | "FAIL" | "ERROR";
 export type WorkflowDisposition =
@@ -16,7 +19,7 @@ export interface WorkflowStepResult {
 }
 
 export interface WorkflowAttemptResult {
-  attempt: 1 | 2 | 3;
+  attempt: AttemptNumber;
   status: WorkflowStepStatus;
   actions: WorkflowStepResult[];
   assertions: WorkflowStepResult[];
@@ -32,6 +35,7 @@ export interface WorkflowCaseResult {
   disposition: WorkflowDisposition;
   actualResult: string;
   remarks: string;
+  screenshots?: ScreenshotEvidence[];
 }
 
 export interface WorkbookAutomationResult {
@@ -41,6 +45,19 @@ export interface WorkbookAutomationResult {
   cases: WorkflowCaseResult[];
   outputFileName: string;
   workbookUrl: string;
+  runId?: string;
+}
+
+export interface WorkflowScreenshotPreview {
+  attempt: AttemptNumber;
+  status: WorkflowStepStatus;
+  url: string;
+}
+
+export function workflowScreenshotPreviews(runId: string, screenshots: readonly ScreenshotEvidence[] = []): WorkflowScreenshotPreview[] {
+  return screenshots.map(({ attempt, status, filename }) => ({
+    attempt, status, url: `/api/automation/${encodeURIComponent(runId)}/screenshots/${encodeURIComponent(filename)}`,
+  }));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -70,7 +87,7 @@ function parseStepResult(value: unknown): WorkflowStepResult {
 
 function parseAttemptResult(value: unknown): WorkflowAttemptResult {
   if (!isRecord(value)
-    || (value.attempt !== 1 && value.attempt !== 2 && value.attempt !== 3)
+    || !isAttemptNumber(value.attempt)
     || !["PASS", "FAIL", "ERROR"].includes(String(value.status))
     || !Array.isArray(value.actions)
     || !Array.isArray(value.assertions)
@@ -79,12 +96,19 @@ function parseAttemptResult(value: unknown): WorkflowAttemptResult {
     throw new Error("Automation returned an invalid attempt result.");
   }
   return {
-    attempt: value.attempt as 1 | 2 | 3,
+    attempt: value.attempt,
     status: value.status as WorkflowStepStatus,
     actions: value.actions.map(parseStepResult),
     assertions: value.assertions.map(parseStepResult),
     errors: value.errors,
   };
+}
+
+function isScreenshotEvidence(value: unknown): value is ScreenshotEvidence {
+  return isRecord(value) && isAttemptNumber(value.attempt)
+    && (value.status === "PASS" || value.status === "FAIL" || value.status === "ERROR")
+    && typeof value.filename === "string" && /^[a-zA-Z0-9_-]+\.png$/.test(value.filename)
+    && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
 }
 
 export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
@@ -117,6 +141,7 @@ export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
     disposition: value.disposition as WorkflowDisposition,
     actualResult: value.actualResult,
     remarks: value.remarks,
+    screenshots: Array.isArray(value.screenshots) ? value.screenshots.filter(isScreenshotEvidence) : [],
   };
 }
 
@@ -138,6 +163,7 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
     generatedAt: value.generatedAt,
     outputFileName: value.outputFileName,
     workbookUrl: value.workbookUrl,
+    ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
     counts: {
       PASS: counts.PASS as number,
       FAIL: counts.FAIL as number,
@@ -149,33 +175,207 @@ function parseAutomationResult(value: unknown): WorkbookAutomationResult {
   };
 }
 
+export interface AutomationRunOptions {
+  allowedOrigins?: string;
+  zendeskOAuthKey?: string;
+  zendeskOAuthSessionId?: string;
+  interactionId?: string;
+}
+
+export type AutomationProgressPhase =
+  | "pipeline"
+  | "conversion"
+  | "execution"
+  | "writeback"
+  | "completed";
+
+export interface AutomationProgressSnapshot {
+  phase: AutomationProgressPhase;
+  phaseLabel: string;
+  detail: string;
+  percent: number;
+  currentCaseIndex?: number;
+  totalCases?: number;
+  currentTestCaseId?: string;
+  updatedAt: string;
+}
+
+export interface AutomationTwoFactorChallenge {
+  challengeId: string;
+  type: "2fa";
+  testCaseId: string;
+  sourceSheet: string;
+  sourceRow: number;
+  attempt: number;
+  prompt: string;
+  pageUrl: string;
+  createdAt: string;
+  expiresAt: string;
+  timeoutMs: number;
+}
+
+export async function fetchAutomationChallenge(
+  interactionId: string,
+): Promise<{
+  active: boolean;
+  challenge: AutomationTwoFactorChallenge | null;
+  progress: AutomationProgressSnapshot | null;
+}> {
+  const response = await fetch(
+    `/api/automation/interaction/${encodeURIComponent(interactionId)}`,
+    {
+      method: "GET",
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) {
+    return { active: false, challenge: null, progress: null };
+  }
+  const payload = (await response.json()) as unknown;
+  if (!isRecord(payload)) {
+    return { active: false, challenge: null, progress: null };
+  }
+  const active = payload.active === true;
+
+  let progress: AutomationProgressSnapshot | null = null;
+  const rawProgress = payload.progress;
+  if (
+    isRecord(rawProgress)
+    && typeof rawProgress.phase === "string"
+    && ["pipeline", "conversion", "execution", "writeback", "completed"].includes(rawProgress.phase)
+    && typeof rawProgress.phaseLabel === "string"
+    && typeof rawProgress.detail === "string"
+    && typeof rawProgress.percent === "number"
+    && typeof rawProgress.updatedAt === "string"
+  ) {
+    progress = {
+      phase: rawProgress.phase as AutomationProgressPhase,
+      phaseLabel: rawProgress.phaseLabel,
+      detail: rawProgress.detail,
+      percent: rawProgress.percent,
+      ...(typeof rawProgress.currentCaseIndex === "number" ? { currentCaseIndex: rawProgress.currentCaseIndex } : {}),
+      ...(typeof rawProgress.totalCases === "number" ? { totalCases: rawProgress.totalCases } : {}),
+      ...(typeof rawProgress.currentTestCaseId === "string" ? { currentTestCaseId: rawProgress.currentTestCaseId } : {}),
+      updatedAt: rawProgress.updatedAt,
+    };
+  }
+
+  const rawChallenge = payload.challenge;
+  if (
+    isRecord(rawChallenge)
+    && typeof rawChallenge.challengeId === "string"
+    && rawChallenge.type === "2fa"
+    && typeof rawChallenge.testCaseId === "string"
+    && typeof rawChallenge.sourceSheet === "string"
+    && typeof rawChallenge.sourceRow === "number"
+    && typeof rawChallenge.attempt === "number"
+    && typeof rawChallenge.prompt === "string"
+    && typeof rawChallenge.pageUrl === "string"
+    && typeof rawChallenge.createdAt === "string"
+    && typeof rawChallenge.expiresAt === "string"
+    && typeof rawChallenge.timeoutMs === "number"
+  ) {
+    return {
+      active,
+      progress,
+      challenge: {
+        challengeId: rawChallenge.challengeId,
+        type: "2fa",
+        testCaseId: rawChallenge.testCaseId,
+        sourceSheet: rawChallenge.sourceSheet,
+        sourceRow: rawChallenge.sourceRow,
+        attempt: rawChallenge.attempt,
+        prompt: rawChallenge.prompt,
+        pageUrl: rawChallenge.pageUrl,
+        createdAt: rawChallenge.createdAt,
+        expiresAt: rawChallenge.expiresAt,
+        timeoutMs: rawChallenge.timeoutMs,
+      },
+    };
+  }
+  return { active, challenge: null, progress };
+}
+
+export async function submitAutomationTwoFactorCode(
+  interactionId: string,
+  input: { challengeId: string; code?: string; cancel?: boolean },
+): Promise<void> {
+  const response = await fetch(
+    `/api/automation/interaction/${encodeURIComponent(interactionId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    // Ignore non-JSON body
+  }
+  if (!response.ok) {
+    const message =
+      isRecord(payload) && typeof payload.error === "string"
+        ? payload.error
+        : `Unable to submit 2FA code (HTTP ${response.status}).`;
+    throw new Error(message);
+  }
+}
+
 export async function runWorkbookAutomation(
   file: File,
   projectId: string,
-  allowedOrigins?: string,
+  optionsOrOrigins?: string | AutomationRunOptions,
 ): Promise<WorkbookAutomationResult> {
+  const options: AutomationRunOptions =
+    typeof optionsOrOrigins === "string"
+      ? { allowedOrigins: optionsOrOrigins }
+      : optionsOrOrigins ?? {};
+
   const body = new FormData();
+
   body.set("workbook", file);
-  body.set("projectId", projectId);
-  if (allowedOrigins?.trim()) {
-    body.set("allowedOrigins", allowedOrigins.trim());
+  if (options.allowedOrigins?.trim()) {
+    body.set("allowedOrigins", options.allowedOrigins.trim());
   }
+  if (options.interactionId?.trim()) {
+    body.set("interactionId", options.interactionId.trim());
+  }
+  if (options.zendeskOAuthKey?.trim()) {
+    body.set("zendeskOAuthKey", options.zendeskOAuthKey.trim());
+  }
+  if (options.zendeskOAuthSessionId?.trim()) {
+    body.set("zendeskOAuthSessionId", options.zendeskOAuthSessionId.trim());
+  }
+
+  if (!projectId?.trim()) {
+    throw new Error("A valid project ID is required.");
+  }
+
+  body.set("projectId", projectId.trim());
 
   const response = await fetch("/api/automation", {
     method: "POST",
     body,
   });
+
   let payload: unknown;
+
   try {
     payload = await response.json();
   } catch {
-    throw new Error(`Automation returned an unreadable response (HTTP ${response.status}).`);
+    throw new Error(
+      `Automation returned an unreadable response (HTTP ${response.status}).`,
+    );
   }
 
   if (!response.ok) {
-    const message = isRecord(payload) && typeof payload.error === "string"
-      ? payload.error
-      : `Automation failed with HTTP ${response.status}.`;
+    const message =
+      isRecord(payload) && typeof payload.error === "string"
+        ? payload.error
+        : `Automation failed with HTTP ${response.status}.`;
+
     throw new Error(message);
   }
 

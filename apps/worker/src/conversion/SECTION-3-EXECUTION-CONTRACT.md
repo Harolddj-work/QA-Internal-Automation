@@ -94,7 +94,7 @@ Section 3 should persist, at minimum:
    testCaseId: string;
    sourceSheet: string;
    sourceRow: number;
-   attempt: 1 | 2 | 3;
+   attempt: 1 | 2 | 3 | 4;
    startedAt: string;
    finishedAt: string;
    status: "PASS" | "FAIL" | "ERROR";
@@ -107,11 +107,11 @@ Section 3 should persist, at minimum:
 
 Runtime IDs such as conversation IDs and ticket IDs must be captured from actual adapter responses and remain scoped to the attempt. They must never be fabricated or inserted back into the conversion instructions.
 
-Maximum attempts: **3**. Use the project's execution classification:
+Maximum attempts: **4**, consisting of one initial attempt and up to three retries after assertion failures. Stop when the case passes or an attempt returns an execution error.
 
-- Three passing attempts: `PASS`.
-- Three failing attempts: `FAIL`.
-- A mixture of passing and failing attempts: `FLAKY`.
+- A first-attempt pass: `PASS`.
+- Four failing attempts: `FAIL`.
+- A pass after one or more assertion failures: `FLAKY`.
 - Any execution/adapter error: `CANNOT RUN`.
 
 An assertion failure is a `FAIL`, not an infrastructure error. A missing adapter, failed session initialization, timeout caused by infrastructure, or adapter exception is an `ERROR` at attempt level and produces `CANNOT RUN` at case level.

@@ -3,6 +3,9 @@ import { describe, it } from "node:test";
 import * as XLSX from "xlsx";
 import { MAX_WORKBOOK_FILE_BYTES } from "../../../lib/import-constants.ts";
 import { normalizeHeaderText } from "../header-detection.ts";
+import { prepareCaseWorkbook } from "../../projects/qa-case-import.ts";
+import { credentialReviewMarker } from "../../projects/qa-credentials.ts";
+import { parseCaseContent } from "../../projects/qa-workflow.ts";
 import {
   parseWorkbookBuffer,
   processParsedWorksheet,
@@ -23,6 +26,26 @@ function xlsxBytes(sheets: Record<string, string[][]>): Uint8Array {
   const out = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
   return new Uint8Array(out);
 }
+
+it("imports clean Excel rows and redacts inline credentials into drafts without excluding the other cases", () => {
+  const bytes = xlsxBytes({ Cases: [
+    ["Test Case ID", "Test Case Title", "Preconditions", "Test Steps", "Expected Result", "Test Data"],
+    ["QA-1", "Open the dashboard", "A test session is active", "Open the dashboard", "The dashboard is visible", ""],
+    ["QA-2", "Sign in", "The login page is open", "1. Fill #password with \"sample-password-731\"\n2. Click #submit", "The dashboard is visible", "Password: duplicate-sample-password\nAccess token: Bearer sample-token-012345"],
+    ["QA-3", "Verify login", "The verification screen is open", "1. Fill #otp with \"{{OTP_CODE}}\".\n2. Click #submit", "The dashboard is visible", 'OTP code: "{{OTP_CODE}}"'],
+  ] });
+  const cases = prepareCaseWorkbook(bytes, "credential-import.xlsx", bytes.byteLength);
+  assert.deepEqual(cases.map(row => [row.key, row.content.draft, row.needsCredentialReview]), [
+    ["QA-1", false, false], ["QA-2", true, true], ["QA-3", false, false],
+  ]);
+  const draft = cases[1]!.content;
+  assert.equal(draft.steps, `1. Fill #password with "${credentialReviewMarker}"\n2. Click #submit`);
+  assert.equal(draft.testData, `Password: ${credentialReviewMarker}\nAccess token: ${credentialReviewMarker}`);
+  assert.doesNotMatch(JSON.stringify(cases), /sample-password|sample-token/);
+  assert.equal(cases[2]!.content.testData, "OTP code: {{OTP_CODE}}");
+  assert.throws(() => parseCaseContent({ ...draft, draft: false }), /Replace the marked credential fields/);
+  assert.throws(() => parseCaseContent({ ...draft, testData: "Password: sample-password", draft: true }), /Remove inline credentials/);
+});
 
 describe("Workbook Import Pipeline (Task 3)", () => {
   it("1. parses a standard CSV with complete test-case records", () => {

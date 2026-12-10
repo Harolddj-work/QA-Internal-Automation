@@ -6,6 +6,7 @@ import {
   evaluateProxyAccess,
   isAuthCallbackRoute,
   isLoginRoute,
+  isWorkbenchPage,
   type RouteProfileStatus,
 } from "@/lib/supabase/route-access-core";
 
@@ -22,9 +23,8 @@ function redirectWithCookies(target: URL, sourceResponse: NextResponse): NextRes
 }
 
 /**
- * Next.js 16 Proxy entry point: refreshes Supabase SSR session cookies on page
- * navigations and enforces early session/role redirects before rendering.
- * Server Components and layouts still verify user & profile independently.
+ * Refreshes Supabase SSR cookies before rendering. Workbench pages enforce
+ * access in their server guards. Entry routes handle redirects here.
  */
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -67,7 +67,13 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  // Always verify the user with Supabase Auth rather than trusting cookie session alone.
+  if (isWorkbenchPage(pathname)) {
+    // Trigger cookie refresh only. The workbench's server guards verify the user and profile.
+    await supabase.auth.getSession();
+    return response;
+  }
+
+  // Entry routes verify the user before applying redirects.
   const {
     data: { user },
     error: userError,

@@ -18,7 +18,14 @@ export function ProjectForm({ projectId, members = [] }: { projectId?: string; m
   const fieldId = useId();
   const [saving, setSaving] = useState(false);
   const [selected, setSelected] = useState(members);
+  const membershipKey = members.map(person => person.email).sort().join(",");
+  const [loadedMembership, setLoadedMembership] = useState(membershipKey);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+
+  if (membershipKey !== loadedMembership) {
+    setLoadedMembership(membershipKey);
+    setSelected(members);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

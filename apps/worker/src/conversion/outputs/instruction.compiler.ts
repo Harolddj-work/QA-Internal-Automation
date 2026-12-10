@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { z } from "zod";
+import { MAX_ATTEMPTS } from "../../execution/attempt-policy.js";
 import { InstructionCaseSchema, PlaywrightInstructionFileSchema } from "../schemas/instruction.schema.js";
 
 type InstructionCase = z.infer<typeof InstructionCaseSchema>;
@@ -148,7 +149,8 @@ export async function writeConversionOutputs(
     generatedAt,
     executionRules: {
       executeOnlyStatus: "READY",
-      maxAttempts: 3,
+      maxAttempts: MAX_ATTEMPTS,
+      stopAfter: ["PASS", "ERROR"],
       resultClassification: {
         allPass: "PASS",
         allFail: "FAIL",

@@ -205,7 +205,7 @@ export async function GET(): Promise<Response> {
     diagnostics.push({
       severity: "warning",
       message:
-        "The 3-attempt execution guard (QA_ALLOW_REPEAT=1) is not enabled in the worker environment.",
+        "The retry authorization guard (QA_ALLOW_REPEAT=1) is not enabled in the worker environment.",
     });
   }
   if (allowedOrigins.length === 0) {

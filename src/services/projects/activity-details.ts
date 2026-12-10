@@ -1,3 +1,5 @@
+import type { WorkflowScreenshotPreview } from "@/services/upload/automation-service";
+
 export const PROJECT_ACTIVITY_STAGES = {
   preview: "Test Case Preview",
   prepared: "Prepared Test Cases",
@@ -16,6 +18,7 @@ export interface ProjectActivityCase {
   scenario?: string | null;
   status: string;
   sections: Array<{ label: string; lines: string[] }>;
+  screenshots?: WorkflowScreenshotPreview[];
 }
 
 export interface ProjectActivityDetails {

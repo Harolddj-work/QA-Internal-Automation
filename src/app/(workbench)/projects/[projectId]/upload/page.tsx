@@ -24,7 +24,10 @@ export default async function ProjectUploadPage({ params }: { params: Promise<{ 
   return (
     <PageContainer className="space-y-8">
       <PageHeader title="Upload Workbook" description={project.name}
-        actions={<Button variant="outline" asChild><Link href={`${APP_ROUTES.projects}/${projectId}`}>Back to Project</Link></Button>} />
+        actions={<div className="flex flex-wrap gap-2">
+          <Button variant="outline" asChild><Link href={`${APP_ROUTES.projects}/${projectId}`}>Back to Project</Link></Button>
+          <Button asChild><Link href={`${APP_ROUTES.projects}/${projectId}/cases`}>Import into Test Cases</Link></Button>
+        </div>} />
       <WorkbookUploadWorkbench key={projectId} projectId={projectId} />
     </PageContainer>
   );

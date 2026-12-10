@@ -7,6 +7,7 @@ import {
 import {
   evaluateProxyAccess,
   evaluateServerPageAccess,
+  isWorkbenchPage,
   selectVisibleWorkbenchNavItems,
   WORKBENCH_ROUTE_PATHS,
 } from "../route-access-core.ts";
@@ -23,6 +24,15 @@ const BASE_NAV_ITEMS = [
 const ADMIN_NAV_ITEM = { href: WORKBENCH_ROUTE_PATHS.admin, label: "Admin" };
 
 describe("Authentication Flow, Proxy Protection, and Role Navigation (Task 2.7, mocked)", () => {
+  it("limits refresh-only routing to workbench pages and their descendants", () => {
+    for (const pathname of ["/dashboard", "/upload", "/history/run-123", "/projects", "/projects/project-123/upload", "/settings", "/admin"]) {
+      assert.equal(isWorkbenchPage(pathname), true, pathname);
+    }
+    for (const pathname of ["/", "/login", "/auth/confirm/setup", "/set-password", "/projects-archive", "/api/projects"]) {
+      assert.equal(isWorkbenchPage(pathname), false, pathname);
+    }
+  });
+
   it("redirects pending users to password setup without redirecting the setup page itself", () => {
     const pending = { profileStatus: "active", role: "user", mustChangePassword: true } as const;
     for (const pathname of ["/login", "/", "/settings", "/projects", "/admin"]) {

@@ -6,8 +6,10 @@ export const WORKBENCH_ROUTE_PATHS = {
   dashboard: "/dashboard",
   upload: "/upload",
   history: "/history",
+  projects: "/projects",
   settings: "/settings",
   admin: "/admin",
+  reviews: "/reviews",
 } as const;
 
 export type RouteProfileStatus =
@@ -24,6 +26,22 @@ export type ProxyAccessDecision =
 export type ServerPageAccessDecision =
   | { allow: true }
   | { allow: false; redirectTo: string };
+
+const WORKBENCH_PAGE_PREFIXES = [
+  WORKBENCH_ROUTE_PATHS.dashboard,
+  WORKBENCH_ROUTE_PATHS.upload,
+  WORKBENCH_ROUTE_PATHS.history,
+  WORKBENCH_ROUTE_PATHS.projects,
+  WORKBENCH_ROUTE_PATHS.settings,
+  WORKBENCH_ROUTE_PATHS.admin,
+  WORKBENCH_ROUTE_PATHS.reviews,
+];
+
+export function isWorkbenchPage(pathname: string): boolean {
+  return WORKBENCH_PAGE_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 export function isLoginRoute(pathname: string): boolean {
   return (
