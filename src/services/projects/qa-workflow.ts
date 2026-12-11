@@ -97,6 +97,17 @@ export function parseCaseContent(value: unknown): QaCaseContent {
   const expected = read("expected", 8000);
   const loginGroup = value.loginGroup === undefined ? "" : read("loginGroup", 100);
   const skipReason = value.skipReason === undefined ? "" : read("skipReason", 1000);
+  const readMeta = (name: string, limit: number): string | undefined => {
+    const field = value[name];
+    if (field === undefined || field === null) return undefined;
+    if (typeof field !== "string" || field.length > limit) throw new Error(`${name} is limited to ${limit} characters.`);
+    const trimmed = field.trim();
+    return trimmed || undefined;
+  };
+  const sourceFile = readMeta("sourceFile", 255);
+  const sourceSheet = readMeta("sourceSheet", 120);
+  const channel = readMeta("channel", 80);
+  const actorRole = readMeta("actorRole", 80);
   if (!title || (!draft && !skipReason && (!precondition || !steps || !expected))) throw new Error("Enter the case details before marking it ready, or provide a reason for skipping it.");
   if (!isMatchingMethod(value.method)) throw new Error("Choose a supported matching method.");
   const overrides: QaCaseContent["assertionMethods"] = {};
@@ -107,7 +118,13 @@ export function parseCaseContent(value: unknown): QaCaseContent {
       overrides[index] = method;
     }
   }
-  return { title, precondition, testData, steps, expected, method: value.method, assertionMethods: overrides, draft, loginGroup, skipReason };
+  return {
+    title, precondition, testData, steps, expected, method: value.method, assertionMethods: overrides, draft, loginGroup, skipReason,
+    ...(sourceFile ? { sourceFile } : {}),
+    ...(sourceSheet ? { sourceSheet } : {}),
+    ...(channel ? { channel } : {}),
+    ...(actorRole ? { actorRole } : {}),
+  };
 }
 
 export async function qaRequest<T>(url: string, body?: Record<string, unknown> | FormData): Promise<T> {

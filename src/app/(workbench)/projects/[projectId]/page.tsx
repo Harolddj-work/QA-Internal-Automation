@@ -171,8 +171,7 @@ export default async function ProjectPage({ params, searchParams }: {
       <PageHeader title={project.name} actions={
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" asChild><Link href={APP_ROUTES.projects}>Back to Projects</Link></Button>
-          <Button asChild><Link href={`${APP_ROUTES.projects}/${projectId}/cases`}>Test Cases</Link></Button>
-          <Button variant="outline" asChild><Link href={`${APP_ROUTES.projects}/${projectId}/upload`}>Workbook Preview</Link></Button>
+          <Button asChild><Link href={`${APP_ROUTES.projects}/${projectId}/upload`}>Workbook &amp; Test Cases</Link></Button>
         </div>
       } />
       {workflowError ? <>

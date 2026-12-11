@@ -20,6 +20,10 @@ export interface QaCaseContent {
     assertionMethods: Record<string, MatchingMethod>;
     loginGroup?: string;
     skipReason?: string;
+    sourceFile?: string;
+    sourceSheet?: string;
+    channel?: string;
+    actorRole?: string;
     draft: boolean;
 }
 

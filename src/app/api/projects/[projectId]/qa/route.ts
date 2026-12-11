@@ -1,22 +1,57 @@
 import { isValidUuid } from "@/lib/supabase/api-auth-core";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { requireApiUser } from "@/lib/supabase/require-api-user";
 import { isRecord, parseCaseContent, type LibraryCase } from "@/services/projects/qa-workflow";
-import { prepareCaseWorkbook } from "@/services/projects/qa-case-import";
+import {
+  prepareCaseWorkbookFromExcel,
+  resolveExcelImportConflicts,
+} from "@/services/projects/qa-case-import";
+import {
+  collectVaultTokenIdsFromFields,
+  redactSecretValuesInText,
+  type ExtractedCredential,
+} from "@/services/projects/qa-credentials";
+import {
+  extractCredentialsFromCaseContent,
+  fetchDecryptedCredentials,
+  hydrateCaseContentsWithVault,
+  linkVaultCredentialsToCase,
+  rollbackVaultCredentials,
+  storeVaultCredentials,
+} from "@/services/projects/qa-credential-vault";
+import { executeQaRunDirectly } from "@/services/projects/qa-direct-runner";
 import { prepareLibraryCases } from "@/services/projects/qa-preparation";
+import { getZendeskOAuthSessionToken } from "@/services/upload/zendesk-oauth-store";
 
 export const runtime = "nodejs";
+export const maxDuration = 300;
+
 const privateHeaders = { "Cache-Control": "private, no-store" };
 const problem = (error: string, status = 400) => Response.json({ error }, { status, headers: privateHeaders });
 
 async function readImport(request: Request) {
   const form = await request.formData();
   const file = form.get("workbook");
-  if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".xlsx") || file.size < 1 || file.size > 4 * 1024 * 1024) {
-    throw new Error("Choose a nonempty .xlsx workbook up to 4 MiB.");
+  const rawSheetName = form.get("sheetName");
+  const sheetName = typeof rawSheetName === "string" ? rawSheetName.trim() : undefined;
+
+  if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".xlsx") || file.size < 1 || file.size > 10 * 1024 * 1024) {
+    throw new Error("Choose a nonempty .xlsx workbook up to 10 MiB.");
   }
-  const cases = prepareCaseWorkbook(await file.arrayBuffer(), file.name, file.size);
-  if (!cases.length) throw new Error("No test cases with IDs and titles were found.");
-  return cases;
+  const result = await prepareCaseWorkbookFromExcel(await file.arrayBuffer(), file.name, file.size, {
+    ...(sheetName ? { sheetName } : {}),
+  });
+  if (!result.cases.length) {
+    throw new Error(
+      sheetName && sheetName !== "__all__"
+        ? `No test cases with IDs and titles were found in worksheet "${sheetName}".`
+        : "No test cases with IDs and titles were found.",
+    );
+  }
+  return {
+    fileName: file.name,
+    ...result,
+  };
 }
 
 export async function POST(request: Request, context: { params: Promise<{ projectId: string }> }) {
@@ -27,39 +62,265 @@ export async function POST(request: Request, context: { params: Promise<{ projec
   const { data: access, error: accessError } = await auth.supabase.rpc("qa_project_member", { project: projectId });
   if (accessError) return problem("Unable to verify project membership.", 500);
   if (!access) return problem("Project membership is required.", 403);
+
   try {
     let rpc: string;
     let args: Record<string, unknown> = { project: projectId };
     let credentialReviewCount = 0;
+    let vaultedCredentialCount = 0;
+    let newlyStoredTokens: string[] = [];
+    let importedCredentialTokensByKey: Map<string, string[]> | null = null;
+    let importSummary: {
+      sourceFile: string;
+      sheetsProcessed: string[];
+      separatedCount: number;
+      otherFilesDetected: string[];
+    } | null = null;
+    let runOptions: {
+      interactionId: string | null;
+      allowedOrigins: string | null;
+      zendeskOAuthKey: string | null;
+    } | null = null;
+
     if (request.headers.get("content-type")?.includes("multipart/form-data")) {
       rpc = "qa_import_cases";
-      const imported = await readImport(request);
-      credentialReviewCount = imported.filter(item => item.needsCredentialReview).length;
-      args.imported = imported.map(({ key, content }) => ({ key, content }));
+      const parsed = await readImport(request);
+
+      // Load existing project cases to detect different Excel uploads and separate colliding IDs.
+      const { data: existingData, error: existingError } = await auth.supabase
+        .from("qa_case_library")
+        .select("id,case_key,current_version,retired,content")
+        .eq("project_id", projectId);
+      if (existingError) return problem("Unable to check existing cases before import.", 500);
+
+      const resolved = resolveExcelImportConflicts(
+        parsed.cases,
+        (existingData ?? []) as LibraryCase[],
+        parsed.fileName,
+      );
+      credentialReviewCount = resolved.cases.filter((item) => item.needsCredentialReview).length;
+
+      const allExtracted: ExtractedCredential[] = [];
+      const tokensByKey = new Map<string, string[]>();
+      for (const item of resolved.cases) {
+        const creds = item.extractedCredentials ?? [];
+        if (creds.length > 0) {
+          allExtracted.push(...creds);
+          tokensByKey.set(item.key.trim().toLowerCase(), creds.map((c) => c.token));
+        }
+      }
+      if (allExtracted.length > 0) {
+        await storeVaultCredentials({
+          projectId,
+          userId: auth.user.id,
+          credentials: allExtracted,
+        });
+        newlyStoredTokens = allExtracted.map((c) => c.token);
+        vaultedCredentialCount = allExtracted.length;
+        importedCredentialTokensByKey = tokensByKey;
+      }
+
+      args.imported = resolved.cases.map(({ key, content }) => ({ key, content }));
+      importSummary = {
+        sourceFile: parsed.fileName,
+        sheetsProcessed: parsed.sheetsProcessed,
+        separatedCount: resolved.separatedCount,
+        otherFilesDetected: resolved.otherFilesDetected,
+      };
     } else {
       const body: unknown = await request.json();
       if (!isRecord(body)) return problem("Enter a valid request.");
+
       if (body.action === "prepare") {
-        if (!Array.isArray(body.selected) || body.selected.length < 1 || body.selected.length > 500
-          || !body.selected.every(id => typeof id === "string" && isValidUuid(id))) return problem("Select between 1 and 500 cases to prepare.");
+        if (
+          !Array.isArray(body.selected)
+          || body.selected.length < 1
+          || body.selected.length > 500
+          || !body.selected.every((id) => typeof id === "string" && isValidUuid(id))
+        ) {
+          return problem("Select between 1 and 500 cases to prepare.");
+        }
         const selected = [...new Set(body.selected)] as string[];
         const batchSize = 100;
-        const requests = Array.from({ length: Math.ceil(selected.length / batchSize) }, (_, offset) => auth.supabase.from("qa_case_library")
-          .select("id,case_key,current_version,retired,content").eq("project_id", projectId).eq("retired", false)
-          .in("id", selected.slice(offset * batchSize, (offset + 1) * batchSize)));
+        const requests = Array.from({ length: Math.ceil(selected.length / batchSize) }, (_, offset) =>
+          auth.supabase
+            .from("qa_case_library")
+            .select("id,case_key,current_version,retired,content")
+            .eq("project_id", projectId)
+            .eq("retired", false)
+            .in("id", selected.slice(offset * batchSize, (offset + 1) * batchSize)),
+        );
         const batches = await Promise.all(requests);
-        if (batches.some(batch => batch.error)) return problem("Unable to load cases for preparation.", 500);
-        const cases = new Map((batches.flatMap(batch => batch.data ?? []) as LibraryCase[]).map(item => [item.id, item]));
-        const ordered = selected.flatMap(id => { const item = cases.get(id); return item ? [item] : []; });
-        if (ordered.length !== selected.length) return problem("Some cases are unavailable. Refresh the case library and select them again.", 409);
-        const preparation = await prepareLibraryCases(ordered);
+        if (batches.some((batch) => batch.error)) return problem("Unable to load cases for preparation.", 500);
+        const cases = new Map(
+          (batches.flatMap((batch) => batch.data ?? []) as LibraryCase[]).map((item) => [item.id, item]),
+        );
+        const ordered = selected.flatMap((id) => {
+          const item = cases.get(id);
+          return item ? [item] : [];
+        });
+        if (ordered.length !== selected.length) {
+          return problem("Some cases are unavailable. Refresh the case library and select them again.", 409);
+        }
+        const { items: hydratedCases, secretValues } = await hydrateCaseContentsWithVault(
+          projectId,
+          ordered,
+        );
+        const rawPreparation = await prepareLibraryCases(hydratedCases, projectId);
+        const preparation = secretValues.length
+          ? rawPreparation.map((entry) => ({
+              ...entry,
+              reasons: entry.reasons.map((r) => redactSecretValuesInText(r, secretValues)),
+              ...(entry.actions
+                ? { actions: entry.actions.map((a) => redactSecretValuesInText(a, secretValues)) }
+                : {}),
+              ...(entry.assertions
+                ? {
+                    assertions: entry.assertions.map((a) =>
+                      redactSecretValuesInText(a, secretValues),
+                    ),
+                  }
+                : {}),
+            }))
+          : rawPreparation;
         return Response.json({ preparation }, { headers: privateHeaders });
       }
+
+      if (body.action === "reveal_credentials") {
+        const tokenSet = new Set<string>();
+        if (Array.isArray(body.tokens)) {
+          for (const entry of body.tokens) {
+            if (typeof entry === "string" && /^[a-f0-9]{12,36}$/i.test(entry.trim())) {
+              tokenSet.add(entry.trim().toLowerCase());
+            }
+          }
+        }
+        if (typeof body.caseId === "string" && isValidUuid(body.caseId)) {
+          const { data: versionRows, error: versionError } = await auth.supabase
+            .from("qa_case_versions")
+            .select("content")
+            .eq("case_id", body.caseId);
+          if (versionError) {
+            return problem("Unable to verify test case credentials.", 500);
+          }
+          for (const row of versionRows ?? []) {
+            if (isRecord(row.content)) {
+              for (const token of collectVaultTokenIdsFromFields(row.content)) {
+                tokenSet.add(token);
+              }
+            }
+          }
+        }
+        if (tokenSet.size === 0) {
+          return Response.json({ credentials: {} }, { headers: privateHeaders });
+        }
+        if (tokenSet.size > 200) {
+          return problem("Too many credential tokens requested at once.");
+        }
+        const decrypted = await fetchDecryptedCredentials(projectId, Array.from(tokenSet));
+        const credentials: Record<string, { value: string; label: string }> = {};
+        for (const [token, record] of decrypted) {
+          credentials[token] = { value: record.value, label: record.label };
+        }
+        const admin = createSupabaseAdminClient();
+        await admin
+          .from("audit_logs")
+          .insert({
+            actor_id: auth.user.id,
+            action: "qa.credentials_revealed",
+            target_type: typeof body.caseId === "string" && isValidUuid(body.caseId) ? "qa_case" : "project",
+            target_id: typeof body.caseId === "string" && isValidUuid(body.caseId) ? body.caseId : projectId,
+            metadata: { projectId, count: decrypted.size },
+          })
+          .then(() => undefined, () => undefined);
+        return Response.json({ credentials }, { headers: privateHeaders });
+      }
+
+      if (body.action === "delete") {
+        if (typeof body.id !== "string" || !isValidUuid(body.id)) {
+          return problem("Invalid case ID.");
+        }
+        if (typeof body.confirmName !== "string" || !body.confirmName.trim()) {
+          return problem("Type the exact test case name to confirm deletion.");
+        }
+        const { data: targetCase, error: lookupError } = await auth.supabase
+          .from("qa_case_library")
+          .select("id,case_key,content")
+          .eq("project_id", projectId)
+          .eq("id", body.id)
+          .maybeSingle();
+        if (lookupError) return problem("Unable to verify the test case.", 500);
+        if (!targetCase) return problem("Test case not found.", 404);
+
+        const content = isRecord(targetCase.content) ? targetCase.content : {};
+        const title = typeof content.title === "string" ? content.title.trim() : "";
+        const expectedName = title || targetCase.case_key.trim();
+        if (body.confirmName.trim() !== expectedName) {
+          return problem(`Confirmation text does not match "${expectedName}".`);
+        }
+
+        // Permanently delete using existing Supabase tables only (no custom DB RPCs/migrations).
+        // Project membership and exact case-name confirmation have already been verified above.
+        const admin = createSupabaseAdminClient();
+        const { error: clearClassError } = await admin
+          .from("qa_failure_classifications")
+          .delete()
+          .eq("case_id", body.id);
+        if (clearClassError) {
+          return problem("Unable to remove case failure classifications.", 500);
+        }
+
+        const { error: hardDeleteError } = await admin
+          .from("qa_cases")
+          .delete()
+          .eq("id", body.id)
+          .eq("project_id", projectId);
+        if (hardDeleteError) {
+          return problem("Unable to permanently delete the test case.", 500);
+        }
+
+        await admin
+          .from("audit_logs")
+          .insert({
+            actor_id: auth.user.id,
+            action: "qa.case_deleted",
+            target_type: "qa_case",
+            target_id: body.id,
+            metadata: { projectId, caseKey: targetCase.case_key },
+          })
+          .then(() => undefined, () => undefined);
+        return Response.json({ data: body.id, deleted: true }, { headers: privateHeaders });
+      }
+
       if (body.action === "save") {
-        if (typeof body.key !== "string" || !body.key.trim() || body.key.trim().length > 150 || /[\r\n]/.test(body.key)) return problem("Enter a case ID of 1 to 150 characters.");
-        if (body.id !== undefined && (typeof body.id !== "string" || !isValidUuid(body.id) || !Number.isSafeInteger(body.version))) return problem("Invalid case version.");
+        if (typeof body.key !== "string" || !body.key.trim() || body.key.trim().length > 150 || /[\r\n]/.test(body.key)) {
+          return problem("Enter a case ID of 1 to 150 characters.");
+        }
+        if (body.id !== undefined && (typeof body.id !== "string" || !isValidUuid(body.id) || !Number.isSafeInteger(body.version))) {
+          return problem("Invalid case version.");
+        }
+        if (!isRecord(body.content)) {
+          return problem("Enter the test case details.");
+        }
+        const { sanitized, extracted } = extractCredentialsFromCaseContent(body.content);
+        const parsedContent = parseCaseContent(sanitized);
+        if (extracted.length > 0) {
+          await storeVaultCredentials({
+            projectId,
+            caseId: typeof body.id === "string" ? body.id : null,
+            userId: auth.user.id,
+            credentials: extracted,
+          });
+          newlyStoredTokens = extracted.map((c) => c.token);
+          vaultedCredentialCount = extracted.length;
+        }
         rpc = "qa_save_case";
-        args = { ...args, case_key: body.key.trim(), content: parseCaseContent(body.content), ...(body.id ? { target: body.id, expected_version: body.version } : {}) };
+        args = {
+          ...args,
+          case_key: body.key.trim(),
+          content: parsedContent,
+          ...(body.id ? { target: body.id, expected_version: body.version } : {}),
+        };
       } else if (body.action === "remove") {
         if (typeof body.id !== "string" || !isValidUuid(body.id)) return problem("Invalid case ID.");
         if (body.deleteDraft === true) return problem("Drafts can be retired to keep their case history.");
@@ -70,24 +331,123 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         rpc = "qa_restore_case";
         args = { ...args, target: body.id };
       } else if (body.action === "run") {
-        if (body.selected !== undefined && (!Array.isArray(body.selected) || body.selected.length < 1 || body.selected.length > 500 || !body.selected.every(id => typeof id === "string" && isValidUuid(id)))) return problem("Choose valid test cases.");
-        if (body.previous !== undefined && (typeof body.previous !== "string" || !isValidUuid(body.previous))) return problem("Invalid previous run.");
+        if (
+          body.selected !== undefined
+          && (
+            !Array.isArray(body.selected)
+            || body.selected.length < 1
+            || body.selected.length > 500
+            || !body.selected.every((id) => typeof id === "string" && isValidUuid(id))
+          )
+        ) {
+          return problem("Choose valid test cases.");
+        }
+        if (body.previous !== undefined && (typeof body.previous !== "string" || !isValidUuid(body.previous))) {
+          return problem("Invalid previous run.");
+        }
+
+        let interactionId: string | null = null;
+        if (typeof body.interactionId === "string" && body.interactionId.trim()) {
+          if (!isValidUuid(body.interactionId.trim())) {
+            return problem("Invalid automation interaction identifier.");
+          }
+          interactionId = body.interactionId.trim();
+        }
+
+        let zendeskOAuthKey =
+          typeof body.zendeskOAuthKey === "string" && body.zendeskOAuthKey.trim()
+            ? body.zendeskOAuthKey.trim()
+            : null;
+        if (
+          !zendeskOAuthKey
+          && typeof body.zendeskOAuthSessionId === "string"
+          && body.zendeskOAuthSessionId.trim()
+        ) {
+          const sessionId = body.zendeskOAuthSessionId.trim();
+          if (!isValidUuid(sessionId)) {
+            return problem("Invalid Zendesk OAuth session identifier.");
+          }
+          const sessionToken = getZendeskOAuthSessionToken(sessionId, auth.user.id);
+          if (!sessionToken) {
+            return problem("Your Zendesk OAuth session expired. Please reconnect and retry.", 401);
+          }
+          zendeskOAuthKey = sessionToken;
+        }
+
+        const allowedOrigins =
+          typeof body.allowedOrigins === "string" && body.allowedOrigins.trim()
+            ? body.allowedOrigins.trim()
+            : null;
+
         rpc = "qa_enqueue";
-        args = { ...args, ...(body.selected ? { selected: [...new Set(body.selected as string[])] } : {}), ...(body.previous ? { previous: body.previous } : {}) };
+        args = {
+          ...args,
+          ...(body.selected ? { selected: [...new Set(body.selected as string[])] } : {}),
+          ...(body.previous ? { previous: body.previous } : {}),
+        };
+        runOptions = { interactionId, allowedOrigins, zendeskOAuthKey };
       } else {
         return problem("Unsupported project action.");
       }
     }
+
     const { data, error } = await auth.supabase.rpc(rpc, args);
     if (error) {
-      if (rpc === "qa_restore_case" && (error.code === "PGRST202" || error.code === "42883")) return problem("This database is missing Unretire. Apply 20261210000003_project_review.sql in the Supabase project used by the workbench.", 503);
+      if (newlyStoredTokens.length > 0) {
+        await rollbackVaultCredentials(projectId, newlyStoredTokens).catch(() => undefined);
+      }
+      if (rpc === "qa_restore_case" && (error.code === "PGRST202" || error.code === "42883")) {
+        return problem("This database is missing Unretire. Apply 20261210000003_project_review.sql in the Supabase project used by the workbench.", 503);
+      }
       if (error.code === "23505") return problem("That case ID already exists in this project.", 409);
       if (error.code === "40001") return problem(error.message, 409);
       if (error.code === "22023") return problem(error.message);
       if (error.code === "42501") return problem("Project membership is required.", 403);
       return problem("Unable to save the project change.", 500);
     }
-    return Response.json({ data, ...(rpc === "qa_import_cases" ? { credentialReviewCount } : {}) }, { headers: privateHeaders });
+
+    // Link newly stored encrypted credentials to their committed case_id(s) for CASCADE cleanup.
+    if (rpc === "qa_save_case" && typeof data === "string" && newlyStoredTokens.length > 0) {
+      await linkVaultCredentialsToCase(projectId, data, newlyStoredTokens).catch(() => undefined);
+    } else if (
+      rpc === "qa_import_cases"
+      && importedCredentialTokensByKey
+      && importedCredentialTokensByKey.size > 0
+    ) {
+      const { data: savedCases } = await auth.supabase
+        .from("qa_cases")
+        .select("id,case_key")
+        .eq("project_id", projectId);
+      for (const row of savedCases ?? []) {
+        const tokens = importedCredentialTokensByKey.get(String(row.case_key).trim().toLowerCase());
+        if (tokens?.length) {
+          await linkVaultCredentialsToCase(projectId, String(row.id), tokens).catch(() => undefined);
+        }
+      }
+    }
+
+    if (rpc === "qa_enqueue" && typeof data === "string" && runOptions) {
+      const run = await executeQaRunDirectly({
+        runId: data,
+        projectId,
+        userId: auth.user.id,
+        interactionId: runOptions.interactionId,
+        allowedOrigins: runOptions.allowedOrigins,
+        zendeskOAuthKey: runOptions.zendeskOAuthKey,
+      });
+      return Response.json({ data, run }, { headers: privateHeaders });
+    }
+
+    return Response.json(
+      {
+        data,
+        ...(vaultedCredentialCount > 0 ? { vaultedCredentialCount } : {}),
+        ...(rpc === "qa_import_cases"
+          ? { credentialReviewCount, ...(importSummary ?? {}) }
+          : {}),
+      },
+      { headers: privateHeaders },
+    );
   } catch (error) {
     return problem(error instanceof Error ? error.message : "Unable to read the request.");
   }

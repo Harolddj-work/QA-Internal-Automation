@@ -12,7 +12,8 @@ export async function redirectToQaArtifact(runId: string, filename: string): Pro
   const headers = { "Cache-Control": "private, no-store" };
   const workbook = filename === "results.xlsx";
   const exists = workbook || job.result?.cases?.some((row: { screenshots?: { filename: string }[] }) => row.screenshots?.some(shot => shot.filename === filename));
-  if (!job.artifact_prefix || !exists) return Response.json({ error: "Evidence not found." }, { status: 404, headers });
+  if (!job.artifact_prefix) return null;
+  if (!exists) return Response.json({ error: "Evidence not found." }, { status: 404, headers });
   const signed = await admin.storage.from("qa-workbench-results").createSignedUrl(`${job.artifact_prefix}/${filename}`, 60, workbook ? { download: "qa-results.xlsx" } : undefined);
   if (signed.error) return Response.json({ error: "Evidence not found." }, { status: 404, headers });
   return new Response(null, { status: 302, headers: { ...headers, Location: signed.data.signedUrl } });
