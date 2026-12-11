@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { WorkflowScreenshotGallery } from "@/features/upload/workflow-screenshot-gallery";
 import { workflowScreenshotPreviews } from "@/services/upload/automation-service";
+import { formatCredentialsForDisplay } from "@/services/projects/qa-credentials";
 import { failureCategories, outcomeLabels, outcomeStatuses, qaRequest, type QaResultCase, type QaRun } from "@/services/projects/qa-workflow";
 
 export function QaRunDetails({ projectId, runId, canRun, canClassify }: { projectId: string; runId: string; canRun: boolean; canClassify: boolean }) {
@@ -125,11 +126,11 @@ function ResultCase({ item, runId, input, expected, category, editUrl, onClassif
     <summary className="cursor-pointer font-medium">{item.key} · {item.title} · v{item.version} · {outcomeLabels[item.status]}</summary>
     <div className="mt-3 space-y-3 text-sm">
       <dl className="grid gap-3 md:grid-cols-3">
-        <div><dt className="font-medium">Test input</dt><dd className="whitespace-pre-wrap break-words">{input || "No test data supplied."}</dd></div>
-        <div><dt className="font-medium">Expected result</dt><dd className="whitespace-pre-wrap break-words">{expected}</dd></div>
-        <div><dt className="font-medium">Actual result</dt><dd className="whitespace-pre-wrap break-words">{item.actualResult}</dd></div>
+        <div><dt className="font-medium">Test input</dt><dd className="whitespace-pre-wrap break-words">{input ? formatCredentialsForDisplay(input) : "No test data supplied."}</dd></div>
+        <div><dt className="font-medium">Expected result</dt><dd className="whitespace-pre-wrap break-words">{formatCredentialsForDisplay(expected)}</dd></div>
+        <div><dt className="font-medium">Actual result</dt><dd className="whitespace-pre-wrap break-words">{formatCredentialsForDisplay(item.actualResult)}</dd></div>
       </dl>
-      {item.remarks && <p>{item.remarks}</p>}
+      {item.remarks && <p>{formatCredentialsForDisplay(item.remarks)}</p>}
       {editUrl && <Link href={editUrl} className="underline">Edit Case Instructions</Link>}
       {item.status !== "PASS" && item.status !== "SKIPPED" && (onClassify ? <label className="block">Failure classification <select className="rounded border bg-background p-2" value={category ?? ""} onChange={event => onClassify(event.target.value)}>
         <option value="" disabled>Select category</option>{failureCategories.map(option => <option key={option}>{option}</option>)}
