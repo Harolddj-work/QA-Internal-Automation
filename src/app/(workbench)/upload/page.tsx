@@ -3,18 +3,20 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { PageContainer, PageHeader } from "@/components/layout/page-container";
 import { Button } from "@/components/ui/button";
-import { WorkbookUploadWorkbench } from "@/features/upload/workbook-upload-workbench";
+import { QaCaseLibrary } from "@/features/projects/qa-case-library";
 import { APP_ROUTES } from "@/lib/constants";
 import { requireUser } from "@/lib/supabase/require-user";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import type { LibraryCase, QaReviewCase } from "@/services/projects/qa-workflow";
 
 export const metadata: Metadata = {
-  title: "Upload Workbook",
+  title: "Workbook & Test Cases",
 };
 
 type UploadPageProps = {
   searchParams: Promise<{
     projectId?: string;
+    edit?: string;
   }>;
 };
 
@@ -41,11 +43,40 @@ export default async function UploadPage({
     (project) => project.id === params.projectId,
   );
 
+  let projectCases: LibraryCase[] = [];
+  let canEdit = false;
+  const initialOutcomes: Record<string, { status: QaReviewCase["status"]; runId: string | null }> = {};
+  let loadError = false;
+
+  if (selectedProject) {
+    const [casesRes, membershipRes, snapshotRes] = await Promise.all([
+      supabase
+        .from("qa_case_library")
+        .select("id,case_key,current_version,retired,content")
+        .eq("project_id", selectedProject.id)
+        .order("case_key"),
+      supabase.rpc("qa_project_member", { project: selectedProject.id }),
+      supabase.rpc("qa_project_review_snapshot", { project: selectedProject.id }),
+    ]);
+
+    if (casesRes.error || membershipRes.error) {
+      loadError = true;
+    } else {
+      projectCases = (casesRes.data ?? []) as LibraryCase[];
+      canEdit = membershipRes.data === true;
+      if (!snapshotRes.error && Array.isArray(snapshotRes.data)) {
+        for (const row of snapshotRes.data as QaReviewCase[]) {
+          initialOutcomes[row.caseId] = { status: row.status, runId: row.runId };
+        }
+      }
+    }
+  }
+
   return (
     <PageContainer className="space-y-8">
       <PageHeader
-        title="Upload Test Cases"
-        description="Import your Excel or CSV workbook, review readiness and validation details, and prepare eligible cases for browser testing."
+        title="Workbook & Test Cases"
+        description="Upload your Excel workbook, edit test cases directly, filter by file, worksheet, or status, retire or delete cases, and prepare or run browser tests inline."
         actions={
           <Button variant="outline" size="sm" asChild>
             <Link href={APP_ROUTES.dashboard}>
@@ -65,8 +96,7 @@ export default async function UploadPage({
         </h2>
 
         <p className="text-sm text-muted-foreground">
-          Choose the project where your automation results
-          will be recorded.
+          Choose the project where your workbook test cases and automation results will be saved.
         </p>
 
         {error ? (
@@ -108,13 +138,23 @@ export default async function UploadPage({
       </div>
 
       {selectedProject ? (
-        <WorkbookUploadWorkbench
-          key={selectedProject.id}
-          projectId={selectedProject.id}
-        />
+        loadError ? (
+          <p className="text-sm text-red-500">
+            Unable to load the project workbook and test cases.
+          </p>
+        ) : (
+          <QaCaseLibrary
+            key={selectedProject.id}
+            projectId={selectedProject.id}
+            cases={projectCases}
+            canEdit={canEdit}
+            initialCaseId={params.edit}
+            initialOutcomes={initialOutcomes}
+          />
+        )
       ) : (
         <p className="text-sm text-muted-foreground">
-          Select a project to begin uploading test cases.
+          Select a project to upload workbooks and manage test cases.
         </p>
       )}
     </PageContainer>
