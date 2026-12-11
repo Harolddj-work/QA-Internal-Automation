@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QA Workbench feature guide and testing checklist</title>
+  <style>
+    :root { color-scheme: light; --ink: #163030; --secondary: #435e5e; --teal: #006653; --line: #cbdcda; --bg: #f4f8f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.55 system-ui, sans-serif; }
+    .wrap { width: min(100% - 2rem, 57rem); margin-inline: auto; }
+    header { background: #102e2c; color: white; padding: clamp(2rem, 7vw, 4rem) 0 2.1rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3.7rem); line-height: 1.07; max-width: 19ch; margin: 0; letter-spacing: -.035em; }
+    header p { color: #d0ebe5; max-width: 52ch; margin-bottom: 0; }
+    h2 { font-size: 1.75rem; margin: 0 0 .7rem; line-height: 1.2; }
+    h3 { font-size: 1.16rem; margin: 0 0 .8rem; }
+    a { color: var(--teal); text-underline-offset: .16em; }
+    :focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+    .jump, .section-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+    .jump { border-bottom: 1px solid var(--line); padding: 1rem 0; font-weight: 700; }
+    .section-links { font-size: .9rem; padding-bottom: .65rem; }
+    .part { margin-block: 2.25rem; }
+    .group { background: #fff; border: 1px solid var(--line); border-radius: .8rem; padding: clamp(.8rem, 3vw, 1.25rem); margin-top: 1rem; scroll-margin-top: 1rem; }
+    .features { margin: 0; padding-left: 1.25rem; }
+    .features li + li { margin-top: .7rem; }
+    .features li, .intro { color: var(--secondary); }
+    .features strong { color: var(--ink); }
+    .checks { list-style: none; padding: 0; margin: 0; }
+    .checks li + li { border-top: 1px solid var(--line); }
+    .checks label { display: grid; grid-template-columns: 1.1rem minmax(0, 1fr); gap: .7rem; align-items: start; padding: .66rem 0; cursor: pointer; }
+    .checks input { margin: .29rem 0 0; inline-size: 1.05rem; block-size: 1.05rem; accent-color: var(--teal); }
+    .expected { display: block; color: var(--secondary); margin-top: .15rem; }
+    footer { border-top: 1px solid var(--line); padding: 1rem 0 2rem; }
+    @media print {
+      body, header, .group { background: white; color: #111; }
+      header { padding: 0; }
+      header p, .intro, .expected, .features li { color: #333; }
+      nav, footer { display: none; }
+      .part { margin-block: 1.25rem; }
+      .group { border: 0; padding-inline: 0; }
+      h2, h3 { break-after: avoid; }
+      li { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header><div class="wrap">
+    <h1>QA Workbench feature guide and testing checklist</h1>
+    <p>Follow the workbench from the first employee invitation through test execution, review, and certification.</p>
+  </div></header>
+  <main class="wrap">
+    <nav class="jump" aria-label="Report sections">
+      <a href="#feature-guide">Feature guide</a>
+      <a href="#testing-checklist">Testing checklist</a>
+    </nav>
+    <section class="part" id="feature-guide" aria-labelledby="guide-title">
+      <h2 id="guide-title">Feature guide</h2>
+      <nav class="section-links" aria-label="Feature topics">
+      <a href="#accounts-features">Accounts and access</a>
+      <a href="#projects-features">Projects and test cases</a>
+      <a href="#execution-features">Execution, results, and evidence</a>
+      <a href="#review-features">Review and certification</a>
+      <a href="#audit-features">Activity, audit, and retention</a>
+      </nav>
+      <section class="group" id="accounts-features">
+        <h3>Accounts and access</h3>
+        <ul class="features">
+          <li><strong>Employee invitation.</strong> A system admin opens Admin → Invite Employee, enters the company email and optional display name, and submits. The user sets their password from the email or signs in with the temporary password and changes it immediately. Admin can resend an invitation, activate or deactivate accounts, and manage roles.</li>
+          <li><strong>Roles.</strong> QA works in projects they own or belong to. QA Senior reviews eligible project submissions. QA Manager can view evidence across projects and release certification. System admins manage accounts and access and can view evidence across projects. Certification requires the QA Manager role.</li>
+          <li><strong>Account settings.</strong> Users can see their email and QA role, change their display name and password, pick a theme for the current browser, and sign out.</li>
+        </ul>
+      </section>
+      <section class="group" id="projects-features">
+        <h3>Projects and test cases</h3>
+        <ul class="features">
+          <li><strong>Project access.</strong> Create a project with a name and optional description. Use Created, Shared, or All where available, and filter by name, owner, or creation date. The owner or an admin can manage members and assign a QA Senior in one step. A Senior is optional at creation and required when submitting.</li>
+          <li><strong>Case library.</strong> Create cases manually or import an .xlsx into the project. Edits and changed imports with matching case IDs create new versions. Version History keeps earlier content. Drafts stay out of execution. Retire excludes a case from new runs and review snapshots. Unretire makes it available again.</li>
+          <li><strong>Preparation and matching.</strong> Prepare Test Cases reports missing instructions, credential flags, and unsupported steps. The editor supports Exact, Contains, Keyword, Regex, and optional Semantic matching for supported checks, plus per-assertion overrides. Use an optional login dependency group or skip reason when needed.</li>
+        </ul>
+      </section>
+      <section class="group" id="execution-features">
+        <h3>Execution, results, and evidence</h3>
+        <ul class="features">
+          <li><strong>Background runs.</strong> Run one case, selected cases, or all ready cases. The worker uses the case versions captured at queue time. Open or reopen the run through Project Activity.</li>
+          <li><strong>2FA and case outcomes.</strong> The run page waits up to two minutes for a code when needed. A timed-out login can block dependent cases while independent cases continue. Case results distinguish Passed, Failed, Flaky, Execution error, Skipped, and Blocked. Reviews also show Not yet tested.</li>
+          <li><strong>Evidence, retry, and export.</strong> Expand a result to inspect input, expected and actual results, attempt history, and any screenshots. Click a screenshot to enlarge it on the same page. Eligible outcomes can be classified as Product, Test, Automation, Environment, Data, or AI Variance. Rerun Failed creates a linked run. Download Excel Results exports the run workbook.</li>
+          <li><strong>Workbook Preview.</strong> The separate workbook-first workflow supports preview, worksheet selection, and column mapping. Browser preparation and execution from that screen use an .xlsx workbook. Use the case library import to store versions.</li>
+        </ul>
+      </section>
+      <section class="group" id="review-features">
+        <h3>Review and certification</h3>
+        <ul class="features">
+          <li><strong>Whole-project submission.</strong> Send Project to QA Senior captures every active case at its current version and its latest matching completed result. QA confirms an incomplete submission. Only one project review can be open at a time. Cases changed afterward appear in a fresh submission after return or certification.</li>
+          <li><strong>Senior review.</strong> The assigned Senior claims the project and can return it to QA with a reason or send it to the Manager. Unrun, flaky, and skipped cases require a Senior note. Failed, blocked, or errored cases must be resolved before handoff.</li>
+          <li><strong>Manager certification.</strong> The Manager opens the queue, reviews the evidence, and either returns the project to QA or releases certification. An all-pass snapshot becomes Certified. A snapshot with unrun, flaky, or skipped cases can become Certified with exceptions after the Manager records a reason for each.</li>
+          <li><strong>Certification history and PDF.</strong> Each release records the Manager, time, and original case outcomes. Recertification creates a separate record containing all cases active in the new snapshot. Earlier certificates remain in history. Print or Save PDF opens the browser print dialog.</li>
+        </ul>
+      </section>
+      <section class="group" id="audit-features">
+        <h3>Activity, audit, and retention</h3>
+        <ul class="features">
+          <li><strong>Activity and usage.</strong> Project Activity lists runs and preparation activity. Project Progress and Review History show the stage and handoff events. Token Usage shows recorded requests, tokens, and any available cost estimate.</li>
+          <li><strong>Audit and cleanup.</strong> Admin can view recent administrative events. The system also audits project membership, reviewer assignment, review decisions, and classifications. The worker prunes operational logs older than 90 days. A daily database cleanup can also run where configured. Review and evidence records have separate lifecycles.</li>
+        </ul>
+      </section>
+    </section>
+    <section class="part" id="testing-checklist" aria-labelledby="checklist-title">
+      <h2 id="checklist-title">Testing checklist (28 checks)</h2>
+      <p class="intro">Use a test project and separate Admin, QA, QA Senior, and QA Manager accounts. Start with QA as the project owner and the Senior outside the project. Check a box when the expected result is verified. For a failed or blocked check, record the role, steps, actual result, and a screenshot or run ID in your test notes.</p>
+      <nav class="section-links" aria-label="Checklist topics">
+      <a href="#accounts-checks">Accounts and access</a>
+      <a href="#projects-checks">Projects and test cases</a>
+      <a href="#execution-checks">Execution, results, and evidence</a>
+      <a href="#review-checks">Review and certification</a>
+      <a href="#audit-checks">Activity, audit, and retention</a>
+      </nav>
+      <section class="group" id="accounts-checks">
+        <h3>Accounts and access</h3>
+        <ul class="checks">
+          <li><label><input type="checkbox" aria-describedby="accounts-expected-1"><span><strong>Invite and set up an employee</strong><span class="expected" id="accounts-expected-1">The invitation arrives, the account appears in Employee Accounts, and the employee reaches the Dashboard after setting a password.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="accounts-expected-2"><span><strong>Try temporary-password sign-in and Resend Invite</strong><span class="expected" id="accounts-expected-2">The temporary password requires a change before granting access. A replacement setup email allows the employee to complete setup.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="accounts-expected-3"><span><strong>Verify role-based navigation</strong><span class="expected" id="accounts-expected-3">The Senior sees Review Queue, the Manager sees QA Manager Queue, and the system admin sees Admin.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="accounts-expected-4"><span><strong>Deactivate and reactivate a test account</strong><span class="expected" id="accounts-expected-4">The user loses workbench access when deactivated and regains it after activation.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="accounts-expected-5"><span><strong>Verify settings</strong><span class="expected" id="accounts-expected-5">Check the displayed email and role, change the name and password, and refresh to confirm the selected theme is retained.</span></span></label></li>
+        </ul>
+      </section>
+      <section class="group" id="projects-checks">
+        <h3>Projects and test cases</h3>
+        <ul class="checks">
+          <li><label><input type="checkbox" aria-describedby="projects-expected-1"><span><strong>Create a project and verify access</strong><span class="expected" id="projects-expected-1">Create it without a Senior, find it using search and filters, add a teammate, and confirm it appears under Shared. An unrelated QA account cannot open the project or its evidence.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="projects-expected-2"><span><strong>Assign a Senior who has no existing membership</strong><span class="expected" id="projects-expected-2">Save the assignment and confirm the Senior can open the project. A QA Manager can view evidence on projects outside their own membership.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="projects-expected-3"><span><strong>Create and edit a manual case</strong><span class="expected" id="projects-expected-3">Both versions appear in Version History with their corresponding instructions.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="projects-expected-4"><span><strong>Import and prepare an Excel workbook</strong><span class="expected" id="projects-expected-4">A new ID creates a case and a changed existing ID creates a version. Preparation explains incomplete instructions and flags a dummy inline credential for cleanup. The dummy value is masked.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="projects-expected-5"><span><strong>Test draft, retire, and restore</strong><span class="expected" id="projects-expected-5">Drafts and retired cases stay out of new runs. Retired cases stay out of new review snapshots. Unretire restores the case with its history intact.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="projects-expected-6"><span><strong>Exercise matching methods</strong><span class="expected" id="projects-expected-6">Check known matches and mismatches for Exact, Contains, Keyword, and Regex, including a per-assertion override. Check Semantic if enabled.</span></span></label></li>
+        </ul>
+      </section>
+      <section class="group" id="execution-checks">
+        <h3>Execution, results, and evidence</h3>
+        <ul class="checks">
+          <li><label><input type="checkbox" aria-describedby="execution-expected-1"><span><strong>Run one case, selected cases, and all ready cases</strong><span class="expected" id="execution-expected-1">The recorded IDs and versions match the selection. The run continues when you leave and appears in Project Activity.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="execution-expected-2"><span><strong>Test successful and expired 2FA</strong><span class="expected" id="execution-expected-2">A valid code resumes the run. In a separate run, a timeout can block dependent cases while independent cases continue.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="execution-expected-3"><span><strong>Compare outcome counts with the workbook</strong><span class="expected" id="execution-expected-3">A failed assertion and a browser error have distinct case labels. Totals on the run page match the case rows and Excel results.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="execution-expected-4"><span><strong>Inspect evidence and screenshots</strong><span class="expected" id="execution-expected-4">The case shows its inputs, results, and attempt details. Captured screenshots open in a popup. A failure before capture still shows the recorded reason when available.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="execution-expected-5"><span><strong>Classify and rerun a failure</strong><span class="expected" id="execution-expected-5">The classification survives refresh. Rerun Failed includes the failed cases and links to the original run.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="execution-expected-6"><span><strong>Try Workbook Preview</strong><span class="expected" id="execution-expected-6">Sheet selection and mapping work. An .xlsx can be prepared and run from this screen.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="execution-expected-7"><span><strong>Run the 50-case pilot</strong><span class="expected" id="execution-expected-7">Compare selected cases, recorded results, totals, and the Excel output for the same run.</span></span></label></li>
+        </ul>
+      </section>
+      <section class="group" id="review-checks">
+        <h3>Review and certification</h3>
+        <ul class="checks">
+          <li><label><input type="checkbox" aria-describedby="review-expected-1"><span><strong>Submit the whole project</strong><span class="expected" id="review-expected-1">Submission requires an eligible assigned Senior. Unrun cases prompt for confirmation. The assigned Senior sees the review, and the submitter cannot review it.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-2"><span><strong>Add a case during an open review</strong><span class="expected" id="review-expected-2">The open review keeps its original case list and prevents a second submission. After Return to QA and resubmission, the new case appears.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-3"><span><strong>Test the Senior handoff</strong><span class="expected" id="review-expected-3">The Senior can claim the review. Unrun, flaky, or skipped cases need a note. Failed, blocked, or errored cases prevent sending it to the Manager.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-4"><span><strong>Release an all-pass certificate</strong><span class="expected" id="review-expected-4">The Manager can choose Release Certification and the record shows Certified, the Manager’s name, and the release time.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-5"><span><strong>Release certification with exceptions</strong><span class="expected" id="review-expected-5">The Manager must give a reason for each exception. The report retains the original case outcomes and the entered reasons.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-6"><span><strong>Return a project from the Manager queue</strong><span class="expected" id="review-expected-6">The return requires a reason, removes the open Manager item, and allows QA to submit updated results.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-7"><span><strong>Certify the same project again</strong><span class="expected" id="review-expected-7">The second certificate includes the new snapshot and any cases still active from the first. The first certificate keeps its original outcomes.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="review-expected-8"><span><strong>Save the report as PDF</strong><span class="expected" id="review-expected-8">The saved PDF includes the case outcomes, Manager name, release time, and any exception reasons.</span></span></label></li>
+        </ul>
+      </section>
+      <section class="group" id="audit-checks">
+        <h3>Activity, audit, and retention</h3>
+        <ul class="checks">
+          <li><label><input type="checkbox" aria-describedby="audit-expected-1"><span><strong>Check activity and audit records</strong><span class="expected" id="audit-expected-1">Verify that a run appears in Project Activity, an administrative change appears in Recent Audit Logs, and a review return shows who returned it and why.</span></span></label></li>
+          <li><label><input type="checkbox" aria-describedby="audit-expected-2"><span><strong>Check 90-day retention</strong><span class="expected" id="audit-expected-2">Check the operational logs for overdue rows. To verify deletion itself, use a disposable database with an expired and a recent test row. Cleanup should remove the expired row and leave the recent one.</span></span></label></li>
+        </ul>
+      </section>
+    </section>
+  </main>
+  <footer class="wrap"><a href="#feature-guide">Back to the feature guide</a></footer>
+</body>
+</html>
