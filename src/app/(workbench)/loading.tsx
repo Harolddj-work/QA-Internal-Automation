@@ -1,5 +1,5 @@
-import { PageContainer } from "@/components/layout/page-container";
-import { Skeleton } from "@/components/ui/skeleton";
+import { PageContainer } from "@/shared/components/layout/page-container";
+import { Skeleton } from "@/shared/components/ui/skeleton";
 
 export default function WorkbenchLoading() {
   return (

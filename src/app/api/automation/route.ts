@@ -16,19 +16,19 @@ import {
   buildUserScopedArtifactBase,
   isValidUuid,
   verifyWorkbookOwnership,
-} from "@/lib/supabase/api-auth-core";
+} from "@/infrastructure/supabase/api-auth-core";
 
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import {
   registerAutomationInteraction,
   unregisterAutomationInteraction,
-} from "@/services/upload/automation-interactions";
-import { TWO_FACTOR_TIMEOUT_MS } from "@/services/upload/auth-requirements";
-import { getZendeskOAuthSessionToken } from "@/services/upload/zendesk-oauth-store";
-import { runWorkerCommand } from "@/services/upload/worker-command";
-import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
-import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
+} from "@/modules/automation/services/automation-interactions";
+import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
+import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
+import { runWorkerCommand } from "@/modules/automation/services/worker-command";
+import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
+import { requireWorkbookProject, safeWorkbookName } from "@/modules/workbooks/services/workbook-project";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 
 export const runtime = "nodejs";

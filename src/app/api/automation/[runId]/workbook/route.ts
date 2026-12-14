@@ -1,10 +1,10 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { isValidAutomationRunId } from "@/services/upload/automation-artifacts";
-import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
-import { redirectToQaArtifact } from "@/services/projects/qa-artifacts";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { isValidAutomationRunId } from "@/modules/automation/services/automation-artifacts";
+import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
+import { redirectToQaArtifact } from "@/modules/automation/services/qa-artifacts";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 
 export const runtime = "nodejs";
 

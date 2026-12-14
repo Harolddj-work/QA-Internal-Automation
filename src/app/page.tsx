@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
-import { APP_ROUTES } from "@/lib/constants";
-import { getVerifiedUserContext } from "@/lib/supabase/require-user";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { getVerifiedUserContext } from "@/infrastructure/supabase/require-user";
 
 export default async function RootPage() {
   const authContext = await getVerifiedUserContext();

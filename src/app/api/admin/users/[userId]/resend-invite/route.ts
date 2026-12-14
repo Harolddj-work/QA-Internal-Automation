@@ -1,11 +1,11 @@
-import { getConfiguredInviteRedirectUrl } from "@/lib/env";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { recordAdminAuditEvents } from "@/lib/supabase/admin-audit";
+import { getConfiguredInviteRedirectUrl } from "@/config/env";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { recordAdminAuditEvents } from "@/infrastructure/supabase/admin-audit";
 import {
   executeResendInvite,
   type AdminUserProfileRecord,
-} from "@/lib/supabase/admin-users-core";
-import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
+} from "@/infrastructure/supabase/admin-users-core";
+import { requireApiAdminUser } from "@/infrastructure/supabase/require-api-user";
 
 export const runtime = "nodejs";
 

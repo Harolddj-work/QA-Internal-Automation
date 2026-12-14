@@ -1,16 +1,16 @@
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { isRecord, parseCaseContent, type LibraryCase } from "@/services/projects/qa-workflow";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { isRecord, parseCaseContent, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
 import {
   prepareCaseWorkbookFromExcel,
   resolveExcelImportConflicts,
-} from "@/services/projects/qa-case-import";
+} from "@/modules/test-cases/services/qa-case-import";
 import {
   collectVaultTokenIdsFromFields,
   redactSecretValuesInText,
   type ExtractedCredential,
-} from "@/services/projects/qa-credentials";
+} from "@/infrastructure/security/qa-credentials";
 import {
   extractCredentialsFromCaseContent,
   fetchDecryptedCredentials,
@@ -18,10 +18,10 @@ import {
   linkVaultCredentialsToCase,
   rollbackVaultCredentials,
   storeVaultCredentials,
-} from "@/services/projects/qa-credential-vault";
-import { executeQaRunDirectly } from "@/services/projects/qa-direct-runner";
-import { prepareLibraryCases } from "@/services/projects/qa-preparation";
-import { getZendeskOAuthSessionToken } from "@/services/upload/zendesk-oauth-store";
+} from "@/infrastructure/security/qa-credential-vault";
+import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
+import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
+import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;

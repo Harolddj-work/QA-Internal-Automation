@@ -1,192 +1,737 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { HISTORY_PAGE_SIZE, HistoryList, HistoryPageLinks, historyTimestamp, readHistoryPage } from "@/components/layout/history-list";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { StatusBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ProjectForm } from "@/features/projects/project-form";
-import { ProjectActivityDialog } from "@/features/projects/project-activity-dialog";
-import { QaProjectReview } from "@/features/projects/qa-project-review";
-import { APP_ROUTES } from "@/lib/constants";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { reviewStatusLabels, type QaProjectReviewEvent, type QaReviewCase } from "@/services/projects/qa-workflow";
+import {
+  ArrowRight,
+  ClipboardCheck,
+  Download,
+  ExternalLink,
+  History,
+  Sparkles,
+  Users,
+} from "lucide-react";
+import { PageContainer } from "@/shared/components/layout/page-container";
+import {
+  HISTORY_PAGE_SIZE,
+  HistoryPageLinks,
+  historyTimestamp,
+  readHistoryPage,
+} from "@/shared/components/layout/history-list";
+import { Alert, AlertDescription } from "@/shared/components/ui/alert";
+import { Badge, StatusBadge } from "@/shared/components/ui/badge";
+import { Button } from "@/shared/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
+import { EmptyState } from "@/shared/components/ui/empty-state";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/components/ui/table";
+import { ProjectMembersPanel } from "@/modules/projects/components/project-members-panel";
+import { ProjectActivityDialog } from "@/modules/projects/components/project-activity-dialog";
+import {
+  ProjectReviewHistoryCard,
+  QaProjectReview,
+} from "@/modules/reviews/components/qa-project-review";
+import type { QaWorkflowStatus } from "@/shared/constants/constants";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import {
+  reviewStatusLabels,
+  type QaProjectReviewEvent,
+  type QaReviewCase,
+} from "@/modules/reviews/services/qa-workflow";
 
 export const metadata: Metadata = { title: "Project Details" };
 
-const formatCost = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const formatCost = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
 
-export default async function ProjectPage({ params, searchParams }: {
+type ProjectTab = "overview" | "runs" | "reviews" | "access";
+
+function mapReviewStatusBadge(status: string): QaWorkflowStatus {
+  if (status === "certified" || status === "certified_with_exceptions") {
+    return "CERTIFIED";
+  }
+  if (status === "approved" || status === "in_review") {
+    return "IN_REVIEW";
+  }
+  if (status === "returned") {
+    return "RETURNED";
+  }
+  return "AWAITING_REVIEW";
+}
+
+function readProjectTab(value: string | string[] | undefined): ProjectTab {
+  if (value === "runs" || value === "reviews" || value === "access") {
+    return value;
+  }
+  return "overview";
+}
+
+export default async function ProjectPage({
+  params,
+  searchParams,
+}: {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ page?: string | string[]; reviewPage?: string | string[] }>;
+  searchParams: Promise<{
+    tab?: string | string[];
+    page?: string | string[];
+    reviewPage?: string | string[];
+  }>;
 }) {
   const { profile } = await requireUser();
   const { projectId } = await params;
   if (!isValidUuid(projectId)) notFound();
 
   const supabase = await createSupabaseServerClient();
-  const { data: project, error: projectError } = await supabase.from("projects")
-    .select("name, description, user_id, created_at").eq("id", projectId).maybeSingle();
+  const { data: project, error: projectError } = await supabase
+    .from("projects")
+    .select("name, description, user_id, created_at")
+    .eq("id", projectId)
+    .maybeSingle();
   if (projectError) throw new Error("Unable to load the workbook project.");
   if (!project) notFound();
 
   const query = await searchParams;
+  const activeTab = readProjectTab(query.tab);
   const page = readHistoryPage(query.page);
   const reviewPage = readHistoryPage(query.reviewPage);
   const start = (page - 1) * HISTORY_PAGE_SIZE;
-  const historyHref = (activityPage: number, nextReviewPage: number) => {
+
+  const historyHref = (
+    tab: ProjectTab,
+    activityPage: number,
+    nextReviewPage: number,
+  ) => {
     const search = new URLSearchParams();
+    if (tab !== "overview") search.set("tab", tab);
     if (activityPage > 1) search.set("page", String(activityPage));
     if (nextReviewPage > 1) search.set("reviewPage", String(nextReviewPage));
     return `${APP_ROUTES.projects}/${projectId}${search.size ? `?${search}` : ""}`;
   };
+
   const [history, usage, people, reviews] = await Promise.all([
-    supabase.from("project_activity").select("*", { count: "exact" })
-      .eq("project_id", projectId).order("created_at", { ascending: false }).order("id").order("activity")
+    supabase
+      .from("project_activity")
+      .select("*", { count: "exact" })
+      .eq("project_id", projectId)
+      .order("created_at", { ascending: false })
+      .order("id")
+      .order("activity")
       .range(start, start + HISTORY_PAGE_SIZE - 1),
-    supabase.from("project_ai_usage_by_activity").select("*").eq("project_id", projectId).order("activity"),
+    supabase
+      .from("project_ai_usage_by_activity")
+      .select("*")
+      .eq("project_id", projectId)
+      .order("activity"),
     supabase.rpc("project_people", { target_project: projectId }),
-    supabase.from("qa_reviews").select("id,status,submitted_at,manager_name,certified_at", { count: "exact" })
-      .eq("project_id", projectId).order("submitted_at", { ascending: false }).order("id")
-      .range((reviewPage - 1) * HISTORY_PAGE_SIZE, reviewPage * HISTORY_PAGE_SIZE - 1),
+    supabase
+      .from("qa_reviews")
+      .select("id,status,submitted_at,manager_name,certified_at", {
+        count: "exact",
+      })
+      .eq("project_id", projectId)
+      .order("submitted_at", { ascending: false })
+      .order("id")
+      .range(
+        (reviewPage - 1) * HISTORY_PAGE_SIZE,
+        reviewPage * HISTORY_PAGE_SIZE - 1,
+      ),
   ]);
-  const runIds = (history.data ?? []).filter(entry => entry.activity === "Automation run").map(entry => entry.id);
-  const jobs = runIds.length ? await supabase.from("qa_jobs").select("run_id").in("run_id", runIds) : null;
-  const managedRuns = new Set((jobs?.data ?? []).map(job => job.run_id));
-  const roster: Array<{ id: string; email: string; display_name: string | null; is_owner: boolean }> = people.data ?? [];
-  const members = roster.filter((person) => !person.is_owner);
-  const canManage = project.user_id === profile.id || profile.role === "admin";
-  const [currentReview, snapshot, assignment, seniorOptions, seniorCandidates, events, membership] = await Promise.all([
-    supabase.from("qa_reviews").select("id,status,submitted_by").eq("project_id", projectId).is("root_run_id", null)
-      .order("submitted_at", { ascending: false }).order("id", { ascending: false }).limit(1).maybeSingle(),
+
+  const runIds = (history.data ?? [])
+    .filter((entry) => entry.activity === "Automation run")
+    .map((entry) => entry.id);
+  const jobs = runIds.length
+    ? await supabase.from("qa_jobs").select("run_id").in("run_id", runIds)
+    : null;
+  const managedRuns = new Set((jobs?.data ?? []).map((job) => job.run_id));
+
+  const roster: Array<{
+    id: string;
+    email: string;
+    display_name: string | null;
+    is_owner: boolean;
+  }> = people.data ?? [];
+  const canManage =
+    project.user_id === profile.id || profile.role === "admin";
+
+  const [
+    currentReview,
+    snapshot,
+    assignment,
+    seniorOptions,
+    seniorCandidates,
+    events,
+    membership,
+  ] = await Promise.all([
+    supabase
+      .from("qa_reviews")
+      .select("id,status,submitted_by,decision_note")
+      .eq("project_id", projectId)
+      .is("root_run_id", null)
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
     supabase.rpc("qa_project_review_snapshot", { project: projectId }),
-    supabase.from("projects").select("qa_senior_id").eq("id", projectId).maybeSingle(),
+    supabase
+      .from("projects")
+      .select("qa_senior_id")
+      .eq("id", projectId)
+      .maybeSingle(),
     supabase.rpc("qa_project_seniors", { project: projectId }),
-    canManage ? supabase.rpc("qa_project_senior_candidates", { project: projectId }) : null,
+    canManage
+      ? supabase.rpc("qa_project_senior_candidates", { project: projectId })
+      : null,
     supabase.rpc("qa_project_review_events", { project: projectId }),
     supabase.rpc("qa_project_member", { project: projectId }),
   ]);
-  const workflowError = [currentReview, snapshot, assignment, seniorOptions, seniorCandidates, events, membership].find(result => result?.error)?.error;
-  const totals = (usage.data ?? []).reduce((sum, row) => ({
-    requests: sum.requests + Number(row.requests),
-    tokens: sum.tokens + Number(row.total_tokens),
-    cost: row.estimated_cost_usd === null ? sum.cost : (sum.cost ?? 0) + Number(row.estimated_cost_usd),
-    unpriced: sum.unpriced + Number(row.unpriced_requests),
-  }), { requests: 0, tokens: 0, cost: null as number | null, unpriced: 0 });
 
-  const projectContent = (
-    <>
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader><CardTitle>Project Details</CardTitle></CardHeader>
-          <CardContent className="space-y-4 text-sm">
-            <p className="whitespace-pre-wrap break-words">{project.description || "No description."}</p>
-            <dl className="space-y-1">
-              <dt className="text-[var(--text-muted)]">Created (UTC)</dt>
-              <dd>{historyTimestamp(project.created_at)}</dd>
-            </dl>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex-row items-center justify-between gap-3">
-            <CardTitle>Project Access</CardTitle>
-            {canManage && !people.error ? <Button variant="outline" size="sm" asChild><a href="#manage-access">Manage Access</a></Button> : null}
-          </CardHeader>
-          <CardContent className="text-sm">
-            {people.error ? <p>Unable to load project members.</p> : (
-              <ul className="divide-y divide-[var(--border-subtle)]">
-                {roster.map((person) => <li key={person.id} className="flex items-start justify-between gap-3 py-2">
-                  <div className="min-w-0 break-words">
-                    <p className="font-medium">{person.display_name || person.email}</p>
-                    {person.display_name ? <p className="text-xs text-[var(--text-muted)]">{person.email}</p> : null}
-                  </div>
-                  <span className="text-xs text-[var(--text-secondary)]">{person.is_owner ? "Owner" : "Member"}</span>
-                </li>)}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-      {usage.error ? <Alert variant="destructive"><AlertDescription>Unable to load project token usage.</AlertDescription></Alert> : (
-        <Card>
-          <CardHeader><CardTitle>Token Usage</CardTitle></CardHeader>
-          <CardContent className="space-y-4">
-            <dl className="grid gap-4 text-sm sm:grid-cols-3">
-              <div><dt className="text-[var(--text-muted)]">Total tokens</dt><dd className="text-lg font-semibold">{totals.tokens.toLocaleString()}</dd></div>
-              <div><dt className="text-[var(--text-muted)]">AI requests</dt><dd className="text-lg font-semibold">{totals.requests.toLocaleString()}</dd></div>
-              <div><dt className="text-[var(--text-muted)]">Estimated cost</dt><dd className="text-lg font-semibold">
-                {totals.cost === null ? (totals.unpriced ? "Rate unavailable" : "—") : formatCost.format(totals.cost)}
-                {totals.cost !== null && totals.unpriced ? " (partial)" : ""}
-              </dd></div>
-            </dl>
-            {usage.data?.length ? <ul className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-sm">
-              {usage.data.map((row) => <li key={row.activity} className="flex justify-between gap-3 py-2">
-                <span>{row.activity}</span><span>{Number(row.total_tokens).toLocaleString()} tokens</span>
-              </li>)}
-            </ul> : null}
-          </CardContent>
-        </Card>
-      )}
-      {history.error ? <Alert variant="destructive"><AlertDescription>Unable to load project activity.</AlertDescription></Alert> : (
-        <HistoryList title="Project Activity" columns={["Workbook", "Activity", "Date (UTC)", "Status", "Cases", "Results", "Details"]}
-          empty="No activity on this page."
-          rows={(history.data ?? []).map((entry) => ({ id: `${entry.activity}:${entry.id}`, cells: [
-            entry.workbook_name ?? "—",
-            entry.activity,
-            historyTimestamp(entry.created_at),
-            <StatusBadge key="status" status={entry.status} />,
-            entry.total_cases ?? "—",
-            entry.ready_cases !== null ? `${entry.ready_cases} ready`
-              : entry.status === "COMPLETED" && entry.activity === "Automation run" ? (
-                <div key="results" className="space-y-1">
-                  <p>{entry.passed_cases} passed · {entry.failed_cases} failed · {entry.flaky_cases} flaky · {entry.cannot_run_cases} unable to run</p>
-                  {entry.output_file_name ? <a className="text-[var(--gold-primary)] hover:underline" href={`/api/automation/${entry.id}/workbook`}>Download Workbook</a> : null}
-                </div>
-              ) : "—",
-            managedRuns.has(entry.id) ? <Link key="details" className="underline" href={`/projects/${projectId}/runs/${entry.id}`}>Open Test Run</Link>
-              : <ProjectActivityDialog key="details" projectId={projectId} activityId={entry.id}
-                kind={entry.activity === "Automation run" ? "run" : "preparation"} workbookName={entry.workbook_name} />,
-          ] }))}
-          footer={<HistoryPageLinks page={page} count={history.count ?? 0} href={value => historyHref(value, reviewPage)} />}
-        />
-      )}
-      {reviews.error ? <Alert variant="destructive"><AlertDescription>Unable to load QA reviews.</AlertDescription></Alert> : (
-        <HistoryList title="QA Reviews and Certifications" columns={["Submitted", "Status", "Released by", "Details"]} empty="No QA submissions yet."
-          rows={(reviews.data ?? []).map(item => ({ id: item.id, cells: [historyTimestamp(item.submitted_at), reviewStatusLabels[item.status] ?? item.status,
-            item.certified_at ? item.manager_name : "—", <Link key="review" className="underline" href={`/projects/${projectId}/reviews/${item.id}`}>Open Review</Link>], }))}
-          footer={<HistoryPageLinks page={reviewPage} count={reviews.count ?? 0} href={value => historyHref(page, value)} />} />
-      )}
-      {canManage && !people.error ? <section id="manage-access" className="scroll-mt-24">
-        <ProjectForm projectId={projectId} members={members} />
-      </section> : null}
-    </>
+  const workflowError = [
+    currentReview,
+    snapshot,
+    assignment,
+    seniorOptions,
+    seniorCandidates,
+    events,
+    membership,
+  ].find((result) => result?.error)?.error;
+
+  const totals = (usage.data ?? []).reduce(
+    (sum, row) => ({
+      requests: sum.requests + Number(row.requests),
+      tokens: sum.tokens + Number(row.total_tokens),
+      cost:
+        row.estimated_cost_usd === null
+          ? sum.cost
+          : (sum.cost ?? 0) + Number(row.estimated_cost_usd),
+      unpriced: sum.unpriced + Number(row.unpriced_requests),
+    }),
+    { requests: 0, tokens: 0, cost: null as number | null, unpriced: 0 },
   );
 
   return (
-    <PageContainer className="space-y-8">
-      <PageHeader title={project.name} actions={
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" asChild><Link href={APP_ROUTES.projects}>Back to Projects</Link></Button>
-          <Button asChild><Link href={`${APP_ROUTES.projects}/${projectId}/upload`}>Workbook &amp; Test Cases</Link></Button>
+    <PageContainer className="space-y-6 pt-6">
+      {/* Tab 1: Overview */}
+      {activeTab === "overview" ? (
+        <>
+          {workflowError ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {["PGRST202", "PGRST204", "42703", "42883"].includes(
+                  workflowError.code,
+                )
+                  ? "Project-wide review needs the project review database migration. Apply it in Supabase and refresh."
+                  : "Unable to load project review. Refresh to try again."}
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <QaProjectReview
+              projectId={projectId}
+              current={currentReview.data}
+              snapshot={(snapshot.data ?? []) as QaReviewCase[]}
+              assignee={assignment.data?.qa_senior_id ?? null}
+              seniors={seniorOptions.data ?? []}
+              candidates={seniorCandidates?.data ?? []}
+              canSubmit={membership.data === true}
+              canAssign={canManage}
+              viewerId={profile.id}
+            />
+          )}
+
+          {/* Consolidated Project Details + Compact Token Usage */}
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="flex-row items-center justify-between gap-3">
+                <CardTitle className="text-base font-semibold">
+                  Project Details
+                </CardTitle>
+                <Button variant="ghost" size="sm" asChild>
+                  <Link href={`${APP_ROUTES.projects}/${projectId}?tab=access`}>
+                    <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                    {roster.length} {roster.length === 1 ? "member" : "members"}
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-4 text-sm">
+                <p className="whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                  {project.description || "No description provided."}
+                </p>
+                <dl className="grid grid-cols-2 gap-4 border-t border-[var(--border-subtle)]/70 pt-3">
+                  <div>
+                    <dt className="text-xs text-[var(--text-muted)]">
+                      Created (UTC)
+                    </dt>
+                    <dd className="mt-0.5 text-sm font-medium tabular-nums text-[var(--text-primary)]">
+                      {historyTimestamp(project.created_at)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-[var(--text-muted)]">
+                      Quick Action
+                    </dt>
+                    <dd className="mt-0.5">
+                      <Link
+                        href={`${APP_ROUTES.projects}/${projectId}/upload`}
+                        className="inline-flex items-center gap-1 text-sm font-medium text-[var(--link-accent)] hover:text-[var(--link-accent-hover)] hover:underline"
+                      >
+                        Workbook &amp; Test Cases
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
+                    </dd>
+                  </div>
+                </dl>
+              </CardContent>
+            </Card>
+
+            {usage.error ? (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  Unable to load project token usage.
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <Card>
+                <CardHeader className="flex-row items-center justify-between gap-3">
+                  <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                    <Sparkles
+                      className="h-4 w-4 text-[var(--primary)]"
+                      aria-hidden="true"
+                    />
+                    Token Usage
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <dl className="grid gap-3 text-sm sm:grid-cols-3">
+                    <div className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
+                      <dt className="text-xs text-[var(--text-muted)]">
+                        Total tokens
+                      </dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                        {totals.tokens.toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
+                      <dt className="text-xs text-[var(--text-muted)]">
+                        AI requests
+                      </dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                        {totals.requests.toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
+                      <dt className="text-xs text-[var(--text-muted)]">
+                        Estimated cost
+                      </dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                        {totals.cost === null
+                          ? totals.unpriced
+                            ? "Rate unavailable"
+                            : "—"
+                          : formatCost.format(totals.cost)}
+                        {totals.cost !== null && totals.unpriced
+                          ? " (partial)"
+                          : ""}
+                      </dd>
+                    </div>
+                  </dl>
+                  {usage.data?.length ? (
+                    <ul className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-xs">
+                      {usage.data.map((row) => (
+                        <li
+                          key={row.activity}
+                          className="flex justify-between gap-3 py-2 text-[var(--text-secondary)]"
+                        >
+                          <span>{row.activity}</span>
+                          <span className="font-medium tabular-nums text-[var(--text-primary)]">
+                            {Number(row.total_tokens).toLocaleString()} tokens
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </>
+      ) : null}
+
+      {/* Tab 3: Runs & History */}
+      {activeTab === "runs" ? (
+        history.error ? (
+          <Alert variant="destructive">
+            <AlertDescription>Unable to load project activity.</AlertDescription>
+          </Alert>
+        ) : (
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                  <History
+                    className="h-4 w-4 text-[var(--primary)]"
+                    aria-hidden="true"
+                  />
+                  Runs &amp; History
+                </CardTitle>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Execution runs and workbook preparations recorded for this project.
+                </p>
+              </div>
+              {(history.count ?? 0) > 0 ? (
+                <Badge variant="muted" className="tabular-nums">
+                  {(history.count ?? 0).toLocaleString()}{" "}
+                  {(history.count ?? 0) === 1 ? "record" : "records"}
+                </Badge>
+              ) : null}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {(history.data ?? []).length === 0 ? (
+                <EmptyState
+                  icon={<History className="h-5 w-5" aria-hidden="true" />}
+                  title={
+                    page > 1
+                      ? "No activity on this page"
+                      : "No execution history yet"
+                  }
+                  description={
+                    page > 1
+                      ? "Try returning to an earlier page to view recorded runs."
+                      : "Upload a workbook and run test cases to start recording execution history and evidence."
+                  }
+                  action={
+                    page > 1 ? (
+                      <Button variant="outline" size="sm" asChild>
+                        <Link href={historyHref("runs", 1, reviewPage)}>
+                          First
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Button variant="outline" size="sm" asChild>
+                        <Link href={`${APP_ROUTES.projects}/${projectId}/upload`}>
+                          Workbook
+                        </Link>
+                      </Button>
+                    )
+                  }
+                />
+              ) : (
+                <TableContainer>
+                  <Table aria-label="Runs & History">
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Workbook &amp; Activity</TableHead>
+                        <TableHead>Date (UTC)</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Results</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(history.data ?? []).map((entry) => {
+                        const isCompletedRun =
+                          entry.status === "COMPLETED" &&
+                          entry.activity === "Automation run";
+                        const canDownloadWorkbook =
+                          isCompletedRun && Boolean(entry.output_file_name);
+
+                        return (
+                          <TableRow key={`${entry.activity}:${entry.id}`}>
+                            <TableCell className="max-w-[260px]">
+                              <div className="space-y-1">
+                                <p
+                                  className="truncate font-medium text-[var(--text-primary)]"
+                                  title={entry.workbook_name ?? undefined}
+                                >
+                                  {entry.workbook_name ?? "—"}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                                  <span>{entry.activity}</span>
+                                  {entry.total_cases !== null ? (
+                                    <span className="tabular-nums">
+                                      · {entry.total_cases}{" "}
+                                      {entry.total_cases === 1 ? "case" : "cases"}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs tabular-nums text-[var(--text-secondary)]">
+                              {historyTimestamp(entry.created_at)}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap">
+                              <StatusBadge status={entry.status} />
+                            </TableCell>
+                            <TableCell>
+                              {entry.ready_cases !== null ? (
+                                <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                                  {entry.ready_cases} ready
+                                </span>
+                              ) : isCompletedRun ? (
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                                  <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-600 dark:text-emerald-300">
+                                    {entry.passed_cases ?? 0} passed
+                                  </span>
+                                  {(entry.failed_cases ?? 0) > 0 ? (
+                                    <span className="rounded-md bg-rose-500/10 px-2 py-0.5 font-medium text-rose-600 dark:text-rose-300">
+                                      {entry.failed_cases} failed
+                                    </span>
+                                  ) : null}
+                                  {(entry.flaky_cases ?? 0) > 0 ? (
+                                    <span className="rounded-md bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                                      {entry.flaky_cases} flaky
+                                    </span>
+                                  ) : null}
+                                  {(entry.cannot_run_cases ?? 0) > 0 ? (
+                                    <span className="rounded-md bg-[var(--surface-secondary)] px-2 py-0.5 font-medium text-[var(--text-secondary)]">
+                                      {entry.cannot_run_cases} unable to run
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="text-xs text-[var(--text-muted)]">
+                                  —
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {managedRuns.has(entry.id) ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    asChild
+                                    title="Open test run details"
+                                  >
+                                    <Link
+                                      href={`/projects/${projectId}/runs/${entry.id}`}
+                                    >
+                                      <ExternalLink
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Open
+                                    </Link>
+                                  </Button>
+                                ) : (
+                                  <ProjectActivityDialog
+                                    projectId={projectId}
+                                    activityId={entry.id}
+                                    kind={
+                                      entry.activity === "Automation run"
+                                        ? "run"
+                                        : "preparation"
+                                    }
+                                    workbookName={entry.workbook_name}
+                                  />
+                                )}
+                                {canDownloadWorkbook ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    asChild
+                                    title="Download Excel results workbook"
+                                  >
+                                    <a
+                                      href={`/api/automation/${entry.id}/workbook`}
+                                    >
+                                      <Download
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Download
+                                    </a>
+                                  </Button>
+                                ) : null}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+              <HistoryPageLinks
+                page={page}
+                count={history.count ?? 0}
+                href={(value) => historyHref("runs", value, reviewPage)}
+              />
+            </CardContent>
+          </Card>
+        )
+      ) : null}
+
+      {/* Tab 4: Reviews */}
+      {activeTab === "reviews" ? (
+        <div className="space-y-6">
+          {reviews.error ? (
+            <Alert variant="destructive">
+              <AlertDescription>Unable to load QA reviews.</AlertDescription>
+            </Alert>
+          ) : (
+            <Card>
+              <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                    <ClipboardCheck
+                      className="h-4 w-4 text-[var(--primary)]"
+                      aria-hidden="true"
+                    />
+                    QA Reviews and Certifications
+                  </CardTitle>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Formal QA submissions, senior reviews, and manager certifications for this project.
+                  </p>
+                </div>
+                {(reviews.count ?? 0) > 0 ? (
+                  <Badge variant="muted" className="tabular-nums">
+                    {(reviews.count ?? 0).toLocaleString()}{" "}
+                    {(reviews.count ?? 0) === 1 ? "review" : "reviews"}
+                  </Badge>
+                ) : null}
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {(reviews.data ?? []).length === 0 ? (
+                  <EmptyState
+                    icon={<ClipboardCheck className="h-5 w-5" aria-hidden="true" />}
+                    title={
+                      reviewPage > 1
+                        ? "No reviews on this page"
+                        : "No QA submissions yet"
+                    }
+                    description={
+                      reviewPage > 1
+                        ? "Return to an earlier page to view submitted QA reviews."
+                        : "Submit this project from the Overview tab to begin QA Senior review and certification."
+                    }
+                    action={
+                      reviewPage > 1 ? (
+                        <Button variant="outline" size="sm" asChild>
+                          <Link href={historyHref("reviews", page, 1)}>
+                            First
+                          </Link>
+                        </Button>
+                      ) : (
+                        <Button variant="outline" size="sm" asChild>
+                          <Link href={`${APP_ROUTES.projects}/${projectId}#project-review`}>
+                            Overview
+                          </Link>
+                        </Button>
+                      )
+                    }
+                  />
+                ) : (
+                  <TableContainer>
+                    <Table aria-label="QA Reviews and Certifications">
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead>Submitted (UTC)</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead>Released By</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(reviews.data ?? []).map((item) => {
+                          const statusLabel =
+                            reviewStatusLabels[item.status] ?? item.status;
+                          return (
+                            <TableRow key={item.id}>
+                              <TableCell className="whitespace-nowrap text-xs font-medium tabular-nums text-[var(--text-primary)]">
+                                {historyTimestamp(item.submitted_at)}
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <StatusBadge
+                                    status={mapReviewStatusBadge(item.status)}
+                                  />
+                                  <span className="text-xs text-[var(--text-secondary)]">
+                                    {statusLabel}
+                                  </span>
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-sm text-[var(--text-primary)]">
+                                {item.certified_at && item.manager_name ? (
+                                  <div className="space-y-0.5">
+                                    <p className="font-medium">
+                                      {item.manager_name}
+                                    </p>
+                                    <p className="text-xs tabular-nums text-[var(--text-muted)]">
+                                      {historyTimestamp(item.certified_at)} UTC
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-[var(--text-muted)]">
+                                    —
+                                  </span>
+                                )}
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap text-right">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  asChild
+                                  title="Open QA review and certification details"
+                                >
+                                  <Link
+                                    href={`/projects/${projectId}/reviews/${item.id}`}
+                                  >
+                                    <ExternalLink
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                    Open
+                                  </Link>
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                )}
+                <HistoryPageLinks
+                  page={reviewPage}
+                  count={reviews.count ?? 0}
+                  href={(value) => historyHref("reviews", page, value)}
+                />
+              </CardContent>
+            </Card>
+          )}
+
+          {!workflowError ? (
+            <ProjectReviewHistoryCard
+              projectId={projectId}
+              events={(events.data ?? []) as QaProjectReviewEvent[]}
+            />
+          ) : null}
         </div>
-      } />
-      {workflowError ? <>
-        <Alert variant="destructive"><AlertDescription>
-          {["PGRST202", "PGRST204", "42703", "42883"].includes(workflowError.code)
-            ? "Project-wide review needs the project review database migration. Apply it in Supabase and refresh."
-            : "Unable to load project review. Refresh to try again."}
-        </AlertDescription></Alert>
-        {projectContent}
-      </> : <QaProjectReview projectId={projectId} current={currentReview.data}
-        snapshot={(snapshot.data ?? []) as QaReviewCase[]} assignee={assignment.data?.qa_senior_id ?? null}
-        seniors={seniorOptions.data ?? []} candidates={seniorCandidates?.data ?? []} events={(events.data ?? []) as QaProjectReviewEvent[]}
-        canSubmit={membership.data === true} canAssign={canManage} viewerId={profile.id}>
-        {projectContent}
-      </QaProjectReview>}
+      ) : null}
+
+      {/* Tab 5: Members & Access */}
+      {activeTab === "access" ? (
+        <ProjectMembersPanel
+          projectId={projectId}
+          projectName={project.name}
+          roster={roster}
+          canManage={canManage}
+          loadError={Boolean(people.error)}
+        />
+      ) : null}
     </PageContainer>
   );
 }

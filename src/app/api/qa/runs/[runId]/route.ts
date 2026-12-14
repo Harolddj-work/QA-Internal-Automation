@@ -1,8 +1,8 @@
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { getSupabaseServerConfig } from "@/lib/env";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { failureCategories, isRecord } from "@/services/projects/qa-workflow";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { getSupabaseServerConfig } from "@/config/env";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { failureCategories, isRecord } from "@/modules/reviews/services/qa-workflow";
 import { sealResponse } from "../../../../../../apps/worker/src/qa/sealed-response.ts";
 
 export const runtime = "nodejs";

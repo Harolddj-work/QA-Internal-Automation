@@ -3,10 +3,10 @@ import localFont from "next/font/local";
 import {
   THEME_INIT_SCRIPT,
   ThemeProvider,
-} from "@/components/theme/theme-provider";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { AuthSessionProvider } from "@/features/auth/auth-context";
-import { getPublicAppConfig } from "@/lib/env";
+} from "@/shared/components/theme/theme-provider";
+import { TooltipProvider } from "@/shared/components/ui/tooltip";
+import { AuthSessionProvider } from "@/modules/auth/components/auth-context";
+import { getPublicAppConfig } from "@/config/env";
 import "./globals.css";
 
 const montserrat = localFont({

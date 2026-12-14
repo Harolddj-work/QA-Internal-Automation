@@ -1,7 +1,7 @@
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { readProjectActivityDetails } from "@/services/projects/activity-artifacts";
-import { PROJECT_ACTIVITY_STAGES, type ProjectActivityStage } from "@/services/projects/activity-details";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { readProjectActivityDetails } from "@/modules/projects/services/activity-artifacts";
+import { PROJECT_ACTIVITY_STAGES, type ProjectActivityStage } from "@/modules/projects/services/activity-details";
 
 export const runtime = "nodejs";
 

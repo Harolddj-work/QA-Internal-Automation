@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
-import { PageContainer } from "@/components/layout/page-container";
-import { RunDetailView } from "@/features/history/run-detail-view";
-import { requireUser } from "@/lib/supabase/require-user";
+import { PageContainer } from "@/shared/components/layout/page-container";
+import { RunDetailView } from "@/modules/automation/components/run-detail-view";
+import { requireUser } from "@/infrastructure/supabase/require-user";
 
 export const metadata: Metadata = {
   title: "Run Details",

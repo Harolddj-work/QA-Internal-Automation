@@ -31,6 +31,19 @@
   --nav-active-fg: #25e2cc;
   --nav-active-border: rgba(37, 226, 204, 0.38);
 
+  /* Sidebar & Utility Surfaces (Dark) */
+  --surface-sidebar: #03212c;
+  --surface-header-panel: rgba(5, 47, 61, 0.92);
+  --shell-panel-shadow: 0 10px 28px rgba(0, 10, 15, 0.32);
+  --sidebar-border: #124354;
+  --sidebar-item-hover: rgba(10, 59, 76, 0.65);
+  --sidebar-section-fg: #7ea0ab;
+  --link-accent: #4fe8d6;
+  --link-accent-hover: #7cf3e5;
+  --scrollbar-track: #021d27;
+  --scrollbar-thumb: #1c5366;
+  --scrollbar-thumb-hover: #276e86;
+
   --gold-badge-bg: rgba(224, 184, 88, 0.14);
   --gold-badge-fg: #f0d07e;
   --gold-badge-border: rgba(224, 184, 88, 0.42);
@@ -81,6 +94,27 @@
   --status-queued-bg: rgba(0, 61, 91, 0.6);
   --status-queued-fg: #a9ccd9;
   --status-queued-border: rgba(130, 159, 168, 0.36);
+
+  /* Extended QA Workflow & Review Status Tokens (Dark) */
+  --status-blocked-bg: rgba(249, 115, 22, 0.14);
+  --status-blocked-fg: #fdba74;
+  --status-blocked-border: rgba(253, 186, 116, 0.34);
+
+  --status-skipped-bg: rgba(148, 163, 184, 0.12);
+  --status-skipped-fg: #cbd5e1;
+  --status-skipped-border: rgba(148, 163, 184, 0.3);
+
+  --status-review-bg: rgba(245, 158, 11, 0.14);
+  --status-review-fg: #fcd34d;
+  --status-review-border: rgba(252, 211, 77, 0.34);
+
+  --status-in-review-bg: rgba(37, 226, 204, 0.14);
+  --status-in-review-fg: #5ef0df;
+  --status-in-review-border: rgba(37, 226, 204, 0.38);
+
+  --status-certified-bg: rgba(34, 197, 94, 0.16);
+  --status-certified-fg: #6ee7a0;
+  --status-certified-border: rgba(110, 231, 160, 0.38);
 
   /* Semantic Aliases for shadcn/ui Compatibility */
   --background: var(--bg-midnight);
@@ -139,6 +173,19 @@
   --nav-active-fg: #003d5b;
   --nav-active-border: rgba(0, 61, 91, 0.28);
 
+  /* Sidebar & Utility Surfaces (Light) */
+  --surface-sidebar: #ffffff;
+  --surface-header-panel: rgba(255, 255, 255, 0.96);
+  --shell-panel-shadow: 0 6px 20px rgba(0, 45, 68, 0.06);
+  --sidebar-border: #d4e3ea;
+  --sidebar-item-hover: #edf5f8;
+  --sidebar-section-fg: #58727f;
+  --link-accent: #005178;
+  --link-accent-hover: #003d5b;
+  --scrollbar-track: #edf4f7;
+  --scrollbar-thumb: #b4cdd7;
+  --scrollbar-thumb-hover: #8fb3c2;
+
   --gold-badge-bg: #fcf6e8;
   --gold-badge-fg: #7d5b12;
   --gold-badge-border: rgba(181, 138, 44, 0.42);
@@ -189,6 +236,27 @@
   --status-queued-bg: #e8f1f5;
   --status-queued-fg: #003d5b;
   --status-queued-border: #bfd4df;
+
+  /* Extended QA Workflow & Review Status Tokens (Light) */
+  --status-blocked-bg: #fff7ed;
+  --status-blocked-fg: #9a3412;
+  --status-blocked-border: #fed7aa;
+
+  --status-skipped-bg: #f1f5f9;
+  --status-skipped-fg: #475569;
+  --status-skipped-border: #cbd5e1;
+
+  --status-review-bg: #fffbeb;
+  --status-review-fg: #92400e;
+  --status-review-border: #fde68a;
+
+  --status-in-review-bg: #e5f7f5;
+  --status-in-review-fg: #004c6d;
+  --status-in-review-border: #97e3da;
+
+  --status-certified-bg: #ecfdf3;
+  --status-certified-fg: #166534;
+  --status-certified-border: #a7f3d0;
 
   /* Semantic Aliases */
   --background: var(--bg-midnight);
@@ -386,6 +454,30 @@
   animation: qa-pulse-glow 2s ease-in-out infinite;
 }
 
+.qa-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.qa-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.qa-scrollbar::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+.qa-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid var(--scrollbar-track);
+}
+
+.qa-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .qa-page-enter,
   .qa-indeterminate-bar,
@@ -403,13 +495,285 @@
   }
 }
 @media print {
-  body:has([data-qa-print-report]),
-  body:has([data-qa-print-report]) #main-content,
-  [data-qa-print-report] [data-slot="card"] {
-    background: white;
-    color: black;
+  @page {
+    size: A4 portrait;
+    margin: 16mm 14mm;
   }
 
-  [data-qa-print-report] thead { display: table-header-group; }
-  [data-qa-print-report] tr { break-inside: avoid; }
+  html,
+  body,
+  body:has([data-qa-print-report]),
+  body:has([data-qa-print-report]) #main-content,
+  [data-qa-print-report] {
+    background: #ffffff !important;
+    color: #00263a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body:has([data-qa-print-report]) #main-content {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  [data-qa-print-report] .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-qa-print-report] .qa-cert-document {
+    font-family: var(--font-montserrat), "Segoe UI", Arial, sans-serif;
+    color: #00263a;
+    font-size: 10pt;
+    line-height: 1.45;
+  }
+
+  [data-qa-print-report] .qa-cert-header {
+    margin-bottom: 18pt;
+  }
+
+  [data-qa-print-report] .qa-cert-brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    margin-bottom: 10pt;
+  }
+
+  [data-qa-print-report] .qa-cert-logo {
+    height: 30pt;
+    width: auto;
+    max-width: 180pt;
+    object-fit: contain;
+    display: block;
+  }
+
+  [data-qa-print-report] .qa-cert-divider {
+    height: 2pt;
+    background: linear-gradient(90deg, #003d5b 0%, #0d9488 100%);
+    margin-bottom: 14pt;
+  }
+
+  [data-qa-print-report] .qa-cert-title-block {
+    text-align: center;
+  }
+
+  [data-qa-print-report] .qa-cert-title {
+    font-size: 15pt;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: #003d5b;
+    margin: 0;
+  }
+
+  [data-qa-print-report] .qa-cert-project {
+    font-size: 12pt;
+    font-weight: 600;
+    color: #0f766e;
+    margin: 4pt 0 0 0;
+  }
+
+  [data-qa-print-report] .qa-cert-section {
+    margin-bottom: 16pt;
+  }
+
+  [data-qa-print-report] .qa-cert-section-heading {
+    font-size: 9.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #003d5b;
+    border-bottom: 1pt solid #cbd5e1;
+    padding-bottom: 4pt;
+    margin: 0 0 8pt 0;
+  }
+
+  [data-qa-print-report] .qa-cert-info-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8pt 18pt;
+    margin: 0;
+  }
+
+  [data-qa-print-report] .qa-cert-info-item dt {
+    font-size: 7.5pt;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #475569;
+    margin: 0;
+  }
+
+  [data-qa-print-report] .qa-cert-info-item dd {
+    font-size: 9.5pt;
+    font-weight: 600;
+    color: #00263a;
+    margin: 1.5pt 0 0 0;
+    word-break: break-word;
+  }
+
+  [data-qa-print-report] .qa-cert-note {
+    margin-top: 8pt;
+    padding: 7pt 9pt;
+    border-left: 2.5pt solid #0d9488;
+    background: #f8fafc;
+    border-top: 0.5pt solid #e2e8f0;
+    border-right: 0.5pt solid #e2e8f0;
+    border-bottom: 0.5pt solid #e2e8f0;
+  }
+
+  [data-qa-print-report] .qa-cert-note h3 {
+    font-size: 8pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #003d5b;
+    margin: 0 0 2pt 0;
+  }
+
+  [data-qa-print-report] .qa-cert-note p {
+    font-size: 9pt;
+    color: #1e293b;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  [data-qa-print-report] .qa-cert-summary-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  [data-qa-print-report] .qa-cert-summary-table th {
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #003d5b;
+    background: #f1f5f9;
+    border: 0.75pt solid #cbd5e1;
+    padding: 5pt 4pt;
+    text-align: center;
+  }
+
+  [data-qa-print-report] .qa-cert-summary-table td {
+    font-size: 11pt;
+    font-weight: 700;
+    color: #00263a;
+    border: 0.75pt solid #cbd5e1;
+    padding: 6pt 4pt;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-qa-print-report] .qa-cert-cases-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 8.5pt;
+  }
+
+  [data-qa-print-report] .qa-cert-cases-table thead {
+    display: table-header-group;
+  }
+
+  [data-qa-print-report] .qa-cert-cases-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-qa-print-report] .qa-cert-cases-table th {
+    background: #003d5b;
+    color: #ffffff;
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    text-align: left;
+    padding: 6pt 6pt;
+    border: 0.75pt solid #003d5b;
+  }
+
+  [data-qa-print-report] .qa-cert-cases-table td {
+    padding: 5.5pt 6pt;
+    border: 0.5pt solid #cbd5e1;
+    vertical-align: top;
+    color: #0f172a;
+    word-break: break-word;
+  }
+
+  [data-qa-print-report] .qa-cert-cases-table tbody tr:nth-child(even) td {
+    background: #f8fafc;
+  }
+
+  [data-qa-print-report] .qa-cert-case-id {
+    font-weight: 700;
+    color: #003d5b;
+    white-space: nowrap;
+  }
+
+  [data-qa-print-report] .qa-cert-center {
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  [data-qa-print-report] .qa-cert-outcome {
+    display: inline-block;
+    font-size: 7.5pt;
+    font-weight: 700;
+    padding: 1.5pt 5pt;
+    border-radius: 3pt;
+    border: 0.5pt solid #94a3b8;
+    color: #334155;
+    background: #f1f5f9;
+  }
+
+  [data-qa-print-report] .qa-cert-outcome-pass {
+    border-color: #059669;
+    color: #065f46;
+    background: #ecfdf5;
+  }
+
+  [data-qa-print-report] .qa-cert-outcome-fail {
+    border-color: #dc2626;
+    color: #991b1b;
+    background: #fef2f2;
+  }
+
+  [data-qa-print-report] .qa-cert-outcome-warn {
+    border-color: #d97706;
+    color: #92400e;
+    background: #fffbeb;
+  }
+
+  [data-qa-print-report] .qa-cert-run-ref {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    color: #334155;
+  }
+
+  [data-qa-print-report] .qa-cert-muted {
+    font-size: 7.5pt;
+    color: #64748b;
+  }
+
+  [data-qa-print-report] .qa-cert-exception {
+    margin-top: 3pt;
+    font-size: 8pt;
+    color: #1e293b;
+    white-space: pre-wrap;
+  }
+
+  [data-qa-print-report] .qa-cert-footer {
+    margin-top: 18pt;
+    padding-top: 7pt;
+    border-top: 0.75pt solid #cbd5e1;
+    display: flex;
+    justify-content: space-between;
+    font-size: 8pt;
+    color: #475569;
+  }
 }

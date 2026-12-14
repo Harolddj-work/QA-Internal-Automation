@@ -1,6 +1,6 @@
-import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { isRecord, qaRoles } from "@/services/projects/qa-workflow";
+import { requireApiAdminUser } from "@/infrastructure/supabase/require-api-user";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { isRecord, qaRoles } from "@/modules/reviews/services/qa-workflow";
 
 export async function POST(request: Request, { params }: { params: Promise<{ userId: string }> }) {
   const auth = await requireApiAdminUser();

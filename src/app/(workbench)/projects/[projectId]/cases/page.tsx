@@ -1,7 +1,7 @@
 import { notFound, redirect } from "next/navigation";
-import { APP_ROUTES } from "@/lib/constants";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireUser } from "@/lib/supabase/require-user";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireUser } from "@/infrastructure/supabase/require-user";
 
 export default async function ProjectCasesPage({
   params,

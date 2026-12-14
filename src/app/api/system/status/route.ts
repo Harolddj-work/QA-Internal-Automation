@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { getPublicAppConfig, getSupabasePublicConfig } from "@/lib/env";
-import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
+import { getPublicAppConfig, getSupabasePublicConfig } from "@/config/env";
+import { requireApiAdminUser } from "@/infrastructure/supabase/require-api-user";
 
 export const runtime = "nodejs";
 

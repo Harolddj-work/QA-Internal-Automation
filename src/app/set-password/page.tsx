@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { SetPasswordForm } from "@/features/auth/set-password-form";
-import { APP_ROUTES } from "@/lib/constants";
-import { hasPasswordSetupSession } from "@/lib/supabase/password-setup-session";
-import { requireUser } from "@/lib/supabase/require-user";
+import { SetPasswordForm } from "@/modules/auth/components/set-password-form";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { hasPasswordSetupSession } from "@/infrastructure/supabase/password-setup-session";
+import { requireUser } from "@/infrastructure/supabase/require-user";
 
 export const dynamic = "force-dynamic";
 

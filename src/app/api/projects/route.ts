@@ -1,5 +1,5 @@
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { MAX_PROJECT_DESCRIPTION_LENGTH, MAX_PROJECT_NAME_LENGTH, parseProjectEmails } from "@/services/projects/validation";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { MAX_PROJECT_DESCRIPTION_LENGTH, MAX_PROJECT_NAME_LENGTH, parseProjectEmails } from "@/modules/projects/services/validation";
 
 export async function POST(request: Request) {
   const auth = await requireApiUser();

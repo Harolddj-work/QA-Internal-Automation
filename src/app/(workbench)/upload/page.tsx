@@ -1,13 +1,13 @@
 import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { Button } from "@/components/ui/button";
-import { QaCaseLibrary } from "@/features/projects/qa-case-library";
-import { APP_ROUTES } from "@/lib/constants";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import type { LibraryCase, QaReviewCase } from "@/services/projects/qa-workflow";
+import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
+import { Button } from "@/shared/components/ui/button";
+import { QaCaseLibrary } from "@/modules/test-cases/components/qa-case-library";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
 
 export const metadata: Metadata = {
   title: "Workbook & Test Cases",

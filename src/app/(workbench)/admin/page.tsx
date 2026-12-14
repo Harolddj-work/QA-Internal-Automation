@@ -1,45 +1,194 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { readHistoryPage } from "@/components/layout/history-list";
-import { Button } from "@/components/ui/button";
-import { AdminWorkbench } from "@/features/admin/admin-workbench";
-import { AdminDashboard } from "@/features/admin/admin-dashboard";
-import { APP_ROUTES } from "@/lib/constants";
-import { requireAdminUser } from "@/lib/supabase/require-user";
+import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
+import {
+  AdminAiUsageTab,
+  type AdminAiUsageEvent,
+  type AdminAiUsageSummary,
+} from "@/modules/administration/components/admin-ai-usage-tab";
+import { AdminAuditLogsTab } from "@/modules/administration/components/admin-audit-logs-tab";
+import { AdminInvitationsTab } from "@/modules/administration/components/admin-invitations-tab";
+import {
+  AdminOverviewTab,
+  type AdminAiOverviewData,
+} from "@/modules/administration/components/admin-overview-tab";
+import { AdminUsersTab } from "@/modules/administration/components/admin-users-tab";
+import { AdminWorkspaceTabs } from "@/modules/administration/components/admin-workspace-tabs";
+import { requireAdminUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+
+type AdminTab = "overview" | "users" | "invitations" | "ai-usage" | "audit-logs";
+
+function readAdminTab(value: string | string[] | undefined): AdminTab {
+  if (
+    value === "users" ||
+    value === "invitations" ||
+    value === "ai-usage" ||
+    value === "audit-logs"
+  ) {
+    return value;
+  }
+  return "overview";
+}
 
 export const metadata: Metadata = {
-  title: "Admin",
+  title: "Administration",
 };
 
-export default async function AdminPage({ searchParams }: {
-  searchParams: Promise<{ usagePage?: string | string[]; projectPage?: string | string[] }>;
+export default async function AdminPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string | string[] }>;
 }) {
+  // Server-side authoritative system administrator check (QA Manager alone cannot access)
   await requireAdminUser();
-  const { usagePage, projectPage } = await searchParams;
+  const params = await searchParams;
+  const activeTab = readAdminTab(params.tab);
+
+  const supabase = await createSupabaseServerClient();
+
+  let projectsCount: number | null = null;
+  let runsCount: number | null = null;
+  let aiOverview: AdminAiOverviewData = {
+    totalTokens: 0,
+    requests: 0,
+    estimatedCostUsd: null,
+    unpricedRequests: 0,
+    byActivity: [],
+    topProjects: [],
+    loadError: false,
+  };
+
+  let aiEvents: AdminAiUsageEvent[] = [];
+  let aiSummary: AdminAiUsageSummary | null = null;
+  let totalRecordedEvents = 0;
+  let aiLoadError = false;
+
+  if (activeTab === "overview") {
+    const [projectsRes, runsRes, totalsRes, activityRes, topProjectsRes] =
+      await Promise.all([
+        supabase.from("projects").select("id", { count: "exact", head: true }),
+        supabase
+          .from("execution_runs")
+          .select("id", { count: "exact", head: true }),
+        supabase.from("ai_usage_totals").select("*").single(),
+        supabase.from("ai_usage_by_activity").select("*").order("activity"),
+        supabase
+          .from("ai_usage_by_project")
+          .select("*")
+          .order("total_tokens", { ascending: false })
+          .order("project_id")
+          .limit(5),
+      ]);
+
+    projectsCount = projectsRes.count ?? null;
+    runsCount = runsRes.count ?? null;
+    aiOverview = {
+      totalTokens: totalsRes.data ? Number(totalsRes.data.total_tokens) : 0,
+      requests: totalsRes.data ? Number(totalsRes.data.requests) : 0,
+      estimatedCostUsd:
+        totalsRes.data?.estimated_cost_usd != null
+          ? Number(totalsRes.data.estimated_cost_usd)
+          : null,
+      unpricedRequests: totalsRes.data
+        ? Number(totalsRes.data.unpriced_requests)
+        : 0,
+      byActivity: (activityRes.data ?? []).map((row) => ({
+        activity: String(row.activity),
+        requests: Number(row.requests),
+        totalTokens: Number(row.total_tokens),
+      })),
+      topProjects: (topProjectsRes.data ?? []).map((row) => ({
+        projectId: String(row.project_id),
+        projectName: String(row.project_name),
+        totalTokens: Number(row.total_tokens),
+        requests: Number(row.requests),
+      })),
+      loadError: Boolean(
+        totalsRes.error || activityRes.error || topProjectsRes.error,
+      ),
+    };
+  } else if (activeTab === "ai-usage") {
+    const [totalsRes, eventsRes] = await Promise.all([
+      supabase.from("ai_usage_totals").select("*").single(),
+      supabase
+        .from("ai_usage_events")
+        .select("*, projects(name)", { count: "exact" })
+        .order("created_at", { ascending: false })
+        .order("response_id")
+        .limit(200),
+    ]);
+
+    aiLoadError = Boolean(totalsRes.error || eventsRes.error);
+    totalRecordedEvents = eventsRes.count ?? 0;
+    if (totalsRes.data) {
+      aiSummary = {
+        totalTokens: Number(totalsRes.data.total_tokens),
+        requests: Number(totalsRes.data.requests),
+        estimatedCostUsd:
+          totalsRes.data.estimated_cost_usd != null
+            ? Number(totalsRes.data.estimated_cost_usd)
+            : null,
+        unpricedRequests: Number(totalsRes.data.unpriced_requests),
+      };
+    }
+
+    aiEvents = (eventsRes.data ?? []).map((row) => {
+      const projectRel = Array.isArray(row.projects)
+        ? row.projects[0]
+        : row.projects;
+      return {
+        responseId: String(row.response_id),
+        projectId: String(row.project_id),
+        projectName: projectRel?.name ? String(projectRel.name) : "Project",
+        activity: String(row.activity),
+        model: String(row.model),
+        inputTokens: Number(row.input_tokens),
+        outputTokens: Number(row.output_tokens),
+        totalTokens: Number(row.total_tokens),
+        estimatedCostUsd:
+          row.estimated_cost_usd != null
+            ? Number(row.estimated_cost_usd)
+            : null,
+        createdAt: String(row.created_at),
+      };
+    });
+  }
 
   return (
-    <PageContainer className="space-y-8">
-      <PageHeader
-        title="Admin Dashboard"
-        description="Review AI usage, manage employee accounts, and check system health."
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" asChild>
-              <Link href={APP_ROUTES.dashboard}>
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                Back to Dashboard
-              </Link>
-            </Button>
-            <Button size="sm" asChild><a href="#employee-management">Manage Employees</a></Button>
-          </div>
-        }
-      />
-      <AdminDashboard usagePage={readHistoryPage(usagePage)} projectPage={readHistoryPage(projectPage)} />
-      <section id="employee-management" aria-label="Employee management and diagnostics" className="scroll-mt-24">
-        <AdminWorkbench />
-      </section>
+    <PageContainer className="space-y-6">
+      <div className="space-y-4">
+        <PageHeader
+          title="Administration"
+          description="Manage employee accounts, invitations, OpenAI token usage, and audit trails."
+        />
+        <Suspense fallback={null}>
+          <AdminWorkspaceTabs />
+        </Suspense>
+      </div>
+
+      {activeTab === "overview" ? (
+        <AdminOverviewTab
+          projectsCount={projectsCount}
+          runsCount={runsCount}
+          aiOverview={aiOverview}
+        />
+      ) : null}
+
+      {activeTab === "users" ? <AdminUsersTab /> : null}
+
+      {activeTab === "invitations" ? <AdminInvitationsTab /> : null}
+
+      {activeTab === "ai-usage" ? (
+        <AdminAiUsageTab
+          events={aiEvents}
+          allTimeSummary={aiSummary}
+          totalRecordedEvents={totalRecordedEvents}
+          loadError={aiLoadError}
+        />
+      ) : null}
+
+      {activeTab === "audit-logs" ? <AdminAuditLogsTab /> : null}
     </PageContainer>
   );
 }

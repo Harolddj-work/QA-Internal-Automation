@@ -1,11 +1,11 @@
 import * as React from "react";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { Card, CardContent } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
-import { LoginForm } from "@/features/auth/login-form";
-import { APP_ROUTES } from "@/lib/constants";
-import { getVerifiedUserContext } from "@/lib/supabase/require-user";
+import { Card, CardContent } from "@/shared/components/ui/card";
+import { Skeleton } from "@/shared/components/ui/skeleton";
+import { LoginForm } from "@/modules/auth/components/login-form";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { getVerifiedUserContext } from "@/infrastructure/supabase/require-user";
 
 export const metadata: Metadata = {
   title: "Login",

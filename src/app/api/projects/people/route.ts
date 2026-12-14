@@ -1,5 +1,5 @@
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 
 export async function GET(request: Request) {
   const auth = await requireApiUser();

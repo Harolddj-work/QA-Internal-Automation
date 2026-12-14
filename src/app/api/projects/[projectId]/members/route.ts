@@ -1,6 +1,6 @@
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { parseProjectEmails } from "@/services/projects/validation";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { parseProjectEmails } from "@/modules/projects/services/validation";
 
 export async function PUT(request: Request, { params }: { params: Promise<{ projectId: string }> }) {
   const auth = await requireApiUser();

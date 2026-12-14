@@ -1,11 +1,11 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { readScreenshot } from "../../../../../../../apps/worker/src/execution/screenshots.ts";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import { isValidAutomationRunId } from "@/services/upload/automation-artifacts";
-import { parseWorkflowCaseResult } from "@/services/upload/automation-service";
-import { findWorkflowRunDirectory } from "@/services/upload/workflow-artifacts";
-import { redirectToQaArtifact } from "@/services/projects/qa-artifacts";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { isValidAutomationRunId } from "@/modules/automation/services/automation-artifacts";
+import { parseWorkflowCaseResult } from "@/modules/automation/services/automation-service";
+import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
+import { redirectToQaArtifact } from "@/modules/automation/services/qa-artifacts";
 
 export const runtime = "nodejs";
 

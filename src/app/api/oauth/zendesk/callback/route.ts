@@ -1,8 +1,8 @@
-import { requireApiUser } from "@/lib/supabase/require-api-user";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import {
   consumeZendeskOAuthState,
   saveZendeskOAuthSession,
-} from "@/services/upload/zendesk-oauth-store";
+} from "@/modules/workbooks/services/zendesk-oauth-store";
 
 export const runtime = "nodejs";
 

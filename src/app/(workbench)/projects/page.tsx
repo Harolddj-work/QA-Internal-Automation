@@ -1,157 +1,306 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { NavigationPending } from "@/components/layout/navigation-pending";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { HistoryList, HistoryPageLinks, historyTimestamp, readHistoryPage } from "@/components/layout/history-list";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { APP_ROUTES } from "@/lib/constants";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { PageContainer } from "@/shared/components/layout/page-container";
+import { Alert, AlertDescription } from "@/shared/components/ui/alert";
+import { ProjectsWorkspace } from "@/modules/projects/components/projects-workspace";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import {
+  buildProjectsUrl,
+  parseProjectPage,
+  parseProjectScope,
+  parseProjectSort,
+  parseProjectTab,
+  partitionScopedProjects,
+  type ProjectCertificationSummary,
+} from "@/modules/projects/services/projects-directory";
 
 export const metadata: Metadata = { title: "Projects" };
-const PROJECT_PAGE_SIZE = 10;
-const PROJECT_SCOPES = {
-  created: "Created by Me",
-  shared: "Shared with Me",
-  all: "All Projects",
-} as const;
-
-type ProjectScope = keyof typeof PROJECT_SCOPES;
 
 function calendarDate(value: string | string[] | undefined) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
   const date = new Date(`${value}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+    ? value
+    : "";
 }
 
-export default async function ProjectsPage({ searchParams }: {
+interface CertifiedReviewRow {
+  id: string;
+  project_id: string;
+  status: "certified" | "certified_with_exceptions";
+  reviewer_id: string | null;
+  manager_name: string | null;
+  certified_at: string | null;
+}
+
+interface ProjectPersonRow {
+  user_id: string;
+  is_owner: boolean;
+  display_name: string | null;
+  email: string;
+}
+
+export default async function ProjectsPage({
+  searchParams,
+}: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { profile } = await requireUser();
-  const supabase = await createSupabaseServerClient();
   const filters = await searchParams;
-  const page = readHistoryPage(filters.page);
-  const start = (page - 1) * PROJECT_PAGE_SIZE;
-  const role = await supabase.rpc("qa_role");
-  const isAdmin = profile.role === "admin" || role.data === "qa_manager";
-  const defaultScope: ProjectScope = isAdmin ? "all" : "created";
-  const scope = filters.scope === "created" || filters.scope === "shared" ? filters.scope : defaultScope;
-  const availableScopes: ProjectScope[] = isAdmin ? ["all", "created", "shared"] : ["created", "shared"];
-  const search = typeof filters.q === "string" ? filters.q.trim().slice(0, 255) : "";
-  const ownerId = typeof filters.owner === "string" && isValidUuid(filters.owner) ? filters.owner : "";
+
+  const search =
+    typeof filters.q === "string" ? filters.q.trim().slice(0, 255) : "";
   const from = calendarDate(filters.from);
   const to = calendarDate(filters.to);
-  const active = Boolean(search || ownerId || from || to);
-  const pageHref = (value: number, nextScope: ProjectScope = scope, keepFilters = true) => {
-    const params = new URLSearchParams();
-    if (nextScope !== defaultScope) params.set("scope", nextScope);
-    if (keepFilters) {
-      for (const [key, filter] of Object.entries({ q: search, owner: ownerId, from, to })) {
-        if (filter) params.set(key, filter);
+  const sort = parseProjectSort(filters.sort);
+  const tab = parseProjectTab(filters.tab);
+  const page = parseProjectPage(filters.page);
+  const scope = parseProjectScope(filters.scope);
+
+  // Preserve /projects route compatibility by redirecting to Personal → Active Projects
+  // instead of rendering a combined listing.
+  if (!scope) {
+    redirect(
+      buildProjectsUrl({
+        scope: "created",
+        tab,
+        q: search || undefined,
+        from: from || undefined,
+        to: to || undefined,
+        sort,
+        page,
+      }),
+    );
+  }
+
+  const ownerId =
+    scope === "shared" &&
+    typeof filters.owner === "string" &&
+    isValidUuid(filters.owner)
+      ? filters.owner
+      : "";
+
+  const supabase = await createSupabaseServerClient();
+
+  let query = supabase
+    .from("projects")
+    .select(
+      "id, name, user_id, qa_senior_id, created_at, owner:profiles!projects_user_id_fkey(email, display_name)",
+    );
+
+  if (scope === "created") {
+    query = query.eq("user_id", profile.id);
+  } else {
+    query = query.neq("user_id", profile.id);
+  }
+
+  if (search) {
+    query = query.ilike("name", `%${search.replace(/[\\%_]/g, "\\$&")}%`);
+  }
+  if (ownerId) {
+    query = query.eq("user_id", ownerId);
+  }
+  if (from) {
+    query = query.gte("created_at", `${from}T00:00:00Z`);
+  }
+  if (to) {
+    query = query.lt(
+      "created_at",
+      new Date(Date.parse(`${to}T00:00:00Z`) + 86_400_000).toISOString(),
+    );
+  }
+
+  if (sort === "oldest") {
+    query = query.order("created_at", { ascending: true }).order("id");
+  } else if (sort === "name_asc") {
+    query = query.order("name", { ascending: true }).order("id");
+  } else if (sort === "name_desc") {
+    query = query.order("name", { ascending: false }).order("id");
+  } else {
+    query = query.order("created_at", { ascending: false }).order("id");
+  }
+
+  const [projectsRes, membershipsRes, ownerOptionsRes] = await Promise.all([
+    query.limit(200),
+    scope === "shared"
+      ? supabase
+          .from("project_members")
+          .select("project_id")
+          .eq("user_id", profile.id)
+      : Promise.resolve({ data: [] as Array<{ project_id: string }>, error: null }),
+    scope === "shared"
+      ? supabase.rpc("project_owner_options")
+      : Promise.resolve({
+          data: [] as Array<{ id: string; display_name: string | null; email: string }>,
+          error: null,
+        }),
+  ]);
+
+  const owners: Array<{ id: string; display_name: string | null; email: string }> =
+    ownerOptionsRes.data ?? [];
+  const personNames = new Map<string, string>(
+    owners.map((item) => [item.id, item.display_name || item.email]),
+  );
+  personNames.set(profile.id, profile.display_name || profile.email);
+
+  const memberProjectIds = new Set(
+    (membershipsRes.data ?? []).map((row) => row.project_id as string),
+  );
+
+  const rawProjects = projectsRes.data ?? [];
+  const scopedProjects = rawProjects.filter((project) =>
+    scope === "created"
+      ? project.user_id === profile.id
+      : project.user_id !== profile.id && memberProjectIds.has(project.id),
+  );
+
+  for (const project of scopedProjects) {
+    const owner = Array.isArray(project.owner) ? project.owner[0] : project.owner;
+    if (owner) {
+      personNames.set(project.user_id, owner.display_name || owner.email);
+    }
+  }
+
+  const scopedProjectIds = scopedProjects.map((project) => project.id);
+
+  // Authoritatively derive certification status from project-level qa_reviews.
+  const certifiedReviewsRes =
+    scopedProjectIds.length > 0
+      ? await supabase
+          .from("qa_reviews")
+          .select("id, project_id, status, reviewer_id, manager_name, certified_at")
+          .is("root_run_id", null)
+          .in("project_id", scopedProjectIds)
+          .in("status", ["certified", "certified_with_exceptions"])
+          .order("certified_at", { ascending: false, nullsFirst: false })
+          .order("id", { ascending: false })
+      : { data: [] as CertifiedReviewRow[], error: null };
+
+  const latestCertifiedReviewByProject = new Map<string, CertifiedReviewRow>();
+  for (const review of (certifiedReviewsRes.data ?? []) as CertifiedReviewRow[]) {
+    if (!latestCertifiedReviewByProject.has(review.project_id)) {
+      latestCertifiedReviewByProject.set(review.project_id, review);
+    }
+  }
+
+  // Resolve any owner or QA Senior names hidden from direct profiles RLS via project_people RPC.
+  const projectsNeedingRoster = new Set<string>();
+  for (const project of scopedProjects) {
+    if (!personNames.has(project.user_id)) {
+      projectsNeedingRoster.add(project.id);
+    }
+    const certifiedReview = latestCertifiedReviewByProject.get(project.id);
+    if (certifiedReview) {
+      const seniorId = certifiedReview.reviewer_id ?? project.qa_senior_id;
+      if (seniorId && !personNames.has(seniorId)) {
+        projectsNeedingRoster.add(project.id);
       }
     }
-    if (value > 1) params.set("page", String(value));
-    return params.size ? `${APP_ROUTES.projects}?${params}` : APP_ROUTES.projects;
-  };
+  }
 
-  let query = scope === "shared"
-    ? supabase.from("projects").select("id, name, user_id, created_at, owner:profiles!projects_user_id_fkey(email, display_name), project_members!inner(user_id)", { count: "exact" })
-      .eq("project_members.user_id", profile.id).neq("user_id", profile.id)
-    : supabase.from("projects").select("id, name, user_id, created_at, owner:profiles!projects_user_id_fkey(email, display_name)", { count: "exact" });
-  if (scope === "created") query = query.eq("user_id", profile.id);
-  if (search) query = query.ilike("name", `%${search.replace(/[\\%_]/g, "\\$&")}%`);
-  if (ownerId) query = query.eq("user_id", ownerId);
-  if (from) query = query.gte("created_at", `${from}T00:00:00Z`);
-  if (to) query = query.lt("created_at", new Date(Date.parse(`${to}T00:00:00Z`) + 86_400_000).toISOString());
-  const [{ data, count, error }, ownerOptions] = await Promise.all([
-    query.order("created_at", { ascending: false }).order("id").range(start, start + PROJECT_PAGE_SIZE - 1),
-    supabase.rpc("project_owner_options"),
-  ]);
-  if (error?.code === "PGRST103" && page > 1) redirect(pageHref(1));
-  const owners: Array<{ id: string; display_name: string | null; email: string }> = ownerOptions.data ?? [];
-  const ownerNames = new Map(owners.map((item) => [item.id, item.display_name || item.email]));
-  const projects = data ?? [];
-  for (const project of projects) {
-    const owner = Array.isArray(project.owner) ? project.owner[0] : project.owner;
-    if (owner) ownerNames.set(project.user_id, owner.display_name || owner.email);
+  if (projectsNeedingRoster.size > 0) {
+    const rosters = await Promise.all(
+      Array.from(projectsNeedingRoster, async (projectId) => {
+        const { data } = await supabase.rpc("project_people", {
+          target_project: projectId,
+        });
+        return (data as ProjectPersonRow[] | null) ?? [];
+      }),
+    );
+    for (const roster of rosters) {
+      for (const person of roster) {
+        const name = person.display_name || person.email;
+        if (person.user_id && name) {
+          personNames.set(person.user_id, name);
+        }
+      }
+    }
   }
-  // Shared owners may be hidden from the direct profiles relation. The roster is scoped to the project.
-  const missingOwners = new Map(projects.filter((project) => !ownerNames.has(project.user_id))
-    .map((project) => [project.user_id, project.id]));
-  const fallbackOwners = await Promise.all(Array.from(missingOwners, async ([ownerId, projectId]) => {
-    const { data: roster } = await supabase.rpc("project_people", { target_project: projectId });
-    const owner = (roster as Array<{ is_owner: boolean; display_name: string | null; email: string }> | null)
-      ?.find((person) => person.is_owner);
-    return [ownerId, owner?.display_name || owner?.email] as const;
-  }));
-  for (const [id, name] of fallbackOwners) {
-    if (name) ownerNames.set(id, name);
+
+  const certifiedByProjectId = new Map<string, ProjectCertificationSummary>();
+  for (const project of scopedProjects) {
+    const review = latestCertifiedReviewByProject.get(project.id);
+    if (!review) continue;
+    const seniorId = review.reviewer_id ?? project.qa_senior_id;
+    certifiedByProjectId.set(project.id, {
+      reviewId: review.id,
+      status: review.status,
+      qaSeniorName: seniorId
+        ? (personNames.get(seniorId) ?? "Unassigned")
+        : "Unassigned",
+      qaManagerName: review.manager_name?.trim() || "Unavailable",
+      certifiedAt: review.certified_at,
+    });
   }
+
+  const { active: activeProjects, certified: certifiedProjects } =
+    partitionScopedProjects({
+      projects: scopedProjects,
+      scope,
+      currentUserId: profile.id,
+      memberProjectIds,
+      ownerNames: personNames,
+      certifiedByProjectId,
+      sort,
+    });
+
+  const ownerSelectOptions = owners
+    .filter((owner) => owner.id !== profile.id)
+    .map((owner) => ({
+      id: owner.id,
+      label: owner.display_name
+        ? `${owner.display_name} (${owner.email})`
+        : owner.email,
+    }));
 
   return (
-    <PageContainer className="space-y-8">
-      <PageHeader title="Projects" description="Open a project to upload workbooks, review results, or check token usage."
-        actions={<Button asChild><Link href={`${APP_ROUTES.projects}/new`}>Create Project</Link></Button>} />
-      <nav aria-label="Project views" className="flex flex-wrap gap-2">
-        {availableScopes.map((view) => (
-          <Button key={view} variant={scope === view ? "secondary" : "outline"} size="sm" asChild>
-            <Link className="relative" href={pageHref(1, view)} aria-current={scope === view ? "page" : undefined}>
-              {PROJECT_SCOPES[view]}
-              <NavigationPending />
-            </Link>
-          </Button>
-        ))}
-      </nav>
-      <form key={pageHref(1)} action={APP_ROUTES.projects} method="get" className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1.5fr_1fr_1fr_auto]">
-        {scope !== defaultScope ? <input type="hidden" name="scope" value={scope} /> : null}
-        <div className="space-y-1.5"><Label htmlFor="project-search">Search projects</Label>
-          <Input id="project-search" name="q" type="search" defaultValue={search} maxLength={255} placeholder="Project name" />
-        </div>
-        <div className="space-y-1.5"><Label htmlFor="project-owner">Owner</Label>
-          <select id="project-owner" name="owner" defaultValue={ownerId} disabled={Boolean(ownerOptions.error)}
-            className="h-10 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm disabled:opacity-50">
-            <option value="">{ownerOptions.error ? "Owner filter unavailable" : "All owners"}</option>
-            {owners.map((owner) => <option key={owner.id} value={owner.id}>{owner.display_name ? `${owner.display_name} (${owner.email})` : owner.email}</option>)}
-          </select>
-        </div>
-        <div className="space-y-1.5"><Label htmlFor="project-from">Created from (UTC)</Label>
-          <Input id="project-from" type="date" name="from" defaultValue={from} />
-        </div>
-        <div className="space-y-1.5"><Label htmlFor="project-to">Created through (UTC)</Label>
-          <Input id="project-to" type="date" name="to" defaultValue={to} />
-        </div>
-        <div className="flex gap-2">
-          <Button type="submit">Apply Filters</Button>
-          {active ? <Button variant="outline" asChild><Link href={pageHref(1, scope, false)}>Clear</Link></Button> : null}
-        </div>
-      </form>
-      {ownerOptions.error ? <Alert variant="warning"><AlertDescription>
-        {ownerOptions.error.code === "PGRST202"
-          ? isAdmin ? <>Apply <code>20261209000003_project_search.sql</code> in Supabase to enable owner filtering.</>
-            : "Owner filtering is waiting for a database update. Contact a workbench administrator."
-          : "Owner filtering is temporarily unavailable."}
-      </AlertDescription></Alert> : null}
-      {error ? <Alert variant="destructive"><AlertDescription>
-        {scope === "shared" && error.code === "42501"
-          ? isAdmin ? <>Apply <code>20261209000004_project_views.sql</code> in Supabase to enable Shared with Me.</>
-            : "Shared with Me is waiting for a database update. Contact a workbench administrator."
-          : "Unable to load projects."}
-      </AlertDescription></Alert> : (
-        <HistoryList title={PROJECT_SCOPES[scope]}
-          columns={["Project", "Owner", ...(!isAdmin ? ["Access"] : []), "Created (UTC)"]}
-          empty={active ? "No projects match these filters." : scope === "shared" ? "No projects have been shared with you yet." : "No projects yet. Create a project to start uploading workbooks."}
-          rows={projects.map((project) => ({ id: project.id, cells: [
-              <Link key="project" className="font-medium text-[var(--gold-primary)] hover:underline" href={`${APP_ROUTES.projects}/${project.id}`}>{project.name}</Link>,
-              ownerNames.get(project.user_id) ?? "Unavailable",
-              ...(!isAdmin ? [project.user_id === profile.id ? "Owner" : "Member"] : []),
-              historyTimestamp(project.created_at),
-          ] }))}
-          footer={<HistoryPageLinks page={page} count={count ?? 0} pageSize={PROJECT_PAGE_SIZE} href={pageHref} />}
+    <PageContainer className="space-y-4">
+      {scope === "shared" && ownerOptionsRes.error ? (
+        <Alert variant="warning">
+          <AlertDescription>
+            {ownerOptionsRes.error.code === "PGRST202"
+              ? profile.role === "admin"
+                ? (
+                  <>
+                    Apply <code>20261209000003_project_search.sql</code> in
+                    Supabase to enable owner filtering.
+                  </>
+                )
+                : "Owner filtering is waiting for a database update. Contact a workbench administrator."
+              : "Owner filtering is temporarily unavailable."}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {certifiedReviewsRes.error ? (
+        <Alert variant="warning">
+          <AlertDescription>
+            Certification status could not be loaded completely. Showing available
+            project records.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {projectsRes.error ? (
+        <Alert variant="destructive">
+          <AlertDescription>Unable to load projects.</AlertDescription>
+        </Alert>
+      ) : (
+        <ProjectsWorkspace
+          scope={scope}
+          activeTab={tab}
+          activeProjects={activeProjects}
+          certifiedProjects={certifiedProjects}
+          owners={ownerSelectOptions}
+          ownerFilterError={Boolean(ownerOptionsRes.error)}
+          initialSearch={search}
+          initialOwner={ownerId}
+          initialFrom={from}
+          initialTo={to}
+          initialSort={sort}
+          initialPage={page}
         />
       )}
     </PageContainer>
