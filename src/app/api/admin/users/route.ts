@@ -1,6 +1,6 @@
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
-import type { QaRole } from "@/services/projects/qa-workflow";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { requireApiAdminUser } from "@/infrastructure/supabase/require-api-user";
+import type { QaRole } from "@/modules/reviews/services/qa-workflow";
 
 export const runtime = "nodejs";
 

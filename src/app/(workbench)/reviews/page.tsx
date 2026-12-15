@@ -1,28 +1,160 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { HistoryList, HistoryPageLinks, readHistoryPage } from "@/components/layout/history-list";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { ClipboardCheck, ExternalLink } from "lucide-react";
+import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
+import {
+  HistoryPageLinks,
+  historyTimestamp,
+  readHistoryPage,
+} from "@/shared/components/layout/history-list";
+import { Badge, StatusBadge } from "@/shared/components/ui/badge";
+import { Button } from "@/shared/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
+import { EmptyState } from "@/shared/components/ui/empty-state";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/components/ui/table";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 
-const limit = 20;
-export default async function ReviewQueuePage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
+export const metadata: Metadata = {
+  title: "Review Queue",
+};
+
+const limit = 10;
+
+export default async function ReviewQueuePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string }>;
+}) {
   await requireUser();
   const db = await createSupabaseServerClient();
   const role = await db.rpc("qa_role");
   if (role.error) throw new Error("Unable to verify review permissions.");
-  if (role.data !== "qa_senior" && role.data !== "qa_manager") redirect("/projects");
+  if (role.data !== "qa_senior" && role.data !== "qa_manager") {
+    redirect("/projects");
+  }
   const manager = role.data === "qa_manager";
   const page = readHistoryPage((await searchParams).page);
-  const query = db.from("qa_review_queue").select("id,project_id,status,submitted_at,project_name", { count: "exact" });
-  const { data, count, error } = await query.order("submitted_at").order("id").range((page - 1) * limit, page * limit - 1);
+  const query = db
+    .from("qa_review_queue")
+    .select("id,project_id,status,submitted_at,project_name", {
+      count: "exact",
+    });
+  const { data, count, error } = await query
+    .order("submitted_at")
+    .order("id")
+    .range((page - 1) * limit, page * limit - 1);
   if (error) throw new Error("Unable to load the review queue.");
-  return <PageContainer className="space-y-6"><PageHeader title={manager ? "QA Manager Queue" : "Review Queue"} />
-    <HistoryList title="Pending submissions" columns={["Project", "Status", "Submitted", "Review"]} empty={manager ? "No projects are waiting for QA Manager review." : "No projects are waiting for you. The project owner can assign you as QA Senior and grant project access in one step. A submitted project assigned to you will appear here."} rows={(data ?? []).map(item => ({
-      id: item.id, cells: [item.project_name,
-        item.status === "in_review" ? "In review" : "Awaiting review",
-        new Date(item.submitted_at).toLocaleString(),
-        <Link key="review" className="underline" href={`/projects/${item.project_id}/reviews/${item.id}`}>Open Review</Link>],
-    }))} footer={<HistoryPageLinks page={page} count={count ?? 0} href={next => `/reviews?page=${next}`} pageSize={limit} />} />
-  </PageContainer>;
+
+  const items = data ?? [];
+
+  return (
+    <PageContainer className="space-y-6">
+      <PageHeader
+        title={manager ? "QA Manager Queue" : "Review Queue"}
+        description={
+          manager
+            ? "Approved projects awaiting final QA Manager certification."
+            : "Submitted projects assigned to you for QA Senior review."
+        }
+      />
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <ClipboardCheck
+              className="h-4 w-4 text-[var(--primary)]"
+              aria-hidden="true"
+            />
+            Pending Submissions
+          </CardTitle>
+          {(count ?? 0) > 0 ? (
+            <Badge variant="muted" className="tabular-nums">
+              {(count ?? 0).toLocaleString()}{" "}
+              {(count ?? 0) === 1 ? "review" : "reviews"}
+            </Badge>
+          ) : null}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {items.length === 0 ? (
+            <EmptyState
+              icon={<ClipboardCheck className="h-5 w-5" aria-hidden="true" />}
+              title="No pending submissions"
+              description={
+                manager
+                  ? "No projects are waiting for QA Manager review."
+                  : "No projects are waiting for you. A submitted project assigned to you will appear here."
+              }
+            />
+          ) : (
+            <TableContainer>
+              <Table aria-label="Pending submissions">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Project</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Submitted (UTC)</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="font-medium text-[var(--text-primary)]">
+                        {item.project_name}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <StatusBadge
+                          status={
+                            item.status === "in_review"
+                              ? "IN_REVIEW"
+                              : "AWAITING_REVIEW"
+                          }
+                        />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs tabular-nums text-[var(--text-secondary)]">
+                        {historyTimestamp(item.submitted_at)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          asChild
+                          title="Open QA review details"
+                        >
+                          <Link
+                            href={`/projects/${item.project_id}/reviews/${item.id}`}
+                          >
+                            <ExternalLink
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            Open
+                          </Link>
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
+          <HistoryPageLinks
+            page={page}
+            count={count ?? 0}
+            href={(next) => `/reviews?page=${next}`}
+            pageSize={limit}
+          />
+        </CardContent>
+      </Card>
+    </PageContainer>
+  );
 }

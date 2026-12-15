@@ -1,5 +1,6 @@
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { requireApiAdminUser } from "@/lib/supabase/require-api-user";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { sanitizeAuditMetadata } from "@/infrastructure/supabase/audit-metadata";
+import { requireApiAdminUser } from "@/infrastructure/supabase/require-api-user";
 
 export const runtime = "nodejs";
 
@@ -61,10 +62,7 @@ export async function GET(): Promise<Response> {
       action: row.action,
       target_type: row.target_type,
       target_id: row.target_id,
-      metadata:
-        row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
-          ? (row.metadata as Record<string, unknown>)
-          : {},
+      metadata: sanitizeAuditMetadata(row.metadata),
       created_at: row.created_at,
     }));
 

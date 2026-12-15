@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { ChangePasswordForm } from "@/features/auth/change-password-form";
-import { AppearanceSettings } from "@/features/settings/appearance-settings";
-import { ChangeUsernameForm } from "@/features/settings/change-username-form";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { qaRoles, qaRoleLabels } from "@/services/projects/qa-workflow";
+import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
+import { ChangePasswordForm } from "@/modules/auth/components/change-password-form";
+import { AppearanceSettings } from "@/modules/auth/components/appearance-settings";
+import { ChangeUsernameForm } from "@/modules/auth/components/change-username-form";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
+import { qaRoles, qaRoleLabels } from "@/modules/reviews/services/qa-workflow";
 
 export const metadata: Metadata = {
   title: "Settings",

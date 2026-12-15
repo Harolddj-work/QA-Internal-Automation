@@ -1,4 +1,4 @@
-import { ThemeToggle } from "@/components/layout/theme-toggle";
+import { ThemeToggle } from "@/shared/components/layout/theme-toggle";
 
 export default function LoginLayout({
   children,

@@ -1,9 +1,9 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { APP_ROUTES } from "@/lib/constants";
-import { getSupabasePublicConfig } from "@/lib/env";
-import { executeInviteConfirm } from "@/lib/supabase/invite-confirm-core";
-import { makePasswordSetupCookie, PASSWORD_SETUP_COOKIE } from "@/lib/supabase/password-setup-session";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { getSupabasePublicConfig } from "@/config/env";
+import { executeInviteConfirm } from "@/infrastructure/supabase/invite-confirm-core";
+import { makePasswordSetupCookie, PASSWORD_SETUP_COOKIE } from "@/infrastructure/supabase/password-setup-session";
 
 export const runtime = "nodejs";
 

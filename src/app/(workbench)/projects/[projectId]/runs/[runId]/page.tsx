@@ -1,26 +1,63 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { Button } from "@/components/ui/button";
-import { QaRunDetails } from "@/features/projects/qa-run-details";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { ArrowLeft } from "lucide-react";
+import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
+import { Button } from "@/shared/components/ui/button";
+import { QaRunDetails } from "@/modules/automation/components/qa-run-details";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 
-export default async function ProjectRunPage({ params }: { params: Promise<{ projectId: string; runId: string }> }) {
+export const metadata: Metadata = {
+  title: "Test Run Details",
+};
+
+export default async function ProjectRunPage({
+  params,
+}: {
+  params: Promise<{ projectId: string; runId: string }>;
+}) {
   await requireUser();
   const { projectId, runId } = await params;
   if (!isValidUuid(projectId) || !isValidUuid(runId)) notFound();
   const db = await createSupabaseServerClient();
   const [run, job, membership, role] = await Promise.all([
-    db.from("execution_runs").select("id").eq("id", runId).eq("project_id", projectId).maybeSingle(),
+    db
+      .from("execution_runs")
+      .select("id")
+      .eq("id", runId)
+      .eq("project_id", projectId)
+      .maybeSingle(),
     db.from("qa_jobs").select("run_id").eq("run_id", runId).maybeSingle(),
-    db.rpc("qa_project_member", { project: projectId }), db.rpc("qa_role"),
+    db.rpc("qa_project_member", { project: projectId }),
+    db.rpc("qa_role"),
   ]);
-  if (run.error || job.error || membership.error || role.error) throw new Error("Unable to load the test run.");
+  if (run.error || job.error || membership.error || role.error) {
+    throw new Error("Unable to load the test run.");
+  }
   if (!run.data || !job.data) notFound();
-  return <PageContainer className="space-y-6"><PageHeader title="Test Run" actions={<Button asChild variant="outline"><Link href={`/projects/${projectId}`}>Back to Project</Link></Button>} />
-    <QaRunDetails projectId={projectId} runId={runId} canRun={membership.data === true}
-      canClassify={membership.data === true || role.data === "qa_manager"} />
-  </PageContainer>;
+
+  return (
+    <PageContainer className="space-y-6">
+      <PageHeader
+        title="Test Run"
+        description="Inspect execution outcomes, failure classifications, and screenshot evidence."
+        actions={
+          <Button asChild variant="outline" size="sm">
+            <Link href={`/projects/${projectId}?tab=runs`}>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Runs
+            </Link>
+          </Button>
+        }
+      />
+      <QaRunDetails
+        projectId={projectId}
+        runId={runId}
+        canRun={membership.data === true}
+        canClassify={membership.data === true || role.data === "qa_manager"}
+      />
+    </PageContainer>
+  );
 }

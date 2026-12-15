@@ -1,14 +1,11 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { Button } from "@/components/ui/button";
-import { QaCaseLibrary } from "@/features/projects/qa-case-library";
-import { APP_ROUTES } from "@/lib/constants";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import type { LibraryCase, QaReviewCase } from "@/services/projects/qa-workflow";
+import { PageContainer } from "@/shared/components/layout/page-container";
+import { QaCaseLibrary } from "@/modules/test-cases/components/qa-case-library";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
 
 export const metadata: Metadata = { title: "Workbook & Test Cases" };
 
@@ -24,7 +21,7 @@ export default async function ProjectUploadPage({
   if (!isValidUuid(projectId)) notFound();
 
   const supabase = await createSupabaseServerClient();
-  const [project, cases, membership, snapshot] = await Promise.all([
+  const [project, cases, membership, snapshot, latestReview] = await Promise.all([
     supabase.from("projects").select("name").eq("id", projectId).maybeSingle(),
     supabase
       .from("qa_case_library")
@@ -33,11 +30,25 @@ export default async function ProjectUploadPage({
       .order("case_key"),
     supabase.rpc("qa_project_member", { project: projectId }),
     supabase.rpc("qa_project_review_snapshot", { project: projectId }),
+    supabase
+      .from("qa_reviews")
+      .select("status")
+      .eq("project_id", projectId)
+      .is("root_run_id", null)
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ]);
   if (project.error || cases.error || membership.error) {
     throw new Error("Unable to load the project workbook and test cases.");
   }
   if (!project.data) notFound();
+
+  const isCertified =
+    !latestReview.error &&
+    (latestReview.data?.status === "certified" ||
+      latestReview.data?.status === "certified_with_exceptions");
 
   const { edit } = await searchParams;
 
@@ -49,21 +60,13 @@ export default async function ProjectUploadPage({
   }
 
   return (
-    <PageContainer className="space-y-6">
-      <PageHeader
-        title="Workbook & Test Cases"
-        description={project.data.name}
-        actions={
-          <Button variant="outline" asChild>
-            <Link href={`${APP_ROUTES.projects}/${projectId}`}>Back to Project</Link>
-          </Button>
-        }
-      />
+    <PageContainer className="space-y-6 pt-6">
       <QaCaseLibrary
         key={projectId}
         projectId={projectId}
         cases={(cases.data ?? []) as LibraryCase[]}
         canEdit={membership.data === true}
+        isCertified={isCertified}
         initialCaseId={edit}
         initialOutcomes={initialOutcomes}
       />

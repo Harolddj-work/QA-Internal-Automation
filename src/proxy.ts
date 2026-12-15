@@ -1,14 +1,14 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { APP_ROUTES } from "@/lib/constants";
-import { getSupabasePublicConfig } from "@/lib/env";
+import { APP_ROUTES } from "@/shared/constants/constants";
+import { getSupabasePublicConfig } from "@/config/env";
 import {
   evaluateProxyAccess,
   isAuthCallbackRoute,
   isLoginRoute,
   isWorkbenchPage,
   type RouteProfileStatus,
-} from "@/lib/supabase/route-access-core";
+} from "@/infrastructure/supabase/route-access-core";
 
 function redirectWithCookies(target: URL, sourceResponse: NextResponse): NextResponse {
   const redirectResponse = NextResponse.redirect(target);

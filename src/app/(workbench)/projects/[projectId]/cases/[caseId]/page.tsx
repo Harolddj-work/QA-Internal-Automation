@@ -1,14 +1,19 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { PageContainer, PageHeader } from "@/components/layout/page-container";
-import { Button } from "@/components/ui/button";
+import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
+import { Button } from "@/shared/components/ui/button";
 import {
   QaCaseVersionHistory,
   type CaseVersionRow,
-} from "@/features/projects/qa-case-version-history";
-import { isValidUuid } from "@/lib/supabase/api-auth-core";
-import { requireUser } from "@/lib/supabase/require-user";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+} from "@/modules/test-cases/components/qa-case-version-history";
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { requireUser } from "@/infrastructure/supabase/require-user";
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+
+export const metadata: Metadata = {
+  title: "Case Version History",
+};
 
 export default async function CaseVersionsPage({
   params,

@@ -3,16 +3,16 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import { PlaywrightInstructionFileSchema } from "../../../../apps/worker/src/conversion/schemas/instruction.schema.ts";
-import { buildUserScopedArtifactBase } from "@/lib/supabase/api-auth-core";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { requireApiUser } from "@/lib/supabase/require-api-user";
-import type { ConversionStatus } from "@/services/upload/conversion-service";
-import { runWorkerCommand } from "@/services/upload/worker-command";
-import { requireWorkbookProject, safeWorkbookName } from "@/services/upload/workbook-project";
+import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-core";
+import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import type { ConversionStatus } from "@/modules/workbooks/services/conversion-service";
+import { runWorkerCommand } from "@/modules/automation/services/worker-command";
+import { requireWorkbookProject, safeWorkbookName } from "@/modules/workbooks/services/workbook-project";
 import {
   runPipeline,
   runConversion,
-} from "@/services/upload/worker-service";
+} from "@/modules/automation/services/worker-service";
 
 export const runtime = "nodejs";
 

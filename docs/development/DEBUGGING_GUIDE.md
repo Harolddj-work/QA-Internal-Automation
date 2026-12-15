@@ -1,0 +1,18 @@
+# Developer Debugging Guide
+
+Use this quick lookup map to locate the exact files responsible for each subsystem.
+
+| Area | Primary UI / Components | Services / Infrastructure | Route / API Entry Point |
+| --- | --- | --- | --- |
+| **Authentication & Invitations** | `src/modules/auth/components/login-form.tsx`, `set-password-form.tsx` | `src/modules/auth/services/supabase-auth.ts`, `src/infrastructure/supabase/require-user.ts` | `src/app/login/page.tsx`, `src/app/auth/confirm/route.ts`, `src/proxy.ts` |
+| **Projects & Membership** | `src/modules/projects/components/projects-workspace.tsx`, `project-members-panel.tsx` | `src/modules/projects/services/projects-directory.ts` | `src/app/(workbench)/projects/page.tsx`, `src/app/api/projects/[projectId]/members/route.ts` |
+| **Workbook Processing** | `src/modules/workbooks/components/workbook-upload-workbench.tsx` | `src/modules/workbooks/services/workbook-parser.ts`, `conversion-service.ts` | `src/app/(workbench)/projects/[projectId]/upload/page.tsx`, `src/app/api/conversions/route.ts` |
+| **Test Case Preparation** | `src/modules/test-cases/components/qa-case-library.tsx`, `qa-case-version-history.tsx` | `src/modules/test-cases/services/qa-preparation.ts`, `qa-case-import.ts`, `src/infrastructure/security/qa-credential-vault.ts` | `src/app/(workbench)/projects/[projectId]/cases/page.tsx`, `src/app/api/projects/[projectId]/qa/route.ts` |
+| **Automation Execution** | `src/modules/automation/components/automation-progress-modal.tsx`, `two-factor-modal.tsx` | `src/modules/automation/services/automation-service.ts`, `qa-direct-runner.ts`, `apps/worker/` | `src/app/api/automation/route.ts`, `src/app/api/automation/interaction/[interactionId]/route.ts` |
+| **Screenshots & Evidence** | `src/modules/automation/components/qa-run-details.tsx`, `workflow-screenshot-gallery.tsx` | `src/modules/automation/services/qa-artifacts.ts`, `workflow-artifacts.ts` | `src/app/(workbench)/projects/[projectId]/runs/[runId]/page.tsx`, `src/app/api/automation/[runId]/screenshots/[filename]/route.ts` |
+| **Review Decisions & Revisions** | `src/modules/reviews/components/qa-project-review.tsx`, `qa-review-details.tsx` | `src/modules/reviews/services/qa-workflow.ts` | `src/app/(workbench)/reviews/page.tsx`, `src/app/api/qa/reviews/route.ts` |
+| **Signature Pad & Validation** | `src/shared/components/ui/signature-pad.tsx`, `src/modules/reviews/components/qa-review-details.tsx` | `src/modules/reviews/services/qa-signature.ts` | `src/app/api/qa/reviews/route.ts`, `supabase/migrations/20261215000001_qa_signatures_and_certified_protection.sql` |
+| **Certification & Printing** | `src/modules/certification/components/certified-projects-workspace.tsx`, `src/modules/reviews/components/qa-review-details.tsx` | `src/modules/certification/services/certified-projects.ts` | `src/app/(workbench)/certified/page.tsx`, `src/app/(workbench)/projects/[projectId]/reviews/[reviewId]/page.tsx`, `src/app/globals.css` |
+| **Administration** | `src/modules/administration/components/admin-overview-tab.tsx`, `admin-users-tab.tsx`, `admin-invitations-tab.tsx` | `src/modules/administration/services/admin-users-service.ts`, `src/infrastructure/supabase/admin-users-core.ts` | `src/app/(workbench)/admin/page.tsx`, `src/app/api/admin/users/route.ts` |
+| **AI Usage** | `src/modules/administration/components/admin-ai-usage-tab.tsx` | `src/app/(workbench)/admin/page.tsx` | `src/app/(workbench)/admin/page.tsx?tab=ai-usage` |
+| **Audit Logs** | `src/modules/administration/components/admin-audit-logs-tab.tsx` | `src/infrastructure/supabase/audit-metadata.ts`, `admin-audit.ts` | `src/app/api/admin/audit-logs/route.ts` |
