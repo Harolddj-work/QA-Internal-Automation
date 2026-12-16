@@ -299,6 +299,9 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         if (body.id !== undefined && (typeof body.id !== "string" || !isValidUuid(body.id) || !Number.isSafeInteger(body.version))) {
           return problem("Invalid case version.");
         }
+        if (body.templateId !== undefined && (body.id !== undefined || typeof body.templateId !== "string" || !isValidUuid(body.templateId))) {
+          return problem("Invalid source template.");
+        }
         if (!isRecord(body.content)) {
           return problem("Enter the test case details.");
         }
@@ -314,12 +317,13 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           newlyStoredTokens = extracted.map((c) => c.token);
           vaultedCredentialCount = extracted.length;
         }
-        rpc = "qa_save_case";
+        rpc = body.templateId ? "qa_save_case_from_template" : "qa_save_case";
         args = {
           ...args,
           case_key: body.key.trim(),
           content: parsedContent,
           ...(body.id ? { target: body.id, expected_version: body.version } : {}),
+          ...(body.templateId ? { source_template: body.templateId } : {}),
         };
       } else if (body.action === "remove") {
         if (typeof body.id !== "string" || !isValidUuid(body.id)) return problem("Invalid case ID.");
@@ -399,6 +403,9 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       if (rpc === "qa_restore_case" && (error.code === "PGRST202" || error.code === "42883")) {
         return problem("This database is missing Unretire. Apply 20261210000003_project_review.sql in the Supabase project used by the workbench.", 503);
       }
+      if (rpc === "qa_save_case_from_template" && (error.code === "PGRST202" || error.code === "42883")) {
+        return problem("Apply the template activity migration before saving cases from a template.", 503);
+      }
       if (error.code === "23505") return problem("That case ID already exists in this project.", 409);
       if (error.code === "40001") return problem(error.message, 409);
       if (error.code === "22023") return problem(error.message);
@@ -407,7 +414,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     }
 
     // Link newly stored encrypted credentials to their committed case_id(s) for CASCADE cleanup.
-    if (rpc === "qa_save_case" && typeof data === "string" && newlyStoredTokens.length > 0) {
+    if ((rpc === "qa_save_case" || rpc === "qa_save_case_from_template") && typeof data === "string" && newlyStoredTokens.length > 0) {
       await linkVaultCredentialsToCase(projectId, data, newlyStoredTokens).catch(() => undefined);
     } else if (
       rpc === "qa_import_cases"

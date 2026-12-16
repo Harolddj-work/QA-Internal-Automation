@@ -3,12 +3,10 @@
 import * as React from "react";
 import {
   AlertTriangle,
-  Eye,
   History,
   RefreshCw,
   Search,
 } from "lucide-react";
-import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Alert, AlertDescription, AlertTitle } from "@/shared/components/ui/alert";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
@@ -19,67 +17,17 @@ import {
   CardHeader,
   CardTitle,
 } from "@/shared/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/shared/components/ui/dialog";
 import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { Skeleton } from "@/shared/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/shared/components/ui/table";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import {
   fetchAdminAuditLogs,
   type AdminAuditLogItem,
 } from "@/modules/administration/services/admin-users-service";
 
-const SENSITIVE_KEY_PATTERN =
-  /(password|secret|token|api[_-]?key|session|cookie|credential|authorization)/i;
-
-function sanitizeMetadata(
-  metadata: Record<string, unknown>,
-): Record<string, unknown> {
-  const safe: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(metadata)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) continue;
-    safe[key] = value;
-  }
-  return safe;
-}
-
-function formatActionLabel(action: string): string {
-  return action
-    .replace(/^qa\./, "QA ")
-    .replace(/^admin\./, "Admin ")
-    .replace(/[._]/g, " ")
-    .replace(/\b\w/g, (ch) => ch.toUpperCase());
-}
-
-function summarizeTarget(entry: AdminAuditLogItem): string {
-  if (typeof entry.metadata.email === "string" && entry.metadata.email.trim()) {
-    return entry.metadata.email;
-  }
-  if (
-    typeof entry.metadata.reviewerName === "string" &&
-    entry.metadata.reviewerName.trim()
-  ) {
-    return entry.metadata.reviewerName;
-  }
-  return entry.target_id || "—";
-}
+import { AuditLogTable, formatAuditAction } from "./admin-audit-log-table";
 
 export function AdminAuditLogsTab() {
   const [logs, setLogs] = React.useState<AdminAuditLogItem[]>([]);
@@ -91,9 +39,6 @@ export function AdminAuditLogsTab() {
   const [sort, setSort] = React.useState<"newest" | "oldest">("newest");
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(10);
-
-  const [selectedEntry, setSelectedEntry] =
-    React.useState<AdminAuditLogItem | null>(null);
 
   const loadLogs = React.useCallback(async () => {
     setLoading(true);
@@ -145,10 +90,12 @@ export function AdminAuditLogsTab() {
       if (term) {
         const haystack = [
           entry.action,
-          formatActionLabel(entry.action),
+          formatAuditAction(entry.action),
           entry.actor_email ?? "",
           entry.actor_id ?? "",
-          summarizeTarget(entry),
+          entry.actor_name ?? "",
+          entry.target_label,
+          entry.target_id ?? "",
           entry.target_type ?? "",
         ]
           .join(" ")
@@ -167,10 +114,6 @@ export function AdminAuditLogsTab() {
 
   const bounds = getPaginationBounds(page, pageSize, filtered.length);
   const visible = paginateItems(filtered, bounds.currentPage, pageSize);
-
-  const safeSelectedMetadata = selectedEntry
-    ? sanitizeMetadata(selectedEntry.metadata ?? {})
-    : {};
 
   return (
     <div className="space-y-4">
@@ -242,7 +185,7 @@ export function AdminAuditLogsTab() {
               <option value="all">All actions</option>
               {actionOptions.map((act) => (
                 <option key={act} value={act}>
-                  {formatActionLabel(act)}
+                  {formatAuditAction(act)}
                 </option>
               ))}
             </select>
@@ -305,67 +248,10 @@ export function AdminAuditLogsTab() {
             />
           ) : (
             <>
-              <TableContainer>
-                <Table aria-label="Administrative audit logs">
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Date &amp; Time (UTC)</TableHead>
-                      <TableHead>Actor</TableHead>
-                      <TableHead>Action</TableHead>
-                      <TableHead>Target</TableHead>
-                      <TableHead className="text-right">Details</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visible.map((entry) => {
-                      const safeMeta = sanitizeMetadata(entry.metadata ?? {});
-                      const hasMeta = Object.keys(safeMeta).length > 0;
-                      return (
-                        <TableRow key={entry.id}>
-                          <TableCell className="whitespace-nowrap text-xs tabular-nums text-[var(--text-secondary)]">
-                            {historyTimestamp(entry.created_at)}
-                          </TableCell>
-                          <TableCell className="max-w-[200px] truncate text-xs text-[var(--text-primary)]">
-                            {entry.actor_email || entry.actor_id || "System"}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap">
-                            <span
-                              className="font-medium text-[var(--text-primary)]"
-                              title={entry.action}
-                            >
-                              {formatActionLabel(entry.action)}
-                            </span>
-                          </TableCell>
-                          <TableCell className="max-w-[220px] truncate text-xs text-[var(--text-secondary)]">
-                            {summarizeTarget(entry)}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-right">
-                            {hasMeta ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setSelectedEntry(entry)}
-                                title="Inspect safe event metadata"
-                              >
-                                <Eye
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                                View
-                              </Button>
-                            ) : (
-                              <span className="text-xs text-[var(--text-muted)]">
-                                —
-                              </span>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
+              <AuditLogTable label="Administrative audit logs" entries={visible.map(entry => ({
+                id: entry.id, createdAt: entry.created_at, actor: entry.actor_name || entry.actor_email || (entry.actor_id ? "Unknown actor" : "System"),
+                action: entry.action, target: entry.target_label, targetId: entry.target_id, metadata: entry.metadata,
+              }))} />
 
               {filtered.length > 10 || pageSize !== 10 ? (
                 <Pagination
@@ -387,69 +273,6 @@ export function AdminAuditLogsTab() {
         </CardContent>
       </Card>
 
-      {/* Safe Event Metadata Detail Dialog */}
-      <Dialog
-        open={selectedEntry !== null}
-        onOpenChange={(open) => {
-          if (!open) setSelectedEntry(null);
-        }}
-      >
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>
-              {selectedEntry
-                ? formatActionLabel(selectedEntry.action)
-                : "Audit Event"}
-            </DialogTitle>
-            <DialogDescription>
-              {selectedEntry
-                ? `${historyTimestamp(selectedEntry.created_at)} UTC · ${selectedEntry.actor_email || selectedEntry.actor_id || "System"}`
-                : null}
-            </DialogDescription>
-          </DialogHeader>
-
-          {selectedEntry ? (
-            <div className="space-y-3 text-xs">
-              <dl className="grid grid-cols-2 gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 p-3">
-                <div>
-                  <dt className="text-[var(--text-muted)]">Event Code</dt>
-                  <dd className="mt-0.5 font-mono text-[var(--text-primary)]">
-                    {selectedEntry.action}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[var(--text-muted)]">Target</dt>
-                  <dd className="mt-0.5 break-all text-[var(--text-primary)]">
-                    {selectedEntry.target_type
-                      ? `${selectedEntry.target_type}: `
-                      : ""}
-                    {summarizeTarget(selectedEntry)}
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="space-y-1">
-                <p className="font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                  Event Metadata (Read-Only)
-                </p>
-                <pre className="max-h-64 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 p-3 font-mono text-[11px] text-[var(--text-primary)]">
-                  {JSON.stringify(safeSelectedMetadata, null, 2)}
-                </pre>
-              </div>
-            </div>
-          ) : null}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setSelectedEntry(null)}
-            >
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
