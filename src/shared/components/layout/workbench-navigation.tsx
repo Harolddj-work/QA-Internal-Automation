@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   FolderGit2,
   FolderOpen,
+  KeyRound,
   LayoutDashboard,
   LogIn,
   ShieldCheck,
@@ -45,6 +46,12 @@ export const WORKBENCH_NAV_ITEMS: readonly NavItem[] = [
     href: APP_ROUTES.projects,
     label: "Projects",
     icon: FolderOpen,
+    matchPrefix: true,
+  },
+  {
+    href: APP_ROUTES.oauthLibrary,
+    label: "OAuth Library",
+    icon: KeyRound,
     matchPrefix: true,
   },
   {
