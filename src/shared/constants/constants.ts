@@ -6,6 +6,7 @@ export const APP_ROUTES = {
   upload: "/upload",
   history: "/history",
   projects: "/projects",
+  oauthLibrary: "/oauth-library",
   certified: "/certified",
   settings: "/settings",
   admin: "/admin",

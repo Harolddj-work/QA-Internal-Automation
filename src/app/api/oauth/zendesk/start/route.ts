@@ -1,4 +1,6 @@
+import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { resolveDecryptedOAuthConfigForExecution } from "@/modules/oauth-library/services/oauth-library-server";
 import {
   createZendeskOAuthState,
   getZendeskOAuthServerConfig,
@@ -63,9 +65,9 @@ function renderPopupError(message: string): Response {
 }
 
 /**
- * Initiates Zendesk OAuth 2.0 (Authorization Code + PKCE S256) using either
- * UI-provided OAuth client credentials (no .env changes required) or optional
- * server .env defaults.
+ * Initiates Zendesk OAuth 2.0 (Authorization Code + PKCE S256) using either:
+ * 1. A saved encrypted OAuth Library config (`configId`, verified via RLS), or
+ * 2. Optional UI/env parameters for backward compatibility.
  */
 export async function POST(request: Request): Promise<Response> {
   const auth = await requireApiUser();
@@ -86,9 +88,57 @@ export async function POST(request: Request): Promise<Response> {
       ? (body as Record<string, unknown>)
       : {};
 
-  const cfg = getZendeskOAuthServerConfig();
   const origin = new URL(request.url).origin;
+  const configId = typeof record.configId === "string" ? record.configId.trim() : "";
 
+  if (configId) {
+    if (!isValidUuid(configId)) {
+      return Response.json(
+        { error: "Selected OAuth configuration was not found." },
+        { status: 404, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const resolved = await resolveDecryptedOAuthConfigForExecution(
+      auth.supabase,
+      configId,
+    );
+    if (!resolved.ok) {
+      return Response.json(
+        { error: resolved.error },
+        { status: resolved.status, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const redirectUri =
+      resolved.config.redirectUri || `${origin}/api/oauth/zendesk/callback`;
+
+    const { pending, codeChallenge } = createZendeskOAuthState({
+      userId: auth.user.id,
+      subdomain: resolved.config.subdomain,
+      clientId: resolved.config.clientId,
+      clientSecret: resolved.config.clientSecret,
+      redirectUri,
+      scope: resolved.config.scopes,
+    });
+
+    return Response.json(
+      {
+        authorizeUrl: buildAuthorizeUrl({
+          subdomain: pending.subdomain,
+          clientId: pending.clientId,
+          redirectUri: pending.redirectUri,
+          scope: pending.scope,
+          state: pending.state,
+          codeChallenge,
+        }),
+        redirectUri: pending.redirectUri,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const cfg = getZendeskOAuthServerConfig();
   const rawSubdomain = (
     (typeof record.subdomain === "string" ? record.subdomain : "")
     || cfg.defaultSubdomain
@@ -99,7 +149,7 @@ export async function POST(request: Request): Promise<Response> {
 
   if (!rawSubdomain || !isValidZendeskSubdomain(rawSubdomain)) {
     return Response.json(
-      { error: "Enter a valid Zendesk subdomain (for example: harayabank)." },
+      { error: "Select an OAuth configuration from your Library or enter a valid Zendesk subdomain." },
       { status: 400, headers: NO_STORE_HEADERS },
     );
   }
@@ -110,7 +160,7 @@ export async function POST(request: Request): Promise<Response> {
   );
   if (!clientId) {
     return Response.json(
-      { error: "Enter your Zendesk OAuth Client Unique Identifier." },
+      { error: "Add an OAuth configuration in your OAuth Library before connecting." },
       { status: 400, headers: NO_STORE_HEADERS },
     );
   }
@@ -153,25 +203,68 @@ export async function POST(request: Request): Promise<Response> {
   );
 }
 
-/** Direct redirect fallback when server .env OAuth credentials are configured. */
+/**
+ * Direct popup redirect: prefers an encrypted OAuth Library `configId` query
+ * param (checked via caller RLS), falling back to optional server `.env` config.
+ */
 export async function GET(request: Request): Promise<Response> {
   const auth = await requireApiUser();
   if (!auth.ok) {
     return renderPopupError("Sign in to the workbench before connecting Zendesk OAuth.");
   }
 
-  const cfg = getZendeskOAuthServerConfig();
-  if (!cfg.configured) {
-    return renderPopupError(
-      "Use the Connect Zendesk OAuth button in the workbench to enter your OAuth client details.",
+  const url = new URL(request.url);
+  const configId = url.searchParams.get("configId")?.trim() ?? "";
+
+  if (configId) {
+    if (!isValidUuid(configId)) {
+      return renderPopupError("Selected OAuth Library configuration is invalid.");
+    }
+
+    const resolved = await resolveDecryptedOAuthConfigForExecution(
+      auth.supabase,
+      configId,
+    );
+    if (!resolved.ok) {
+      return renderPopupError(resolved.error);
+    }
+
+    const redirectUri =
+      resolved.config.redirectUri || `${url.origin}/api/oauth/zendesk/callback`;
+
+    const { pending, codeChallenge } = createZendeskOAuthState({
+      userId: auth.user.id,
+      subdomain: resolved.config.subdomain,
+      clientId: resolved.config.clientId,
+      clientSecret: resolved.config.clientSecret,
+      redirectUri,
+      scope: resolved.config.scopes,
+    });
+
+    return Response.redirect(
+      buildAuthorizeUrl({
+        subdomain: pending.subdomain,
+        clientId: pending.clientId,
+        redirectUri: pending.redirectUri,
+        scope: pending.scope,
+        state: pending.state,
+        codeChallenge,
+      }),
+      302,
     );
   }
 
-  const url = new URL(request.url);
+  const cfg = getZendeskOAuthServerConfig();
+  if (!cfg.configured) {
+    return renderPopupError(
+      "No OAuth Library configuration selected. Add or select an OAuth config from your OAuth Library.",
+    );
+  }
+
   const rawSubdomain =
     url.searchParams.get("subdomain")?.trim().toLowerCase() || cfg.defaultSubdomain;
   if (!rawSubdomain || !isValidZendeskSubdomain(rawSubdomain)) {
-    return renderPopupError("Provide a valid Zendesk subdomain (for example: harayabank).");
+    return renderPopupError("Provide a valid Zendesk subdomain (for example: con-blinkcx1).");
   }
 
   const redirectUri =
