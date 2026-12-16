@@ -13,11 +13,13 @@ import {
   formatCredentialsForDisplay,
 } from "@/infrastructure/security/qa-credentials";
 import { qaRequest, type QaCaseContent } from "@/modules/reviews/services/qa-workflow";
+import { templateScopeLabels, type TemplateScope } from "../services/qa-case-templates";
 
 export interface CaseVersionRow {
   version: number;
   content: QaCaseContent;
   created_at: string;
+  template_source?: { scope: TemplateScope; templateName?: string } | null;
 }
 
 export function QaCaseVersionHistory({
@@ -28,6 +30,7 @@ export function QaCaseVersionHistory({
   canReveal,
   certifications,
   certificationsUnavailable,
+  focusedVersion,
 }: {
   projectId: string;
   caseId: string;
@@ -36,6 +39,7 @@ export function QaCaseVersionHistory({
   canReveal: boolean;
   certifications: CaseRunCertification[];
   certificationsUnavailable: boolean;
+  focusedVersion?: number | undefined;
 }) {
   const [revealed, setRevealed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -171,7 +175,8 @@ export function QaCaseVersionHistory({
 
         return (
           <details
-            open={row.version === currentVersion}
+            id={`version-${row.version}`}
+            open={row.version === (focusedVersion || currentVersion)}
             className="rounded-lg border p-4"
             key={row.version}
           >
@@ -182,6 +187,13 @@ export function QaCaseVersionHistory({
               <div className="mt-3">
                 <QaCaseCertificationLink projectId={projectId} certification={certification} />
               </div>
+            )}
+            {row.template_source && (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Created from {row.template_source.scope === "personal" ? "a personal template" : (
+                  <>{row.template_source.templateName ?? "a template"} · {templateScopeLabels[row.template_source.scope]}</>
+                )}
+              </p>
             )}
             <dl className="mt-3 grid gap-4 text-sm md:grid-cols-2">
               {fields.map(([label, value]) => (

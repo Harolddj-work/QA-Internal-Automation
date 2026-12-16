@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import ExcelJS from "exceljs";
 import {
@@ -22,6 +23,8 @@ import {
 } from "../../../infrastructure/security/qa-credential-crypto.ts";
 import { parseCaseContent, type LibraryCase } from "../../reviews/services/qa-workflow.ts";
 import { currentCaseOutcome, indexCaseOutcomes, indexCaseRunCertifications } from "../services/qa-case-certification.ts";
+import { fillCaseTemplate, parseTemplateDefinition } from "../services/qa-case-templates.ts";
+import { mapStrictBrowserCase } from "../../../../apps/worker/src/conversion/utils/strict-browser.registry.ts";
 
 describe("Case version certification", () => {
   it("keeps an earlier certificate beside a later failure and separates edited versions", () => {
@@ -68,6 +71,85 @@ describe("Case version certification", () => {
       ],
       "case-2": [{ version: 1, runId: "newer-run", acceptedWithException: true }],
     });
+  });
+});
+
+describe("Test case templates", () => {
+  function readEveryoneTemplates(filename: string) {
+    const migration = readFileSync(new URL(`../../../../supabase/migrations/${filename}`, import.meta.url), "utf8");
+    const seed = migration.match(/\$templates\$([\s\S]*?)\$templates\$/);
+    assert.ok(seed?.[1]);
+    return (JSON.parse(seed[1]) as Array<{ name: string; content: unknown }>)
+      .map(template => parseTemplateDefinition({ ...template, scope: "team" }));
+  }
+  const templates = readEveryoneTemplates("20261216000003_everyone_case_templates.sql");
+
+  it("applies Open a URL to separate cases without modifying the template", () => {
+    const template = templates.find(item => item.name === "Open a URL");
+    assert.ok(template);
+    const pages = [
+      { page_url: "https://example.test/help", expected_heading: 'The "Help" Center' },
+      { page_url: "https://another.test/home", expected_heading: "Welcome" },
+    ];
+    for (const page of pages) {
+      const content = fillCaseTemplate(template.content, page);
+      const plan = mapStrictBrowserCase({ testSteps: content.steps, expectedOutput: content.expected });
+      assert.deepEqual(plan.clarificationQuestions, []);
+      assert.equal(plan.actions[0]?.url, page.page_url);
+      assert.deepEqual(plan.assertions[0]?.locator, {
+        strategy: "role", value: "heading", name: page.expected_heading, exact: true,
+      });
+    }
+    assert.match(template.content.steps, /\{\{page_url\}\}/);
+    assert.throws(() => fillCaseTemplate(template.content, { page_url: pages[0]!.page_url }), /expected heading/);
+  });
+
+  it("keeps login credentials as placeholders in the template and uses the existing case vault flow", () => {
+    const template = templates.find(item => item.name === "Log in");
+    assert.ok(template);
+    const content = fillCaseTemplate(template.content, {
+      application: "QA Demo", email: "tester@example.test", password: "fake-pass-123",
+      login_url: "https://example.test/login", email_selector: "#email",
+      password_selector: "#password", submit_selector: "#sign-in", signed_in_selector: "#account",
+    });
+    const credentials = extractCredentialsFromText(content.testData, () => "abcdef012345");
+    assert.equal(credentials.extracted[0]?.value, "fake-pass-123");
+    assert.doesNotMatch(credentials.text, /fake-pass-123/);
+    const plan = mapStrictBrowserCase({ testSteps: content.steps, testData: content.testData, expectedOutput: content.expected });
+    assert.deepEqual(plan.clarificationQuestions, []);
+    assert.equal(plan.actions[2]?.value, "fake-pass-123");
+    assert.throws(() => parseTemplateDefinition({
+      ...template, content: { ...template.content, testData: content.testData },
+    }), /Use placeholders for credentials/);
+    assert.throws(() => parseTemplateDefinition({
+      ...template, content: { ...template.content, title: "{{password}}" },
+    }), /labeled Test Data/);
+  });
+
+  it("prepares each common Everyone template using the existing browser syntax", () => {
+    const common = readEveryoneTemplates("20261216000004_common_everyone_case_templates.sql");
+    const values = {
+      login_url: "https://example.test/login", email: "tester@example.test", incorrect_password: "fake-invalid-password",
+      email_selector: "#email", password_selector: "#password", submit_selector: "#submit",
+      error_message: "Sign-in failed", visibility_toggle_selector: "#visibility", password_field_selector: "#password",
+      page_url: "https://example.test", link_text: "Help", destination_url: "https://example.test/help",
+      search_url: "https://example.test/search", search_term: "Laptop", search_selector: "#search",
+      expected_result: "Laptop results", form_url: "https://example.test/contact", field_value: "Test message",
+      field_selector: "#message", confirmation_message: "Form submitted", validation_message: "This field is required",
+    };
+    assert.equal(common.length, 6);
+    for (const template of common) {
+      const content = fillCaseTemplate(template.content, values);
+      const plan = mapStrictBrowserCase({ testSteps: content.steps, testData: content.testData, expectedOutput: content.expected });
+      assert.deepEqual(plan.clarificationQuestions, [], template.name);
+      assert.equal(plan.assertions.length, 1, template.name);
+      if (template.name === "Check the password visibility toggle") {
+        assert.equal(content.testData, "");
+        assert.deepEqual(plan.actions.map(action => action.type), ["navigate", "click", "waitFor", "click"]);
+        assert.deepEqual(plan.actions[2]?.locator, { strategy: "css", value: '#password[type="text"]' });
+        assert.deepEqual(plan.assertions[0]?.locator, { strategy: "css", value: '#password[type="password"]' });
+      }
+    }
   });
 });
 

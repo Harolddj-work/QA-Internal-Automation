@@ -33,6 +33,8 @@ import {
 } from "@/shared/components/ui/table";
 import { ProjectMembersPanel } from "@/modules/projects/components/project-members-panel";
 import { ProjectActivityDialog } from "@/modules/projects/components/project-activity-dialog";
+import { QaTemplateActivity } from "@/modules/test-cases/components/qa-template-activity";
+import { TabNav } from "@/shared/components/ui/tabs";
 import {
   ProjectReviewHistoryCard,
   QaProjectReview,
@@ -85,6 +87,7 @@ export default async function ProjectPage({
   params: Promise<{ projectId: string }>;
   searchParams: Promise<{
     tab?: string | string[];
+    view?: string | string[];
     page?: string | string[];
     reviewPage?: string | string[];
   }>;
@@ -104,6 +107,7 @@ export default async function ProjectPage({
 
   const query = await searchParams;
   const activeTab = readProjectTab(query.tab);
+  const showTemplateActivity = activeTab === "runs" && query.view === "templates";
   const page = readHistoryPage(query.page);
   const reviewPage = readHistoryPage(query.reviewPage);
   const start = (page - 1) * HISTORY_PAGE_SIZE;
@@ -370,7 +374,14 @@ export default async function ProjectPage({
       ) : null}
 
       {/* Tab 3: Runs & History */}
-      {activeTab === "runs" ? (
+      {activeTab === "runs" && membership.data === true && (
+        <TabNav aria-label="Project history views" items={[
+          { label: "Runs", href: historyHref("runs", 1, reviewPage), active: !showTemplateActivity },
+          { label: "Template Activity", href: `${APP_ROUTES.projects}/${projectId}?tab=runs&view=templates`, active: showTemplateActivity },
+        ]} />
+      )}
+      {showTemplateActivity && membership.data === true && <QaTemplateActivity projectId={projectId} />}
+      {activeTab === "runs" && (!showTemplateActivity || membership.data !== true) ? (
         history.error ? (
           <Alert variant="destructive">
             <AlertDescription>Unable to load project activity.</AlertDescription>

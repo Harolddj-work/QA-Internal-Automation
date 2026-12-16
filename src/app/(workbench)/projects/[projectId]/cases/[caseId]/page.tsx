@@ -18,11 +18,14 @@ export const metadata: Metadata = {
 
 export default async function CaseVersionsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ projectId: string; caseId: string }>;
+  searchParams: Promise<{ version?: string | string[] }>;
 }) {
   await requireUser();
   const { projectId, caseId } = await params;
+  const { version } = await searchParams;
   if (!isValidUuid(projectId) || !isValidUuid(caseId)) notFound();
   const db = await createSupabaseServerClient();
   const [item, versions, membership, runCertification] = await Promise.all([
@@ -34,7 +37,7 @@ export default async function CaseVersionsPage({
       .maybeSingle(),
     db
       .from("qa_case_versions")
-      .select("version,content,created_at")
+      .select("*")
       .eq("case_id", caseId)
       .order("version", { ascending: false }),
     db.rpc("qa_project_member", { project: projectId }),
@@ -58,7 +61,10 @@ export default async function CaseVersionsPage({
         projectId={projectId}
         caseId={caseId}
         currentVersion={testCase.current_version}
-        versions={(versions.data ?? []) as CaseVersionRow[]}
+        versions={(versions.data ?? []).map(row => ({
+          version: row.version, content: row.content, created_at: row.created_at, template_source: row.template_source,
+        })) as CaseVersionRow[]}
+        focusedVersion={typeof version === "string" ? Number(version) : undefined}
         canReveal={membership.data === true}
         certifications={runCertification.certifications[caseId] ?? []}
         certificationsUnavailable={Boolean(runCertification.error)}

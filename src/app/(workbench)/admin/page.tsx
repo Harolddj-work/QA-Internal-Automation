@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import type { Metadata } from "next";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import {
@@ -13,23 +12,12 @@ import {
   type AdminAiOverviewData,
 } from "@/modules/administration/components/admin-overview-tab";
 import { AdminUsersTab } from "@/modules/administration/components/admin-users-tab";
-import { AdminWorkspaceTabs } from "@/modules/administration/components/admin-workspace-tabs";
+import { AdminWorkspaceTabs, readAdminTab } from "@/modules/administration/components/admin-workspace-tabs";
+import { TeamCaseTemplates } from "@/modules/test-cases/components/qa-case-templates";
+import { QaTemplateActivity } from "@/modules/test-cases/components/qa-template-activity";
+import { TabNav } from "@/shared/components/ui/tabs";
 import { requireAdminUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
-
-type AdminTab = "overview" | "users" | "invitations" | "ai-usage" | "audit-logs";
-
-function readAdminTab(value: string | string[] | undefined): AdminTab {
-  if (
-    value === "users" ||
-    value === "invitations" ||
-    value === "ai-usage" ||
-    value === "audit-logs"
-  ) {
-    return value;
-  }
-  return "overview";
-}
 
 export const metadata: Metadata = {
   title: "Administration",
@@ -38,12 +26,13 @@ export const metadata: Metadata = {
 export default async function AdminPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string | string[] }>;
+  searchParams: Promise<{ tab?: string | string[]; view?: string | string[] }>;
 }) {
   // Server-side authoritative system administrator check (QA Manager alone cannot access)
   await requireAdminUser();
   const params = await searchParams;
   const activeTab = readAdminTab(params.tab);
+  const showTemplateActivity = params.view === "templates";
 
   const supabase = await createSupabaseServerClient();
 
@@ -160,11 +149,9 @@ export default async function AdminPage({
       <div className="space-y-4">
         <PageHeader
           title="Administration"
-          description="Manage employee accounts, invitations, OpenAI token usage, and audit trails."
+          description="Manage employee accounts, invitations, team templates, OpenAI token usage, and audit trails."
         />
-        <Suspense fallback={null}>
-          <AdminWorkspaceTabs />
-        </Suspense>
+        <AdminWorkspaceTabs activeTab={activeTab} />
       </div>
 
       {activeTab === "overview" ? (
@@ -179,6 +166,8 @@ export default async function AdminPage({
 
       {activeTab === "invitations" ? <AdminInvitationsTab /> : null}
 
+      {activeTab === "templates" ? <TeamCaseTemplates /> : null}
+
       {activeTab === "ai-usage" ? (
         <AdminAiUsageTab
           events={aiEvents}
@@ -188,7 +177,15 @@ export default async function AdminPage({
         />
       ) : null}
 
-      {activeTab === "audit-logs" ? <AdminAuditLogsTab /> : null}
+      {activeTab === "audit-logs" && (
+        <>
+          <TabNav aria-label="Audit log views" items={[
+            { label: "All events", href: "/admin?tab=audit-logs", active: !showTemplateActivity },
+            { label: "Template Activity", href: "/admin?tab=audit-logs&view=templates", active: showTemplateActivity },
+          ]} />
+          {showTemplateActivity ? <QaTemplateActivity /> : <AdminAuditLogsTab />}
+        </>
+      )}
     </PageContainer>
   );
 }
