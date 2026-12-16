@@ -241,7 +241,7 @@ export function AdminOverviewTab({
             <p className="text-xs font-medium text-[var(--text-muted)]">
               Active Users
             </p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+            <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--status-pass-fg)]">
               {usersLoading ? "—" : activeUsers.toLocaleString()}
             </p>
             <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
@@ -363,7 +363,7 @@ export function AdminOverviewTab({
                     value={qaSeniorCount}
                     max={maxRoleCount}
                     detail={`${qaSeniorCount} ${qaSeniorCount === 1 ? "user" : "users"}`}
-                    accentClass="bg-emerald-500"
+                    accentClass="bg-[var(--status-pass-fg)]"
                   />
                   <BarRow
                     label="QA Manager"
@@ -445,7 +445,7 @@ export function AdminOverviewTab({
                         value={row.totalTokens}
                         max={maxProjectTokens}
                         detail={`${row.totalTokens.toLocaleString()} tokens`}
-                        accentClass="bg-emerald-500"
+                        accentClass="bg-[var(--status-pass-fg)]"
                       />
                     ))}
                   </div>
@@ -596,7 +596,7 @@ export function AdminOverviewTab({
                   />
                 </div>
                 {status.diagnostics.length === 0 ? (
-                  <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
+                  <p className="flex items-center gap-1.5 text-xs text-[var(--status-pass-fg)]">
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     All checked prerequisites are ready.
                   </p>

@@ -2,6 +2,15 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/components/ui/table";
 
 export function HistoryList({ title, columns, rows, empty, footer }: {
   title: string;
@@ -15,20 +24,30 @@ export function HistoryList({ title, columns, rows, empty, footer }: {
       <CardHeader><CardTitle>{title}</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         {rows.length === 0 ? <p className="text-sm text-[var(--text-muted)]">{empty}</p> : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm" aria-label={title}>
-              <thead className="bg-[var(--surface-secondary)] text-[var(--text-secondary)]">
-                <tr>{columns.map((column) => <th key={column} scope="col" className="px-3 py-2 font-medium">{column}</th>)}</tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
+          <TableContainer>
+            <Table aria-label={title}>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  {columns.map((column) => (
+                    <TableHead key={column} scope="col">
+                      {column}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {rows.map(({ id, cells }) => (
-                  <tr key={id}>{cells.map((cell, index) => (
-                    <td key={columns[index]} className="px-3 py-3 align-top">{cell}</td>
-                  ))}</tr>
+                  <TableRow key={id}>
+                    {cells.map((cell, index) => (
+                      <TableCell key={columns[index]} className="align-top">
+                        {cell}
+                      </TableCell>
+                    ))}
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table>
+          </TableContainer>
         )}
         {footer}
       </CardContent>

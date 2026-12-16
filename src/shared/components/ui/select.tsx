@@ -135,7 +135,11 @@ const SelectSeparator = React.forwardRef<
 ));
 SelectSeparator.displayName = SelectPrimitive.Separator.displayName;
 
+const nativeSelectClassName =
+  "h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 text-sm text-[var(--text-primary)] transition-colors hover:border-[var(--text-muted)]/60 focus-visible:border-[var(--ring)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]/35 disabled:cursor-not-allowed disabled:opacity-50";
+
 export {
+  nativeSelectClassName,
   Select,
   SelectGroup,
   SelectValue,

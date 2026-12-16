@@ -109,7 +109,7 @@ export function TwoFactorModal({
               variant={isExpired || isUrgent ? "gold" : "muted"}
               className={
                 isExpired || isUrgent
-                  ? "border-[var(--status-error-border)] bg-[var(--status-error-bg)] font-mono text-[var(--status-error-text)]"
+                  ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] font-mono text-[var(--status-fail-fg)]"
                   : "font-mono"
               }
             >

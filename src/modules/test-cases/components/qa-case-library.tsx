@@ -40,6 +40,17 @@ import {
 } from "@/shared/components/ui/dialog";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { nativeSelectClassName } from "@/shared/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/components/ui/table";
+import { Textarea } from "@/shared/components/ui/textarea";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
 import { ColumnMappingPanel } from "@/modules/workbooks/components/column-mapping-panel";
@@ -111,8 +122,8 @@ const blank: QaCaseContent = {
   draft: false,
 };
 
-const fieldClass = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
-const selectClass = "h-10 rounded-md border border-input bg-background px-3 py-1.5 text-sm";
+const fieldClass = `${nativeSelectClassName} w-full`;
+const selectClass = `${nativeSelectClassName} h-10`;
 
 const textFields = [
   ["precondition", "Preconditions", 4000],
@@ -1181,7 +1192,7 @@ export function QaCaseLibrary({
 
       {/* Feedback Alerts */}
       {message && (
-        <p role="status" className="text-sm font-medium text-emerald-400">
+        <p role="status" className="text-sm font-medium text-[var(--status-pass-fg)]">
           {message}
         </p>
       )}
@@ -1344,7 +1355,7 @@ export function QaCaseLibrary({
                 ) : (
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {isRunning && runInitiator === "all" ? "Running..." : "Run"}
+                {isRunning && runInitiator === "all" ? "Running…" : "Run"}
               </Button>
             </div>
 
@@ -1402,7 +1413,7 @@ export function QaCaseLibrary({
                 ) : (
                   <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {isRunning && runInitiator === "selected" ? "Running..." : "Execute"}
+                {isRunning && runInitiator === "selected" ? "Running…" : "Execute"}
               </Button>
             </div>
 
@@ -1656,12 +1667,12 @@ export function QaCaseLibrary({
       )}
 
       {/* Unified Editable Workbook Preview & Test Cases Table */}
-      <div className="overflow-x-auto rounded-lg border">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b bg-muted/30">
-            <tr>
+      <TableContainer>
+        <Table aria-label="Test case library">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
               {canEdit && (
-                <th className="p-3 whitespace-nowrap" scope="col">
+                <TableHead className="whitespace-nowrap" scope="col">
                   <label className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap">
                     <input
                       type="checkbox"
@@ -1680,15 +1691,15 @@ export function QaCaseLibrary({
                     />
                     <span>Select</span>
                   </label>
-                </th>
+                </TableHead>
               )}
-              <th className="p-3" scope="col">Case</th>
-              <th className="p-3" scope="col">Version</th>
-              <th className="p-3" scope="col">Status &amp; Last Run</th>
-              <th className="p-3" scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
+              <TableHead scope="col">Case</TableHead>
+              <TableHead scope="col">Version</TableHead>
+              <TableHead scope="col">Status &amp; Last Run</TableHead>
+              <TableHead scope="col">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {pagedVisible.map((item) => {
               const preparation = prepFor(item);
               const latest = outcomes[item.id];
@@ -1708,9 +1719,9 @@ export function QaCaseLibrary({
                   decryptedByToken,
                 });
               return (
-                <tr key={item.id}>
+                <TableRow key={item.id}>
                   {canEdit && (
-                    <td className="p-3 align-top">
+                    <TableCell className="align-top">
                       <input
                         type="checkbox"
                         aria-label={`Select ${item.case_key}`}
@@ -1725,9 +1736,9 @@ export function QaCaseLibrary({
                           );
                         }}
                       />
-                    </td>
+                    </TableCell>
                   )}
-                  <td className="p-3 align-top">
+                  <TableCell className="align-top">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-[var(--text-primary)]">{item.case_key}</span>
                       <span className="text-[var(--text-primary)]">{displayField(item.content.title)}</span>
@@ -1749,11 +1760,11 @@ export function QaCaseLibrary({
                           .join(" · ")}
                       </p>
                     )}
-                  </td>
-                  <td className="p-3 align-top tabular-nums text-[var(--text-secondary)]">
+                  </TableCell>
+                  <TableCell className="align-top tabular-nums text-[var(--text-secondary)]">
                     v{item.current_version}
-                  </td>
-                  <td className="p-3 align-top">
+                  </TableCell>
+                  <TableCell className="align-top">
                     {(() => {
                       const prepBadge = compactPrepBadge(item, preparation);
                       return (
@@ -1799,8 +1810,8 @@ export function QaCaseLibrary({
                         </div>
                       );
                     })()}
-                  </td>
-                  <td className="p-3 align-top">
+                  </TableCell>
+                  <TableCell className="align-top">
                     {(() => {
                       const canRunCase = canEdit && !item.retired && ready.includes(item);
                       const canPrepareCase =
@@ -1932,24 +1943,24 @@ export function QaCaseLibrary({
                         </div>
                       );
                     })()}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               );
             })}
             {!visible.length && (
-              <tr>
-                <td className="p-5 text-muted-foreground" colSpan={canEdit ? 5 : 4}>
+              <TableRow className="hover:bg-transparent">
+                <TableCell className="p-5 text-[var(--text-muted)]" colSpan={canEdit ? 5 : 4}>
                   {showRetired
                     ? "No retired cases match this filter."
                     : cases.length === 0
                       ? "Upload an Excel workbook above or create a custom test case to get started."
                       : "No active cases match this filter."}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             )}
-          </tbody>
-        </table>
-      </div>
+          </TableBody>
+        </Table>
+      </TableContainer>
 
       {visible.length > 10 || casePageSize !== 10 ? (
         <Pagination
@@ -2055,7 +2066,7 @@ export function QaCaseLibrary({
               results will remain visible, and you can unretire it later.
             </DialogDescription>
           </DialogHeader>
-          {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+          {error && <p role="alert" className="text-sm text-[var(--status-fail-fg)]">{error}</p>}
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setRetirement(null)}>
               Cancel
@@ -2106,7 +2117,7 @@ export function QaCaseLibrary({
               />
             </div>
           )}
-          {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+          {error && <p role="alert" className="text-sm text-[var(--status-fail-fg)]">{error}</p>}
           <DialogFooter>
             <Button
               variant="outline"
@@ -2655,7 +2666,7 @@ function InlineRunResultsPanel({
                           <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
                         ))}
                         {attempt.errors.map((entry, idx) => (
-                          <li key={`err-${idx}`} className="text-red-400">
+                          <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
                             {maskText(entry)}
                           </li>
                         ))}
@@ -2945,7 +2956,7 @@ function CaseEditor({
       </div>
 
       {error && (
-        <p role="alert" className="text-sm text-red-500">
+        <p role="alert" className="text-sm text-[var(--status-fail-fg)]">
           {error}
         </p>
       )}
@@ -2995,9 +3006,8 @@ function CaseEditor({
                 </span>
               )}
             </div>
-            <textarea
+            <Textarea
               id={`${fieldId}-${field}`}
-              className={fieldClass}
               rows={field === "steps" ? 5 : 2}
               maxLength={limit}
               value={content[field]}

@@ -21,6 +21,7 @@ import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Label } from "@/shared/components/ui/label";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { nativeSelectClassName } from "@/shared/components/ui/select";
 import {
   Table,
   TableBody,
@@ -248,7 +249,7 @@ export function ProjectsWorkspace({
                   setSearchValue(event.target.value);
                   setClientPageOverride(1);
                 }}
-                placeholder="Search projects..."
+                placeholder="Search projects…"
                 className="h-9 pl-9 pr-8 text-sm"
               />
               {searchValue ? (
@@ -331,7 +332,7 @@ export function ProjectsWorkspace({
                 id="projects-sort"
                 name="sort"
                 defaultValue={initialSort}
-                className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                className={cn(nativeSelectClassName, "w-full")}
               >
                 <option value="newest">Newest first</option>
                 <option value="oldest">Oldest first</option>
@@ -350,7 +351,7 @@ export function ProjectsWorkspace({
                   name="owner"
                   defaultValue={initialOwner}
                   disabled={ownerFilterError}
-                  className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:opacity-50"
+                  className={cn(nativeSelectClassName, "w-full")}
                 >
                   <option value="">
                     {ownerFilterError

@@ -62,32 +62,32 @@ function outcomeCardAccent(status: OutcomeStatus, count: number): string {
   }
   switch (status) {
     case "PASS":
-      return "border-emerald-500/35 bg-emerald-500/[0.06]";
+      return "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)]";
     case "FAIL":
     case "ERROR":
-      return "border-rose-500/40 bg-rose-500/[0.07]";
+      return "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]";
     case "FLAKY":
-      return "border-amber-500/40 bg-amber-500/[0.07]";
+      return "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]";
     case "BLOCKED":
-      return "border-orange-500/35 bg-orange-500/[0.06]";
+      return "border-[var(--status-blocked-border)] bg-[var(--status-blocked-bg)]";
     case "SKIPPED":
-      return "border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50";
+      return "border-[var(--status-skipped-border)] bg-[var(--status-skipped-bg)]";
   }
 }
 
 function outcomeRowBorder(status: OutcomeStatus): string {
   switch (status) {
     case "PASS":
-      return "border-l-emerald-500/75";
+      return "border-l-[var(--status-pass-fg)]";
     case "FAIL":
     case "ERROR":
-      return "border-l-rose-500";
+      return "border-l-[var(--status-fail-fg)]";
     case "FLAKY":
-      return "border-l-amber-500";
+      return "border-l-[var(--status-flaky-fg)]";
     case "BLOCKED":
-      return "border-l-orange-500";
+      return "border-l-[var(--status-blocked-fg)]";
     case "SKIPPED":
-      return "border-l-[var(--border-subtle)]";
+      return "border-l-[var(--status-skipped-border)]";
   }
 }
 
@@ -958,7 +958,7 @@ function ResultCase({
                     {attempt.errors.map((entry, index) => (
                       <li
                         key={`error-${index}`}
-                        className="text-rose-600 dark:text-rose-300"
+                        className="text-[var(--status-fail-fg)]"
                       >
                         {entry}
                       </li>

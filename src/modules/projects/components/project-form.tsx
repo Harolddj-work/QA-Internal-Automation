@@ -7,11 +7,10 @@ import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/components/ui/card";
 import { Input } from "@/shared/components/ui/input";
 import { Label } from "@/shared/components/ui/label";
+import { Textarea } from "@/shared/components/ui/textarea";
 import { ProjectMemberPicker, type ProjectMember } from "@/modules/projects/components/project-member-picker";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { MAX_PROJECT_DESCRIPTION_LENGTH, MAX_PROJECT_NAME_LENGTH } from "@/modules/projects/services/validation";
-
-const textareaStyle = "min-h-24 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50";
 
 export function ProjectForm({ projectId, members = [] }: { projectId?: string; members?: ProjectMember[] }) {
   const router = useRouter();
@@ -74,7 +73,7 @@ export function ProjectForm({ projectId, members = [] }: { projectId?: string; m
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor={`${fieldId}-description`}>Description (optional)</Label>
-                <textarea id={`${fieldId}-description`} name="description" className={textareaStyle}
+                <Textarea id={`${fieldId}-description`} name="description" className="min-h-24"
                   maxLength={MAX_PROJECT_DESCRIPTION_LENGTH} disabled={saving} />
               </div>
             </>

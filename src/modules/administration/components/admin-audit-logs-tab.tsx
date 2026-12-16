@@ -30,6 +30,7 @@ import {
 import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { nativeSelectClassName } from "@/shared/components/ui/select";
 import { Skeleton } from "@/shared/components/ui/skeleton";
 import {
   Table,
@@ -237,7 +238,7 @@ export function AdminAuditLogsTab() {
                 setActionFilter(e.target.value);
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="all">All actions</option>
               {actionOptions.map((act) => (
@@ -254,7 +255,7 @@ export function AdminAuditLogsTab() {
                 setSort(e.target.value as "newest" | "oldest");
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="newest">Newest first</option>
               <option value="oldest">Oldest first</option>

@@ -258,7 +258,7 @@ export function SignaturePad({
           "relative w-full min-w-0 overflow-hidden rounded-xl border bg-white shadow-inner transition-colors",
           error
             ? "border-[var(--status-fail-fg)] ring-1 ring-[var(--status-fail-fg)]/40"
-            : "border-[var(--border-strong)] focus-within:ring-2 focus-within:ring-[var(--ring)]",
+            : "border-[var(--border-subtle)] focus-within:ring-2 focus-within:ring-[var(--ring)]",
           disabled && "cursor-not-allowed opacity-60",
         )}
       >

@@ -246,7 +246,7 @@ export function LoginForm() {
     <Card className="w-full max-w-md border-[var(--border-subtle)] bg-[var(--surface-elevated)]/95 backdrop-blur-md">
       <CardHeader className="space-y-3">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[#022631]">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--brand-navy)]">
             <Image
               src="/images/cnx-hd-logo.png"
               alt="Concentrix logo"
@@ -377,6 +377,7 @@ export function LoginForm() {
               name="identifier"
               type="email"
               autoComplete="email"
+              spellCheck={false}
               placeholder="name@company.com"
               value={identifier}
               onChange={(e) => handleIdentifierChange(e.target.value)}
@@ -452,7 +453,7 @@ export function LoginForm() {
             {isSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Signing in...
+                Signing in…
               </>
             ) : (
               <>

@@ -30,6 +30,7 @@ import {
   DialogTitle,
 } from "@/shared/components/ui/dialog";
 import { SignaturePad } from "@/shared/components/ui/signature-pad";
+import { Textarea } from "@/shared/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -85,17 +86,17 @@ function outcomeCardAccent(status: SnapshotStatus, count: number): string {
   }
   switch (status) {
     case "PASS":
-      return "border-emerald-500/35 bg-emerald-500/[0.06]";
+      return "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)]";
     case "FAIL":
     case "ERROR":
-      return "border-rose-500/40 bg-rose-500/[0.07]";
+      return "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]";
     case "FLAKY":
-      return "border-amber-500/40 bg-amber-500/[0.07]";
+      return "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]";
     case "BLOCKED":
-      return "border-orange-500/35 bg-orange-500/[0.06]";
+      return "border-[var(--status-blocked-border)] bg-[var(--status-blocked-bg)]";
     case "SKIPPED":
     case "NOT_RUN":
-      return "border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50";
+      return "border-[var(--status-skipped-border)] bg-[var(--status-skipped-bg)]";
   }
 }
 
@@ -701,8 +702,7 @@ export function QaReviewDetails({
                         ? `Decision notes (explain the ${handoffNoteTopics} for QA Manager, or give a reason for returning to QA)`
                         : "Decision notes (required when returning to QA)"}
                   </span>
-                  <textarea
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2.5 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                  <Textarea
                     rows={3}
                     value={note}
                     maxLength={2000}
@@ -721,8 +721,7 @@ export function QaReviewDetails({
                     <span>
                       Exception reason for {row.key} ({label(row.status)})
                     </span>
-                    <textarea
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2.5 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    <Textarea
                       rows={2}
                       value={waivers[row.caseId] ?? ""}
                       maxLength={1000}
@@ -955,7 +954,7 @@ export function QaReviewDetails({
                 {busy ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    Submitting...
+                    {signDialogAction === "release" ? "Certifying…" : "Approving…"}
                   </>
                 ) : signDialogAction === "release" ? (
                   "Sign & Certify"

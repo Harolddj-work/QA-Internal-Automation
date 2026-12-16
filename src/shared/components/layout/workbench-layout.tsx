@@ -80,6 +80,12 @@ export function WorkbenchLayout({
 
   return (
     <div className="flex min-h-screen bg-[var(--bg-deep)] p-2.5 text-[var(--text-primary)] sm:p-3 lg:gap-3 print:block print:gap-0 print:bg-white print:p-0 print:text-black">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-[var(--border-subtle)] focus:bg-[var(--surface-elevated)] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--text-primary)] focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--ring)] print:hidden"
+      >
+        Skip to main content
+      </a>
       <WorkbenchSidebar
         user={user}
         qaRole={qaRole}
