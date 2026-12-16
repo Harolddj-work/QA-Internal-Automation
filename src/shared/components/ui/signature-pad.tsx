@@ -131,15 +131,21 @@ export function SignaturePad({
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const rect = container.getBoundingClientRect();
-    const cssWidth = Math.max(240, Math.floor(rect.width));
+    // Use clientWidth (excludes border) and never mutate canvas.style.width so
+    // ResizeObserver cannot trigger a border-box expansion feedback loop.
+    const cssWidth = Math.max(200, Math.floor(container.clientWidth));
     const cssHeight = 160;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetPixelWidth = Math.floor(cssWidth * dpr);
+    const targetPixelHeight = Math.floor(cssHeight * dpr);
 
-    canvas.width = Math.floor(cssWidth * dpr);
-    canvas.height = Math.floor(cssHeight * dpr);
-    canvas.style.width = `${cssWidth}px`;
-    canvas.style.height = `${cssHeight}px`;
+    if (
+      canvas.width !== targetPixelWidth ||
+      canvas.height !== targetPixelHeight
+    ) {
+      canvas.width = targetPixelWidth;
+      canvas.height = targetPixelHeight;
+    }
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -220,7 +226,7 @@ export function SignaturePad({
   };
 
   return (
-    <div className={cn("space-y-2", className)}>
+    <div className={cn("min-w-0 space-y-2", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Label htmlFor={padId} className="flex items-center gap-1.5 text-sm">
           <PenTool
@@ -249,7 +255,7 @@ export function SignaturePad({
       <div
         ref={containerRef}
         className={cn(
-          "relative overflow-hidden rounded-xl border bg-white shadow-inner transition-colors",
+          "relative w-full min-w-0 overflow-hidden rounded-xl border bg-white shadow-inner transition-colors",
           error
             ? "border-[var(--status-fail-fg)] ring-1 ring-[var(--status-fail-fg)]/40"
             : "border-[var(--border-strong)] focus-within:ring-2 focus-within:ring-[var(--ring)]",
