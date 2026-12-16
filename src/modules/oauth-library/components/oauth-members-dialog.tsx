@@ -85,8 +85,8 @@ function OAuthMembersForm({
           aria-hidden="true"
         />
         <span>
-          Shared members can view and use this OAuth configuration during project automation
-          runs, but they cannot edit, delete, or view/copy the encrypted secret.
+          Shared teammates can use this connection when running projects, but they cannot edit,
+          delete, or see your saved secret.
         </span>
       </div>
 
@@ -134,12 +134,12 @@ export function OAuthMembersDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Users className="h-5 w-5 text-[var(--gold-primary)]" aria-hidden="true" />
-            Manage Member Access
+            Share Access
           </DialogTitle>
           <DialogDescription>
-            Share <span className="font-medium text-[var(--text-primary)]">{config.name}</span>{" "}
-            with specific teammates. Other users cannot see this OAuth configuration unless you
-            add them here.
+            Choose who else can use{" "}
+            <span className="font-medium text-[var(--text-primary)]">{config.name}</span>.
+            Other users cannot see this connection unless you add them here.
           </DialogDescription>
         </DialogHeader>
 

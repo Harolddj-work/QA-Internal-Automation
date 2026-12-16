@@ -49,12 +49,11 @@ export function ZendeskOAuthModal({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="h-5 w-5 text-[var(--gold-primary)]" aria-hidden="true" />
-            Connect Zendesk OAuth
+            Connect Your Zendesk Account
           </DialogTitle>
           <DialogDescription>
-            This workbook includes test steps that use Zendesk OAuth. Connect using a matched
-            configuration from your personal OAuth Library (or add a new encrypted config) before
-            starting the automation run.
+            This workbook includes steps that verify results in Zendesk. Connect using a saved
+            OAuth connection (or add a new one) before starting your test run.
           </DialogDescription>
         </DialogHeader>
 
@@ -83,9 +82,7 @@ export function ZendeskOAuthModal({
           <div className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 p-2.5 text-xs text-[var(--text-secondary)]">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
             <span>
-              The access token is injected only as an ephemeral{" "}
-              <code>Authorization: Bearer</code> header for <code>*.zendesk.com</code> requests
-              and runtime placeholders during this run.
+              Your Zendesk sign-in is used only for this test run and stays hidden for security.
             </span>
           </div>
 
