@@ -30,7 +30,15 @@ export interface QaRun {
   status: string;
   userId: string;
   selection: QaCaseSnapshot[];
-  progress: { phaseLabel: string; percent: number } | null;
+  progress: {
+    phaseLabel: string;
+    percent: number;
+    detail?: string;
+    retrying?: boolean;
+    currentAttempt?: number;
+    maxAttempts?: number;
+    retryReason?: string;
+  } | null;
   challenge: { challengeId: string; testCaseId: string; expiresAt: string } | null;
   error: string | null;
   result: {

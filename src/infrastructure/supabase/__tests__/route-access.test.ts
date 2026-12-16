@@ -25,7 +25,7 @@ const ADMIN_NAV_ITEM = { href: WORKBENCH_ROUTE_PATHS.admin, label: "Admin" };
 
 describe("Authentication Flow, Proxy Protection, and Role Navigation (Task 2.7, mocked)", () => {
   it("limits refresh-only routing to workbench pages and their descendants", () => {
-    for (const pathname of ["/dashboard", "/upload", "/history/run-123", "/projects", "/projects/project-123/upload", "/settings", "/admin"]) {
+    for (const pathname of ["/dashboard", "/upload", "/history/run-123", "/projects", "/projects/project-123/upload", "/oauth-library", "/settings", "/admin"]) {
       assert.equal(isWorkbenchPage(pathname), true, pathname);
     }
     for (const pathname of ["/", "/login", "/auth/confirm/setup", "/set-password", "/projects-archive", "/api/projects"]) {

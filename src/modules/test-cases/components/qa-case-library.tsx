@@ -63,6 +63,7 @@ import {
 } from "@/modules/workbooks/components/uploaded-file-card";
 import { ValidationPanel } from "@/modules/workbooks/components/validation-panel";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
+import { CaseTemplateDialog } from "./qa-case-templates";
 import {
   ZendeskOAuthConnector,
   type ConnectedZendeskOAuth,
@@ -1426,16 +1427,19 @@ export function QaCaseLibrary({
                   Author a manual test case
                 </p>
               </div>
-              <Button
-                size="sm"
-                variant={cases.length === 0 ? "default" : "outline"}
-                disabled={isBusy}
-                title="Create a new custom test case"
-                onClick={() => setEditor("new")}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add
-              </Button>
+              <div className="flex flex-wrap justify-end gap-2">
+                <CaseTemplateDialog projectId={projectId} />
+                <Button
+                  size="sm"
+                  variant={cases.length === 0 ? "default" : "outline"}
+                  disabled={isBusy}
+                  title="Create a new custom test case"
+                  onClick={() => setEditor("new")}
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add
+                </Button>
+              </div>
             </div>
           </div>
         </section>
@@ -2032,6 +2036,7 @@ export function QaCaseLibrary({
           {editor && (
             <CaseEditor
               key={editor === "new" ? "new" : `${editor.id}:${editor.current_version}`}
+              projectId={projectId}
               item={editor === "new" ? null : editor}
               busy={isBusy}
               error={error}
@@ -2040,12 +2045,13 @@ export function QaCaseLibrary({
               isRevealing={revealingKey === (editor === "new" ? "editor" : editor.id)}
               onRevealTokens={revealVaultTokens}
               onCancel={() => setEditor(null)}
-              onSave={(key, content) =>
+              onSave={(key, content, templateId) =>
                 void submit(
                   {
                     action: "save",
                     key,
                     content,
+                    ...(templateId ? { templateId } : {}),
                     ...(editor === "new" ? {} : { id: editor.id, version: editor.current_version }),
                   },
                   "Test case saved.",
@@ -2777,6 +2783,7 @@ function buildMaskedEditorState(initial: QaCaseContent): {
 }
 
 function CaseEditor({
+  projectId,
   item,
   busy,
   error,
@@ -2787,11 +2794,12 @@ function CaseEditor({
   isRevealing,
   onRevealTokens,
 }: {
+  projectId: string;
   item: LibraryCase | null;
   busy: boolean;
   error?: string;
   onCancel: () => void;
-  onSave: (key: string, content: QaCaseContent) => void;
+  onSave: (key: string, content: QaCaseContent, templateId?: string) => void;
   preparation?: CasePreparation | undefined;
   decryptedByToken: Readonly<Record<string, string>>;
   isRevealing: boolean;
@@ -2807,6 +2815,7 @@ function CaseEditor({
   const [initialEditorState] = useState(() => buildMaskedEditorState(baseContent));
   const [key, setKey] = useState(item?.case_key ?? "");
   const [content, setContent] = useState<QaCaseContent>(initialEditorState.maskedContent);
+  const [templateId, setTemplateId] = useState<string>();
   const [tokenMaps, setTokenMaps] = useState(initialEditorState.tokenMaps);
   const [showCredentials, setShowCredentials] = useState(false);
   const [overrides, setOverrides] = useState(Object.entries(baseContent.assertionMethods));
@@ -2901,7 +2910,7 @@ function CaseEditor({
         }
       }
     }
-    onSave(key, outgoing);
+    onSave(key, outgoing, templateId);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -2921,6 +2930,16 @@ function CaseEditor({
             : "Create a custom test case. Any credentials entered in steps or test data are automatically extracted and encrypted."}
         </DialogDescription>
       </DialogHeader>
+
+      {!item && (
+        <div>
+          <CaseTemplateDialog projectId={projectId} onApply={(template, sourceId) => {
+            setTemplateId(sourceId);
+            setContent(current => ({ ...current, ...template }));
+            setOverrides([]);
+          }} />
+        </div>
+      )}
 
       {/* Security Guardrail Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3.5 py-2.5 text-xs">

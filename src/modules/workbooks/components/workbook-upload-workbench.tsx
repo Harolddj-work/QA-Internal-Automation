@@ -677,9 +677,8 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
               }}
             />
             <p className="text-xs text-[var(--text-secondary)]">
-              Applied as <code>Authorization: Bearer</code> for <code>*.zendesk.com</code>{" "}
-              requests and runtime <code>{"{{ZENDESK_OAUTH_KEY}}"}</code> placeholders during
-              execution.
+              Used automatically to verify Zendesk steps during this test run. Your credentials
+              stay hidden and protected.
             </p>
           </CardContent>
         </Card>
