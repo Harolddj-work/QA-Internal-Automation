@@ -142,90 +142,74 @@ export interface WorkflowInput {
 
 export async function runWorkflow(input: WorkflowInput) {
     const { original, existing, env = process.env } = input;
+    const progress = input.progress ?? (() => { });
     if (path.extname(original).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");
     const root = path.resolve(input.outputDir ?? "artifacts/workflow");
     await fs.mkdir(root, { recursive: true });
     const dir = await fs.mkdtemp(path.join(root, "run-"));
     const base = path.basename(original, path.extname(original));
-    const staging = await fs.mkdtemp(path.join(os.tmpdir(), "qa-workflow-"));
-    try {
-        const snapshotName = base + ".original.xlsx";
-        const stagedSnapshot = path.join(staging, snapshotName);
-        await fs.copyFile(path.resolve(original), stagedSnapshot, fs.constants.COPYFILE_EXCL);
-        const sourceSha256 = await hash(stagedSnapshot);
-        const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
-        await writeWorkflowProgress(interactionDirectory, {
-            phase: "pipeline", phaseLabel: "Workbook Pipeline",
-            detail: "Reading and normalizing Excel workbook...", percent: 8,
-        });
-        const prepared = await prepareWorkbook(stagedSnapshot);
-        const sourceSecrets = workbookEvidenceSecrets(prepared, input.evidenceSecrets);
-        const oauth = optionsFromEnv(env).zendeskOAuthToken;
-        const evidenceSecrets = oauth ? [...sourceSecrets, oauth] : sourceSecrets;
-        const redact = evidenceRedactor(evidenceSecrets);
-        const progress = (message: string) => input.progress?.(redact(message));
-        const protectedCaseIds = new Set(prepared.cases.filter(item => {
-            const text = [item.testScenario, item.preCondition, item.testData, item.testSteps, item.expectedOutput].filter(Boolean).join("\n");
-            return redact(text) !== text;
-        }).map(item => item.testCaseId));
-        // Hydrated snapshots and planning artifacts are temporary when they contain sensitive inputs.
-        const workDir = evidenceSecrets.length || protectedCaseIds.size ? staging : dir;
-        const snapshot = path.join(workDir, snapshotName);
-        if (workDir === dir) await fs.copyFile(stagedSnapshot, snapshot, fs.constants.COPYFILE_EXCL);
-        progress("Run directory: " + dir);
-        let pipeline: Pipeline;
-        let plans: InstructionCase[] = [];
-        let report: Report;
-        if (!existing) {
-            const summary = await processWorkbook(snapshot, path.join(workDir, `${base}.pipeline.xlsx`));
-            await writeJson(path.join(workDir, `${base}.pipeline.json`), summary);
-            pipeline = PipelineInputSchema.parse(summary);
-            const conversionInput = input.validation ? { ...summary, cases: summary.cases.filter(item => !input.validation?.caseValidation.get(item.testCaseId)?.skipReason) } : summary;
-            const readyCount = conversionInput.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
-            if (readyCount > 0) {
-                await writeWorkflowProgress(interactionDirectory, {
-                    phase: "conversion",
-                    phaseLabel: "Instruction Conversion",
-                    detail: `Converting ${readyCount} test case${readyCount === 1 ? "" : "s"} into Playwright instructions...`,
-                    percent: 18,
-                    totalCases: readyCount,
-                });
-                const { convertPipelineData } = await import("../conversion/processors/conversion.processor.js");
-                const { writeConversionOutputs } = await import("../conversion/outputs/instruction.compiler.js");
-                const converted = await convertPipelineData(conversionInput, (message) => {
-                    progress(message);
-                    const match = message.match(/^Converting\s+(\d+)\/(\d+):\s*(.+)$/);
-                    if (match) {
-                        const current = Number(match[1]);
-                        const total = Number(match[2]);
-                        const pct = total > 0 ? 18 + Math.round((current / total) * 16) : 24;
-                        void writeWorkflowProgress(interactionDirectory, {
-                            phase: "conversion",
-                            phaseLabel: "Instruction Conversion",
-                            detail: message,
-                            percent: pct,
-                            currentCaseIndex: current,
-                            totalCases: total,
-                            currentTestCaseId: redact(match[3] ?? ""),
-                        });
-                    }
-                });
-                const outputs = await writeConversionOutputs(workDir, base, converted.instructions, converted.report);
-                plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
-                report = ReportSchema.parse(await readJson(outputs.reportFile));
-            }
-            else {
-                report = { contractVersion: 4, cases: [] };
-            }
+    const snapshot = path.join(dir, `${base}.original.xlsx`);
+    await fs.copyFile(path.resolve(original), snapshot, fs.constants.COPYFILE_EXCL);
+    const sourceSha256 = await hash(snapshot);
+    progress(`Run directory: ${dir}`);
+    const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
+    await writeWorkflowProgress(interactionDirectory, {
+        phase: "pipeline",
+        phaseLabel: "Workbook Pipeline",
+        detail: "Reading and normalizing Excel workbook...",
+        percent: 8,
+    });
+    const prepared = await prepareWorkbook(snapshot);
+    let pipeline: Pipeline;
+    let plans: InstructionCase[] = [];
+    let report: Report;
+    if (!existing) {
+        const summary = await processWorkbook(snapshot, path.join(dir, `${base}.pipeline.xlsx`));
+        await writeJson(path.join(dir, `${base}.pipeline.json`), summary);
+        pipeline = PipelineInputSchema.parse(summary);
+        const conversionInput = input.validation ? { ...summary, cases: summary.cases.filter(item => !input.validation?.caseValidation.get(item.testCaseId)?.skipReason) } : summary;
+        const readyCount = conversionInput.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
+        if (readyCount > 0) {
+            await writeWorkflowProgress(interactionDirectory, {
+                phase: "conversion",
+                phaseLabel: "Instruction Conversion",
+                detail: `Converting ${readyCount} test case${readyCount === 1 ? "" : "s"} into Playwright instructions...`,
+                percent: 18,
+                totalCases: readyCount,
+            });
+            const { convertPipelineData } = await import("../conversion/processors/conversion.processor.js");
+            const { writeConversionOutputs } = await import("../conversion/outputs/instruction.compiler.js");
+            const converted = await convertPipelineData(conversionInput, (message) => {
+                progress(message);
+                const match = message.match(/^Converting\s+(\d+)\/(\d+):\s*(.+)$/);
+                if (match) {
+                    const current = Number(match[1]);
+                    const total = Number(match[2]);
+                    const pct = total > 0 ? 18 + Math.round((current / total) * 16) : 24;
+                    void writeWorkflowProgress(interactionDirectory, {
+                        phase: "conversion",
+                        phaseLabel: "Instruction Conversion",
+                        detail: message,
+                        percent: pct,
+                        currentCaseIndex: current,
+                        totalCases: total,
+                        currentTestCaseId: match[3],
+                    });
+                }
+            });
+            const outputs = await writeConversionOutputs(dir, base, converted.instructions, converted.report);
+            plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
+            report = ReportSchema.parse(await readJson(outputs.reportFile));
         }
         else {
-            pipeline = PipelineInputSchema.parse(await readJson(path.resolve(existing.pipeline)));
-            plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
-            report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
+            report = { contractVersion: 4, cases: [] };
         }
-        return await finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation, evidenceSecrets, protectedCaseIds);
-    } finally {
-        await fs.rm(staging, { recursive: true, force: true });
     }
+    else {
+        pipeline = PipelineInputSchema.parse(await readJson(path.resolve(existing.pipeline)));
+        plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
+        report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
+    }
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation);
 }
