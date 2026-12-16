@@ -1,5 +1,6 @@
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { loadRunComparison } from "@/modules/automation/services/previous-qa-run";
 import {
   buildRunReportModel,
   formatRunReportFileName,
@@ -78,7 +79,7 @@ export async function GET(
     );
   }
 
-  const [projectRes, suiteRes, reviewsRes] = await Promise.all([
+  const [projectRes, suiteRes, reviewsRes, comparisonRes] = await Promise.all([
     runRes.data.project_id
       ? auth.supabase
           .from("projects")
@@ -98,9 +99,16 @@ export async function GET(
       .order("submitted_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(20),
+    loadRunComparison(auth.supabase, {
+      id: runId,
+      projectId: runRes.data.project_id,
+      parentRunId: jobRes.data.parent_run_id,
+      startedAt: runRes.data.started_at ?? runRes.data.created_at,
+      status: runRes.data.status,
+    }, rawResult.cases),
   ]);
 
-  if (projectRes.error || suiteRes.error || reviewsRes.error) {
+  if (projectRes.error || suiteRes.error || reviewsRes.error || comparisonRes.error) {
     return fail("Unable to assemble run report metadata.", 500);
   }
 
@@ -131,6 +139,7 @@ export async function GET(
       ? (suiteRes.data as QaRun["suite"])
       : [],
     certification: certification.latest,
+    comparison: comparisonRes.comparison,
   });
 
   const buffer = await buildRunReportExcelBuffer(report);

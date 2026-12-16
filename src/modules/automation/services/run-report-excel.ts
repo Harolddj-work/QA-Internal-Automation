@@ -3,6 +3,7 @@ import {
   outcomeLabels,
   outcomeStatuses,
 } from "../../../../apps/worker/src/qa/contracts.ts";
+import { emptyComparisonMessage } from "./run-comparison.ts";
 import {
   formatReportDuration,
   formatReportTimestampUtc,
@@ -451,6 +452,28 @@ export async function buildRunReportExcelBuffer(
       );
       applyOutcomeBadgeStyle(row.getCell(5), attempt.status);
       detailIndex += 1;
+    }
+  }
+
+  if (report.comparison) {
+    const comparison = report.comparison;
+    const sheet = workbook.addWorksheet(RUN_REPORT_SHEET_NAMES.comparison);
+    const widths = [22, 42, 20, 20, 20];
+    sheet.columns = widths.map((width) => ({ width }));
+    addWrappedRow(sheet, ["Previous Run ID", comparison.previousRunId], widths);
+    addWrappedRow(sheet, ["Shared Cases", comparison.comparedCases], widths);
+    sheet.addRow([]);
+    if (comparison.rows.length > 0) {
+      addWrappedRow(sheet, ["Test Case ID", "Title", "Previous", "Current", "Category"], widths, {
+        bold: true,
+        fill: HEADER_FILL,
+        fontColor: "FFFFFFFF",
+      });
+      for (const row of comparison.rows) {
+        addWrappedRow(sheet, [row.key, row.title, outcomeLabels[row.previousStatus], outcomeLabels[row.status], row.category], widths);
+      }
+    } else {
+      addWrappedRow(sheet, ["Result", emptyComparisonMessage(comparison)], widths);
     }
   }
 

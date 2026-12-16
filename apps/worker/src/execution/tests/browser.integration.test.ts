@@ -21,7 +21,7 @@ const loc = (value: string) => ({ strategy: "css" as const, value });
 const actionMeta = { description: "Fixture action", sourceStep: "Fixture source", mappingSource: "DETERMINISTIC" as const };
 const assertionMeta = { description: "Fixture assertion", mappingSource: "DETERMINISTIC" as const };
 
-test("the runner stops after a pass and retries a persistent assertion failure three times", async () => {
+test("the runner stops after a pass and caps a persistent failure at three attempts", async () => {
     const visits = new Map<string, number>();
     const fixture = createServer((request, response) => {
         const route = request.url ?? "";
@@ -56,16 +56,16 @@ test("the runner stops after a pass and retries a persistent assertion failure t
         }));
 
         const results = await runBrowserCases(items, {
-            origins: new Set([origin]), timeout: 5000, assertionTimeout: 500, headless: true,
+            origins: new Set([origin]), timeout: 10000, assertionTimeout: 500, headless: true,
             allowRepeat: true, captureText: false, screenshotDirectory: directory,
         });
 
         assert.deepEqual(results.map(({ status, attempts }) => [status, attempts.length]), [
-            ["PASS", 1], ["FLAKY", 3], ["FAIL", 4], ["CANNOT RUN", 1],
-        ], JSON.stringify(results.map(({ testCaseId, status, attempts }) => ({ testCaseId, status, attempts: attempts.map(({ status, errors }) => ({ status, errors })) }))));
+            ["PASS", 1], ["FLAKY", 3], ["FAIL", 3], ["CANNOT RUN", 1],
+        ], JSON.stringify(results.map(({ testCaseId, status, remarks, attempts }) => ({ testCaseId, status, remarks, attempts: attempts.map(({ status, errors }) => ({ status, errors })) }))));
         assert.deepEqual(results[0]?.screenshots?.map(({ attempt }) => attempt), [1]);
         assert.deepEqual(results[1]?.screenshots?.map(({ attempt }) => attempt), [1, 2, 3]);
-        assert.deepEqual(results[2]?.screenshots?.map(({ attempt }) => attempt), [4]);
+        assert.deepEqual(results[2]?.screenshots?.map(({ attempt }) => attempt), [3]);
     } finally {
         await new Promise<void>((resolve) => fixture.close(() => resolve()));
         await fs.rm(directory, { recursive: true, force: true });

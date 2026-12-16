@@ -30,7 +30,7 @@ export default async function ProjectRunPage({
       .eq("project_id", projectId)
       .maybeSingle(),
     db.from("qa_jobs").select("run_id").eq("run_id", runId).maybeSingle(),
-    db.from("projects").select("name").eq("id", projectId).maybeSingle(),
+    db.from("projects").select("name,qa_senior_id").eq("id", projectId).maybeSingle(),
     db.rpc("qa_project_member", { project: projectId }),
     db.rpc("qa_role"),
   ]);
@@ -61,6 +61,7 @@ export default async function ProjectRunPage({
         viewerId={user.id}
         canRun={membership.data === true}
         canClassify={membership.data === true || role.data === "qa_manager"}
+        defaultSeniorId={project.data.qa_senior_id}
       />
     </PageContainer>
   );

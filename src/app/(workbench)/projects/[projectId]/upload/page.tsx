@@ -6,6 +6,8 @@ import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
+import { indexCaseOutcomes } from "@/modules/test-cases/services/qa-case-certification";
+import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
 
 export const metadata: Metadata = { title: "Workbook & Test Cases" };
 
@@ -21,7 +23,7 @@ export default async function ProjectUploadPage({
   if (!isValidUuid(projectId)) notFound();
 
   const supabase = await createSupabaseServerClient();
-  const [project, cases, membership, snapshot, latestReview] = await Promise.all([
+  const [project, cases, membership, snapshot, latestReview, runCertification] = await Promise.all([
     supabase.from("projects").select("name").eq("id", projectId).maybeSingle(),
     supabase
       .from("qa_case_library")
@@ -39,6 +41,7 @@ export default async function ProjectUploadPage({
       .order("id", { ascending: false })
       .limit(1)
       .maybeSingle(),
+    loadQaCaseCertifications(supabase, projectId),
   ]);
   if (project.error || cases.error || membership.error) {
     throw new Error("Unable to load the project workbook and test cases.");
@@ -52,12 +55,9 @@ export default async function ProjectUploadPage({
 
   const { edit } = await searchParams;
 
-  const initialOutcomes: Record<string, { status: QaReviewCase["status"]; runId: string | null }> = {};
-  if (!snapshot.error && Array.isArray(snapshot.data)) {
-    for (const row of snapshot.data as QaReviewCase[]) {
-      initialOutcomes[row.caseId] = { status: row.status, runId: row.runId };
-    }
-  }
+  const initialOutcomes = indexCaseOutcomes(
+    !snapshot.error && Array.isArray(snapshot.data) ? snapshot.data as QaReviewCase[] : [],
+  );
 
   return (
     <PageContainer className="space-y-6 pt-6">
@@ -69,6 +69,8 @@ export default async function ProjectUploadPage({
         isCertified={isCertified}
         initialCaseId={edit}
         initialOutcomes={initialOutcomes}
+        certifications={runCertification.certifications}
+        certificationsUnavailable={Boolean(runCertification.error)}
       />
     </PageContainer>
   );

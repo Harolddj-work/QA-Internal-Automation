@@ -1,5 +1,5 @@
 import { pngDimensions, readScreenshot, type ScreenshotEvidence } from "../execution/screenshots.js";
-import { MAX_ATTEMPTS } from "../execution/attempt-policy.js";
+import { MAX_RECORDED_ATTEMPTS } from "../execution/attempt-policy.js";
 import ExcelJS from "exceljs";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -141,9 +141,9 @@ export async function embedScreenshots(prepared: PreparedWorkbook, results: read
     for (const original of prepared.cases) {
         const result = bySource.get(sourceKey(original))!;
         const images: ScreenshotEvidence[] = [...(result.screenshots ?? [])].sort((a, b) => a.attempt - b.attempt);
-        if (images.length > (keepAttempts || result.status === "FLAKY" ? MAX_ATTEMPTS : 1) || new Set(images.map(i => i.attempt)).size !== images.length || (result.disposition !== "EXECUTED" && images.length)) throw new Error("Invalid screenshot retention contract.");
+        if (images.length > (keepAttempts || result.status === "FLAKY" ? MAX_RECORDED_ATTEMPTS : 1) || new Set(images.map(i => i.attempt)).size !== images.length || (result.disposition !== "EXECUTED" && images.length)) throw new Error("Invalid screenshot retention contract.");
         if ((result.status === "PASS" || result.status === "FAIL") && images.some(i => i.status !== result.status)) throw new Error("Screenshot status differs from case result.");
-        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === MAX_ATTEMPTS && new Set(images.map(i => i.status)).size !== 2))) throw new Error("Invalid flaky screenshot statuses.");
+        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === MAX_RECORDED_ATTEMPTS && new Set(images.map(i => i.status)).size !== 2))) throw new Error("Invalid flaky screenshot statuses.");
         if (result.disposition === "ALREADY_PASSED") continue;
         const sheet = prepared.workbook.getWorksheet(original.sourceSheet)!;
         const col = prepared.columns.get(original.sourceSheet)!.screenshots;
@@ -161,7 +161,7 @@ export async function embedScreenshots(prepared: PreparedWorkbook, results: read
         cell.alignment = { ...cell.alignment, wrapText: true, vertical: "top", horizontal: "left", shrinkToFit: false };
         cell.font = { name: "Calibri", size: 10 };
         // Use shorter thumbnails for four attempts to stay within Excel's row height limit.
-        const thumbnailHeight = images.length === MAX_ATTEMPTS ? 100 : 120;
+        const thumbnailHeight = images.length === MAX_RECORDED_ATTEMPTS ? 100 : 120;
         let y = 88;
         for (const evidence of images) {
             const bytes = await readScreenshot(directory, original, evidence);

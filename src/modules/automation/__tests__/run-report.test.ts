@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
+import { compareRunResults } from "../services/run-comparison.ts";
 import {
   buildRunReportModel,
   computeFailureCategoryBreakdown,
@@ -528,5 +529,68 @@ describe("RPT-01 Run Report Model & Excel Export", () => {
     assert.ok(routeSource.includes("requireApiUser"));
     assert.ok(routeSource.includes("isValidUuid"));
     assert.ok(routeSource.includes("buildRunReportExcelBuffer"));
+  });
+});
+
+describe("RPT-02 Previous Run Comparison", () => {
+  it("lists seeded regressions in the report and Excel and excludes inconclusive transitions", async () => {
+    const { cases, selection, classifications } = buildSampleFixtures();
+    const testCase = (caseId: string, status: QaResultCase["status"]): QaResultCase => ({
+      ...cases[0]!, caseId, key: caseId, status,
+    });
+    const current = [
+      testCase("TC-NEW-1", "FAIL"),
+      testCase("TC-NEW-2", "FAIL"),
+      testCase("TC-FIXED", "PASS"),
+      testCase("TC-UNRESOLVED", "FAIL"),
+      testCase("TC-FLAKY", "FLAKY"),
+      testCase("TC-ERROR", "ERROR"),
+      testCase("TC-FROM-SKIP", "FAIL"),
+      testCase("TC-PASS", "PASS"),
+      testCase("TC-CURRENT-ONLY", "FAIL"),
+    ];
+    const previous = {
+      runId: "previous-run",
+      cases: [
+        { caseId: "TC-NEW-1", status: "PASS" },
+        { caseId: "TC-NEW-2", status: "PASS" },
+        { caseId: "TC-FIXED", status: "FAIL" },
+        { caseId: "TC-UNRESOLVED", status: "FAIL" },
+        { caseId: "TC-FLAKY", status: "PASS" },
+        { caseId: "TC-ERROR", status: "PASS" },
+        { caseId: "TC-FROM-SKIP", status: "SKIPPED" },
+        { caseId: "TC-PASS", status: "PASS" },
+        { caseId: "TC-PREVIOUS-ONLY", status: "FAIL" },
+      ] as const,
+    };
+    const report = buildRunReportModel({
+      runId: "current-run",
+      rootRunId: "current-run",
+      parentRunId: null,
+      projectName: "Reporting QA",
+      runStatus: "COMPLETED",
+      selection,
+      cases: current,
+      classifications,
+      comparison: compareRunResults(current, previous),
+    });
+
+    const expected = [
+      ["TC-NEW-1", "New"],
+      ["TC-NEW-2", "New"],
+      ["TC-FIXED", "Fixed"],
+      ["TC-UNRESOLVED", "Still failing"],
+      ["TC-FLAKY", "Flaky"],
+    ];
+    assert.equal(report.comparison?.previousRunId, "previous-run");
+    assert.equal(report.comparison?.comparedCases, 8);
+    assert.deepEqual(report.comparison?.rows.map(({ key, category }) => [key, category]), expected);
+
+    const buffer = await buildRunReportExcelBuffer(report);
+    const workbook = XLSX.read(buffer, { type: "buffer" });
+    const rows = XLSX.utils.sheet_to_json<{ "Test Case ID": string; Category: string }>(
+      workbook.Sheets[RUN_REPORT_SHEET_NAMES.comparison]!, { range: 3 },
+    );
+    assert.deepEqual(rows.map((row) => [row["Test Case ID"], row.Category]), expected);
   });
 });

@@ -42,6 +42,8 @@ import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
+import { QaCaseCertificationLink } from "@/modules/test-cases/components/qa-case-certification-link";
+import { currentCaseOutcome, type CaseOutcomeMap, type CaseRunCertifications } from "@/modules/test-cases/services/qa-case-certification";
 import { ColumnMappingPanel } from "@/modules/workbooks/components/column-mapping-panel";
 import { FileDropzone } from "@/modules/workbooks/components/file-dropzone";
 import { ImportSummaryBar } from "@/modules/workbooks/components/import-summary-bar";
@@ -131,8 +133,6 @@ type OutcomeFilterValue =
   | "flaky"
   | "not_run"
   | "needs_attention";
-
-type CaseOutcomeMap = Record<string, { status: QaReviewCase["status"]; runId: string | null }>;
 
 interface InlineRunResult {
   runId: string;
@@ -304,14 +304,18 @@ export function QaCaseLibrary({
   canEdit,
   isCertified = false,
   initialCaseId,
-  initialOutcomes = {},
+  initialOutcomes,
+  certifications,
+  certificationsUnavailable,
 }: {
   projectId: string;
   cases: LibraryCase[];
   canEdit: boolean;
   isCertified?: boolean;
   initialCaseId?: string | undefined;
-  initialOutcomes?: CaseOutcomeMap;
+  initialOutcomes: CaseOutcomeMap;
+  certifications: CaseRunCertifications;
+  certificationsUnavailable: boolean;
 }) {
   const router = useRouter();
   const path = `/api/projects/${projectId}/qa`;
@@ -371,7 +375,7 @@ export function QaCaseLibrary({
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
 
   // Inline execution results & latest per-case outcomes
-  const [liveOutcomes, setLiveOutcomes] = useState<CaseOutcomeMap>(initialOutcomes);
+  const [liveOutcomes, setLiveOutcomes] = useState<{ base: CaseOutcomeMap; outcomes: CaseOutcomeMap } | null>(null);
   const [inlineRun, setInlineRun] = useState<InlineRunResult | null>(null);
 
   // Zendesk OAuth state (shared across inline card + modal)
@@ -479,9 +483,10 @@ export function QaCaseLibrary({
   }, [isRunning, activeInteractionId]);
 
   const outcomes = useMemo<CaseOutcomeMap>(
-    () => ({ ...initialOutcomes, ...liveOutcomes }),
+    () => liveOutcomes?.base === initialOutcomes ? { ...initialOutcomes, ...liveOutcomes.outcomes } : initialOutcomes,
     [initialOutcomes, liveOutcomes],
   );
+  const hasRunCertifications = cases.some((item) => certifications[item.id]?.length);
 
   // Distinct Excel files & worksheets in the project library
   const availableSourceFiles = useMemo(() => {
@@ -553,7 +558,7 @@ export function QaCaseLibrary({
       }
 
       if (outcomeFilter !== "all") {
-        const latest = outcomes[item.id]?.status ?? "NOT_RUN";
+        const latest = currentCaseOutcome(item, outcomes)?.status ?? "NOT_RUN";
         const prep = prepFor(item);
         if (outcomeFilter === "failed") {
           if (latest !== "FAIL") return false;
@@ -923,16 +928,17 @@ export function QaCaseLibrary({
           ...(!effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
         });
 
-        if (response.run) {
-          setInlineRun(response.run);
+        const run = response.run;
+        if (run) {
+          setInlineRun(run);
           setLiveOutcomes((current) => {
-            const next = { ...current };
-            for (const row of response.run!.cases) {
-              next[row.caseId] = { status: row.status, runId: response.run!.runId };
+            const next = { ...(current?.base === initialOutcomes ? current.outcomes : {}) };
+            for (const row of run.cases) {
+              next[row.caseId] = { version: row.version, status: row.status, runId: run.runId };
             }
-            return next;
+            return { base: initialOutcomes, outcomes: next };
           });
-          const c = response.run.counts;
+          const c = run.counts;
           setMessage(
             `Test run completed: ${c.PASS ?? 0} passed · ${c.FAIL ?? 0} failed · ${c.FLAKY ?? 0} flaky · ${(c.ERROR ?? 0) + (c.BLOCKED ?? 0)} error/blocked.`,
           );
@@ -954,7 +960,7 @@ export function QaCaseLibrary({
         setActiveTwoFactorChallenge(null);
       }
     },
-    [path, allowedOrigins, manualOAuthKey, connectedOAuth, router, ready],
+    [path, allowedOrigins, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
   );
 
   function startRun(payload: {
@@ -1217,6 +1223,21 @@ export function QaCaseLibrary({
             Further edits, workbook imports, retirements, deletions, or test runs should be
             treated carefully as they may differ from the certified snapshot.
           </AlertDescription>
+        </Alert>
+      )}
+      {!isCertified && hasRunCertifications && (
+        <Alert variant="warning">
+          <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+          <AlertTitle>Some test cases in this project are covered by a certified run</AlertTitle>
+          <AlertDescription>
+            Certification applies to the case version in that run. Edited versions need a new certified run.
+          </AlertDescription>
+        </Alert>
+      )}
+      {certificationsUnavailable && (
+        <Alert variant="warning">
+          <AlertCircle className="h-4 w-4" aria-hidden="true" />
+          <AlertDescription>Run certification history is unavailable. Refresh the page to try again.</AlertDescription>
         </Alert>
       )}
 
@@ -1685,13 +1706,17 @@ export function QaCaseLibrary({
               <th className="p-3" scope="col">Case</th>
               <th className="p-3" scope="col">Version</th>
               <th className="p-3" scope="col">Status &amp; Last Run</th>
+              <th className="p-3" scope="col">Run Certification</th>
               <th className="p-3" scope="col">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y">
             {pagedVisible.map((item) => {
               const preparation = prepFor(item);
-              const latest = outcomes[item.id];
+              const latest = currentCaseOutcome(item, outcomes);
+              const caseCertifications = certifications[item.id];
+              const currentCertification = caseCertifications?.find(({ version }) => version === item.current_version);
+              const previousCertification = caseCertifications?.find(({ version }) => version < item.current_version);
               const isInActiveRun = isRunning && runningCaseIds.includes(item.id);
               const isActivelyExecuting =
                 isInActiveRun &&
@@ -1782,7 +1807,15 @@ export function QaCaseLibrary({
                               </Badge>
                             )
                           ) : (
-                            !item.retired && latest && renderCaseOutcomeBadge(latest.status)
+                            !item.retired && (latest?.runId ? (
+                              <Link href={`/projects/${projectId}/runs/${latest.runId}`} className="inline-flex flex-wrap items-center gap-1 hover:underline" title={`Open run ${latest.runId}`}>
+                                <span className="text-xs text-[var(--text-secondary)]">Latest result:</span>
+                                {renderCaseOutcomeBadge(latest.status)}
+                                <span className="text-xs text-[var(--text-secondary)]">· run {latest.runId.slice(0, 8)}</span>
+                              </Link>
+                            ) : previousCertification && latest?.status === "NOT_RUN" ? (
+                              <span className="text-xs text-[var(--text-secondary)]">Not run for this version</span>
+                            ) : null)
                           )}
                           {preparation && !item.retired && (
                             <Button
@@ -1799,6 +1832,20 @@ export function QaCaseLibrary({
                         </div>
                       );
                     })()}
+                  </td>
+                  <td className="p-3 align-top">
+                    {certificationsUnavailable ? (
+                      <span className="text-xs text-[var(--text-secondary)]">Unavailable</span>
+                    ) : currentCertification ? (
+                      <QaCaseCertificationLink projectId={projectId} certification={currentCertification} />
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="muted">Not certified</Badge>
+                        {previousCertification && (
+                          <QaCaseCertificationLink projectId={projectId} certification={previousCertification} />
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3 align-top">
                     {(() => {
@@ -1938,7 +1985,7 @@ export function QaCaseLibrary({
             })}
             {!visible.length && (
               <tr>
-                <td className="p-5 text-muted-foreground" colSpan={canEdit ? 5 : 4}>
+                <td className="p-5 text-muted-foreground" colSpan={canEdit ? 6 : 5}>
                   {showRetired
                     ? "No retired cases match this filter."
                     : cases.length === 0

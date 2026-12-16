@@ -107,10 +107,10 @@ Section 3 should persist, at minimum:
 
 Runtime IDs such as conversation IDs and ticket IDs must be captured from actual adapter responses and remain scoped to the attempt. They must never be fabricated or inserted back into the conversion instructions.
 
-Maximum attempts: **4**, consisting of one initial attempt and up to three retries after assertion failures. Stop when the case passes or an attempt returns an execution error.
+The maximum is **three total attempts**, including the initial attempt and up to two retries after assertion failures. Stop when the case passes or an attempt returns an execution error.
 
 - A first-attempt pass: `PASS`.
-- Four failing attempts: `FAIL`.
+- Three failing attempts: `FAIL`.
 - A pass after one or more assertion failures: `FLAKY`.
 - Any execution/adapter error: `CANNOT RUN`.
 

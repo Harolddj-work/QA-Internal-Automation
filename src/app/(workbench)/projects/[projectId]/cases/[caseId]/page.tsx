@@ -10,6 +10,7 @@ import {
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
 
 export const metadata: Metadata = {
   title: "Case Version History",
@@ -24,7 +25,7 @@ export default async function CaseVersionsPage({
   const { projectId, caseId } = await params;
   if (!isValidUuid(projectId) || !isValidUuid(caseId)) notFound();
   const db = await createSupabaseServerClient();
-  const [item, versions, membership] = await Promise.all([
+  const [item, versions, membership, runCertification] = await Promise.all([
     db
       .from("qa_cases")
       .select("case_key,current_version,retired")
@@ -37,6 +38,7 @@ export default async function CaseVersionsPage({
       .eq("case_id", caseId)
       .order("version", { ascending: false }),
     db.rpc("qa_project_member", { project: projectId }),
+    loadQaCaseCertifications(db, projectId, caseId),
   ]);
   if (item.error || versions.error) throw new Error("Unable to load case versions.");
   const testCase = item.data;
@@ -58,6 +60,8 @@ export default async function CaseVersionsPage({
         currentVersion={testCase.current_version}
         versions={(versions.data ?? []) as CaseVersionRow[]}
         canReveal={membership.data === true}
+        certifications={runCertification.certifications[caseId] ?? []}
+        certificationsUnavailable={Boolean(runCertification.error)}
       />
     </PageContainer>
   );

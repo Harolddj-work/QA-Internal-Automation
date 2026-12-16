@@ -1,6 +1,7 @@
 import { matchingMethods, type MatchingMethod, type OutcomeStatus, type QaCaseContent, type QaCaseSnapshot } from "../../../../apps/worker/src/qa/contracts.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
 import { reviewCredentialText } from "../../../infrastructure/security/qa-credentials.ts";
+import type { RunComparison } from "../../automation/services/run-comparison.ts";
 import type { QaRunCertificationSummary } from "./run-certification.ts";
 
 export { failureCategories, matchingMethods, outcomeLabels, outcomeStatuses, qaRoleLabels, qaRoles } from "../../../../apps/worker/src/qa/contracts.ts";
@@ -42,6 +43,7 @@ export interface QaRun {
   classifications: Record<string, string>;
   suite: Array<Omit<QaReviewCase, "status" | "runId"> & { status: OutcomeStatus; runId: string }>;
   certification?: QaRunCertificationSummary;
+  comparison?: RunComparison | null;
 }
 export interface QaReviewCase {
   caseId: string;

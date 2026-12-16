@@ -77,7 +77,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !BROWSER_ASSERTIONS.has(a.type)))
         return "Plan requires an unavailable or undeclared execution capability.";
     if (!options.allowRepeat)
-        return "Set QA_ALLOW_REPEAT=1 only after authorizing up to three retries in a test environment.";
+        return `Set QA_ALLOW_REPEAT=1 only after authorizing up to ${MAX_ATTEMPTS} total attempts in a test environment.`;
     if (!options.origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
     if (item.actions[0]?.type !== "navigate")

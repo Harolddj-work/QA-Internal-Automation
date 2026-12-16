@@ -2,6 +2,7 @@
 
 import type { RefObject } from "react";
 import { cn } from "@/shared/utils/utils";
+import { emptyComparisonMessage } from "@/modules/automation/services/run-comparison";
 import {
   outcomeLabels,
   outcomeStatuses,
@@ -25,6 +26,7 @@ export function QaRunPrintReport({
   const hasSuiteChain = report.suite.some(
     (item) => item.runId !== report.runId,
   );
+  const comparison = report.comparison;
 
   return (
     <article className="hidden print:block qa-cert-document">
@@ -195,6 +197,37 @@ export function QaRunPrintReport({
           </table>
         </section>
       ) : null}
+
+      {comparison && (
+        <section className="qa-cert-section">
+          <h2 className="qa-cert-section-heading">Previous Run Comparison</h2>
+          <p className="qa-cert-run-ref">Previous run {comparison.previousRunId}</p>
+          {comparison.rows.length > 0 ? (
+            <table className="qa-cert-cases-table">
+              <thead>
+                <tr>
+                  <th scope="col">Test case</th>
+                  <th scope="col">Previous</th>
+                  <th scope="col">Current</th>
+                  <th scope="col">Category</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparison.rows.map((row) => (
+                  <tr key={row.caseId}>
+                    <td>{row.key} · {row.title}</td>
+                    <td>{outcomeLabels[row.previousStatus]}</td>
+                    <td>{outcomeLabels[row.status]}</td>
+                    <td>{row.category}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p>{emptyComparisonMessage(comparison)}</p>
+          )}
+        </section>
+      )}
 
       {/* E. Complete Test Case Results Table (all cases, never truncated by pagination/filters) */}
       <section className="qa-cert-section">

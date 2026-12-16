@@ -7,9 +7,9 @@ import ExcelJS from "exceljs";
 import { prepareWorkbook, applyResults, embedScreenshots, saveWorkbook } from "../update.js";
 import { summarize, alreadyPassed, type AttemptResult, type StepStatus } from "../../execution/results.js";
 import { saveScreenshot, retainScreenshots } from "../../execution/screenshots.js";
-import { ATTEMPT_NUMBERS } from "../../execution/attempt-policy.js";
+import { RECORDED_ATTEMPT_NUMBERS } from "../../execution/attempt-policy.js";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAIUlEQVR4nGN0rN3CQEvARFPTRy0YtWDUglELRi0YtQAKAFpZAZZV1WSJAAAAAElFTkSuQmCC", "base64");
-test("embeds a first-pass screenshot and up to four flaky screenshots", async () => {
+test("embeds a first-pass screenshot and four screenshots from an older flaky run", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-embed-"));
     try {
         const input = path.join(dir, "input.xlsx"), output = path.join(dir, "output.xlsx");
@@ -25,7 +25,7 @@ test("embeds a first-pass screenshot and up to four flaky screenshots", async ()
             const statuses: StepStatus[] = i === 0 ? ["PASS"] : ["FAIL","FAIL","FAIL","PASS"];
             const attempts: AttemptResult[] = [];
             for (const [j,status] of statuses.entries()) {
-                const a: AttemptResult = {...original, attempt:ATTEMPT_NUMBERS[j]!, status, startedAt:"",finishedAt:"",actions:[],assertions:[],runtime:{},errors:[]};
+                const a: AttemptResult = {...original, attempt:RECORDED_ATTEMPT_NUMBERS[j]!, status, startedAt:"",finishedAt:"",actions:[],assertions:[],runtime:{},errors:[]};
                 a.screenshot = await saveScreenshot(dir,a,png); attempts.push(a);
             }
             const r = summarize(original,attempts); await retainScreenshots(dir,r); results.push(r);

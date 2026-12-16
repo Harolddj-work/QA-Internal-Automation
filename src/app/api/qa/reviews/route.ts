@@ -93,6 +93,7 @@ export async function POST(request: Request) {
   const submittedProject = body.action === "submit_project";
   const submittedRun = body.action === "submit_run";
   const submitted = submittedProject || submittedRun;
+  let runSeniorId: string | null = null;
 
   if (submittedProject) {
     // Feature 4.3: Enforce certified-project protection server-side immediately
@@ -144,6 +145,33 @@ export async function POST(request: Request) {
         { status: 409, headers },
       );
     }
+
+    const { data: run, error: runError } = await auth.supabase
+      .from("execution_runs")
+      .select("project_id")
+      .eq("id", body.id)
+      .maybeSingle();
+    if (runError) {
+      return Response.json({ error: "Unable to load the run’s project." }, { status: 500, headers });
+    }
+    if (!run?.project_id) {
+      return Response.json({ error: "Run not found." }, { status: 404, headers });
+    }
+
+    const { data: assignee, error: assigneeError } = await auth.supabase.rpc("qa_project_assignee", {
+      project: run.project_id,
+      submitter: auth.user.id,
+    });
+    if (assigneeError) {
+      return Response.json({ error: "Unable to verify the project’s QA Senior assignment." }, { status: 500, headers });
+    }
+    if (!assignee) {
+      return Response.json(
+        { error: "Assign an active QA Senior other than yourself in Project Progress before submitting this run." },
+        { status: 400, headers },
+      );
+    }
+    runSeniorId = assignee;
   }
 
   let expectedRevision: number | null = null;
@@ -193,6 +221,7 @@ export async function POST(request: Request) {
       ? await auth.supabase.rpc("qa_submit_review", {
           root: body.id,
           note,
+          senior: runSeniorId,
         })
       : await auth.supabase.rpc("qa_review_action", {
           review_id: body.id,
@@ -206,6 +235,12 @@ export async function POST(request: Request) {
         });
 
   if (error) {
+    if (submittedRun && error.code === "PGRST202") {
+      return Response.json(
+        { error: "Run certification needs the QA Senior assignment migration in Supabase. Ask an administrator to apply it, then retry." },
+        { status: 503, headers },
+      );
+    }
     if (error.code === "40001") {
       return Response.json(
         { error: STALE_REVIEW_CONFLICT_MESSAGE },

@@ -6,7 +6,7 @@ import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../convers
 import { processWorkbook } from "../pipeline/processWorkbook.js";
 import { applyResults, embedScreenshots, prepareWorkbook, saveWorkbook, type PreparedWorkbook } from "../excel-update/update.js";
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
-import { ATTEMPT_NUMBERS, MAX_ATTEMPTS } from "../execution/attempt-policy.js";
+import { MAX_RECORDED_ATTEMPTS, RECORDED_ATTEMPT_NUMBERS } from "../execution/attempt-policy.js";
 import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } from "../execution/results.js";
 import { writeWorkflowProgress } from "./progress.js";
 import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
@@ -106,8 +106,8 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     });
     return { outputWorkbook: output, executionResults: resultPath, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length };
 }
-const ScreenshotSchema = z.object({ attempt: z.literal(ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
-const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
+const ScreenshotSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
 export async function writeback(original: string, resultFile: string, output: string): Promise<string> {
     if (path.extname(original).toLowerCase() !== ".xlsx" || path.extname(output).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");

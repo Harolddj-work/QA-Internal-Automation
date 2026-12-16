@@ -2,6 +2,7 @@ import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { getSupabaseServerConfig } from "@/config/env";
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
+import { loadRunComparison } from "@/modules/automation/services/previous-qa-run";
 import { failureCategories, isRecord } from "@/modules/reviews/services/qa-workflow";
 import {
   summarizeRunCertifications,
@@ -20,14 +21,14 @@ export async function GET(_request: Request, { params }: Context) {
   const { runId } = await params;
   if (!isValidUuid(runId)) return fail("Run not found.", 404);
   const [run, job, classifications] = await Promise.all([
-    auth.supabase.from("execution_runs").select("status,user_id,started_at,completed_at,created_at").eq("id", runId).maybeSingle(),
+    auth.supabase.from("execution_runs").select("status,user_id,project_id,started_at,completed_at,created_at").eq("id", runId).maybeSingle(),
     auth.supabase.from("qa_jobs").select("root_run_id,parent_run_id,selection,result,progress,challenge,error").eq("run_id", runId).maybeSingle(),
     auth.supabase.from("qa_failure_classifications").select("case_id,category").eq("run_id", runId),
   ]);
   if (run.error || job.error || classifications.error) return fail("Unable to load the test run.", 500);
   if (!run.data || !job.data) return fail("Run not found.", 404);
   const { root_run_id, parent_run_id, selection, result, progress, challenge, error } = job.data;
-  const [suite, reviewsRes, rootRunRes, chainJobsRes] = await Promise.all([
+  const [suite, reviewsRes, rootRunRes, chainJobsRes, comparisonRes] = await Promise.all([
     run.data.status === "COMPLETED"
       ? auth.supabase.rpc("qa_run_rollup", { root: root_run_id })
       : Promise.resolve({ data: [], error: null }),
@@ -51,10 +52,18 @@ export async function GET(_request: Request, { params }: Context) {
       .from("qa_jobs")
       .select("run_id")
       .eq("root_run_id", root_run_id),
+    loadRunComparison(auth.supabase, {
+      id: runId,
+      projectId: run.data.project_id,
+      parentRunId: parent_run_id,
+      startedAt: run.data.started_at ?? run.data.created_at,
+      status: run.data.status,
+    }, Array.isArray(result?.cases) ? result.cases : undefined),
   ]);
   if (suite.error || reviewsRes.error || rootRunRes.error || chainJobsRes.error) {
     return fail("Unable to load the combined suite result.", 500);
   }
+  if (comparisonRes.error) return fail("Unable to compare this run with the previous run.", 500);
   const chainRunIds = (chainJobsRes.data ?? []).map((item) => item.run_id);
   const activeChainRes =
     chainRunIds.length > 0
@@ -80,6 +89,7 @@ export async function GET(_request: Request, { params }: Context) {
     classifications: Object.fromEntries((classifications.data ?? []).map(row => [row.case_id, row.category])),
     suite: suite.data ?? [],
     certification,
+    comparison: comparisonRes.comparison,
   }, { headers });
 }
 

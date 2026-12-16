@@ -118,7 +118,7 @@ export function summarizeRunCertifications(
 
 /**
  * Evaluates whether the current viewer can submit a completed test run for
- * QA certification via `qa_submit_review(root, note)`.
+ * QA certification.
  */
 export function evaluateRunCertificationEligibility(input: {
   runStatus: string;
@@ -126,6 +126,7 @@ export function evaluateRunCertificationEligibility(input: {
   canRun: boolean;
   viewerId: string;
   rootRunOwnerId: string;
+  projectSeniorId: string | null;
   suite: ReadonlyArray<{ status: OutcomeStatus }>;
   certification: QaRunCertificationSummary | null | undefined;
 }): RunCertificationEligibility {
@@ -221,13 +222,15 @@ export function evaluateRunCertificationEligibility(input: {
   }
 
   return {
-    canSubmit: true,
+    canSubmit: input.projectSeniorId !== null,
     isCertified: false,
     hasOpenReview: false,
     hasBlockingCases: false,
     blockingCount: 0,
     requiresNote,
     exceptionalCount,
-    reason: null,
+    reason: input.projectSeniorId === null
+      ? "Assign a QA Senior to the project before submitting this run."
+      : null,
   };
 }

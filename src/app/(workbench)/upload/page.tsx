@@ -8,6 +8,8 @@ import { APP_ROUTES } from "@/shared/constants/constants";
 import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
+import { indexCaseOutcomes, type CaseOutcomeMap, type CaseRunCertifications } from "@/modules/test-cases/services/qa-case-certification";
+import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
 
 export const metadata: Metadata = {
   title: "Workbook & Test Cases",
@@ -45,11 +47,13 @@ export default async function UploadPage({
 
   let projectCases: LibraryCase[] = [];
   let canEdit = false;
-  const initialOutcomes: Record<string, { status: QaReviewCase["status"]; runId: string | null }> = {};
+  let initialOutcomes: CaseOutcomeMap = {};
+  let certifications: CaseRunCertifications = {};
+  let certificationsUnavailable = false;
   let loadError = false;
 
   if (selectedProject) {
-    const [casesRes, membershipRes, snapshotRes] = await Promise.all([
+    const [casesRes, membershipRes, snapshotRes, runCertification] = await Promise.all([
       supabase
         .from("qa_case_library")
         .select("id,case_key,current_version,retired,content")
@@ -57,6 +61,7 @@ export default async function UploadPage({
         .order("case_key"),
       supabase.rpc("qa_project_member", { project: selectedProject.id }),
       supabase.rpc("qa_project_review_snapshot", { project: selectedProject.id }),
+      loadQaCaseCertifications(supabase, selectedProject.id),
     ]);
 
     if (casesRes.error || membershipRes.error) {
@@ -65,10 +70,10 @@ export default async function UploadPage({
       projectCases = (casesRes.data ?? []) as LibraryCase[];
       canEdit = membershipRes.data === true;
       if (!snapshotRes.error && Array.isArray(snapshotRes.data)) {
-        for (const row of snapshotRes.data as QaReviewCase[]) {
-          initialOutcomes[row.caseId] = { status: row.status, runId: row.runId };
-        }
+        initialOutcomes = indexCaseOutcomes(snapshotRes.data as QaReviewCase[]);
       }
+      certifications = runCertification.certifications;
+      certificationsUnavailable = Boolean(runCertification.error);
     }
   }
 
@@ -150,6 +155,8 @@ export default async function UploadPage({
             canEdit={canEdit}
             initialCaseId={params.edit}
             initialOutcomes={initialOutcomes}
+            certifications={certifications}
+            certificationsUnavailable={certificationsUnavailable}
           />
         )
       ) : (

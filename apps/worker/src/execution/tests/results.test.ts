@@ -6,7 +6,7 @@ import { matches } from "../browser.js";
 import { preflight, type InstructionCase, type RunnerOptions } from "../runner.js";
 const id = { testCaseId: "T-1", sourceSheet: "QA", sourceRow: 4 };
 function attempt(status: StepStatus, n: AttemptNumber): AttemptResult { return { ...id, attempt: n, status, startedAt: "", finishedAt: "", actions: [], assertions: [], runtime: {}, errors: [] }; }
-for (const [statuses, expected] of [[['PASS'], 'PASS'], [['FAIL', 'FAIL', 'FAIL', 'FAIL'], 'FAIL'], [['FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'FAIL', 'FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'ERROR'], 'CANNOT RUN'], [['ERROR'], 'CANNOT RUN'], [[], 'CANNOT RUN']] as [
+for (const [statuses, expected] of [[['PASS'], 'PASS'], [['FAIL', 'FAIL', 'FAIL'], 'FAIL'], [['FAIL', 'FAIL'], 'CANNOT RUN'], [['FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'ERROR'], 'CANNOT RUN'], [['ERROR'], 'CANNOT RUN'], [[], 'CANNOT RUN']] as [
     StepStatus[],
     string
 ][]) {

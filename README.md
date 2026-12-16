@@ -84,7 +84,7 @@ npx.cmd playwright install chromium
 
 1. Point `.env.local` at a Supabase project and supply its public URL, publishable key, and server secret. Apply the SQL files in [`supabase/migrations`](supabase/migrations) in filename order. The migrations are the schema reference for a fresh installation and for upgrading an existing database.
 2. For invitations, set `APP_URL` to the workbench origin, add `<APP_URL>/auth/confirm` to the Supabase Auth redirect allowlist, and configure email delivery. The repository includes the [password recovery template](supabase/templates/recovery.html). A workbench administrator provisions users and assigns QA roles from **Administration**. New employees set a password through the email link or sign in with the temporary password and change it on first sign-in.
-3. Set `QA_ALLOWED_ORIGINS` to the approved test targets. Set `QA_ALLOW_REPEAT=1` for queue or CLI runs that are authorized to retry cases. A case can have up to four attempts in total.
+3. Set `QA_ALLOWED_ORIGINS` to the approved test targets. Set `QA_ALLOW_REPEAT=1` for queue or CLI runs that are authorized to retry cases. A case can have up to three attempts in total.
 4. After applying [the signature and certification migration](supabase/migrations/20261215000001_qa_signatures_and_certified_protection.sql), set `QA_SIGNATURES_MIGRATION_APPLIED=true` in the app environment so approval and release signatures are persisted. Apply this setting and migration together for the target database.
 5. Start the app and open `http://localhost:3000`.
 

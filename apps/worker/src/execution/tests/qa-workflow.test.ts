@@ -106,8 +106,8 @@ test("a managed 50-case workbook runs in Chromium and exports the correct status
         const manifest = JSON.parse(await fs.readFile(workflow.executionResults, "utf8")) as { cases: CaseResult[] };
         assert.equal(manifest.cases.length, 50);
         assert.deepEqual(manifest.cases.map(qaOutcome), [...Array.from({ length: 48 }, () => "PASS"), "FAIL", "SKIPPED"]);
-        assert.equal(manifest.cases[48]?.attempts.length, 4);
-        assert.equal(manifest.cases[48]?.screenshots?.length, 4);
+        assert.deepEqual(manifest.cases[48]?.attempts.map((attempt) => attempt.attempt), [1, 2, 3]);
+        assert.equal(manifest.cases[48]?.screenshots?.length, 3);
         assert.equal(manifest.cases[0]?.attempts[0]?.assertions[0]?.validation?.observed, `${origin}/ready`);
         assert.match(manifest.cases[49]?.remarks ?? "", /Outside the pilot scope/);
         const updated = new ExcelJS.Workbook();

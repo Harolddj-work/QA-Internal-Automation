@@ -30,9 +30,11 @@ import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { Progress } from "@/shared/components/ui/progress";
 import { Skeleton } from "@/shared/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/shared/components/ui/table";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import { QaRunCertificationCard } from "@/modules/automation/components/qa-run-certification-card";
 import { QaRunPrintReport } from "@/modules/automation/components/qa-run-print-report";
+import { emptyComparisonMessage } from "@/modules/automation/services/run-comparison";
 import {
   buildRunReportModel,
   formatReportDuration,
@@ -108,6 +110,7 @@ export function QaRunDetails({
   viewerId,
   canRun,
   canClassify,
+  defaultSeniorId,
 }: {
   projectId: string;
   projectName?: string;
@@ -115,6 +118,7 @@ export function QaRunDetails({
   viewerId?: string;
   canRun: boolean;
   canClassify: boolean;
+  defaultSeniorId: string | null;
 }) {
   const router = useRouter();
   const printLogoRef = useRef<HTMLImageElement | null>(null);
@@ -179,6 +183,7 @@ export function QaRunDetails({
       classifications: run.classifications,
       suite: run.suite,
       certification: run.certification?.latest ?? null,
+      comparison: run.comparison,
     });
   }, [run, projectName]);
 
@@ -390,6 +395,7 @@ export function QaRunDetails({
           : "Run Failed";
 
   const canonicalCounts = reportModel?.totals.counts ?? run.result?.counts;
+  const comparison = reportModel?.comparison;
 
   return (
     <div className="space-y-6" data-qa-print-report>
@@ -424,7 +430,7 @@ export function QaRunDetails({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {run.parentRunId && (
+            {run.parentRunId && !comparison && (
               <Button variant="ghost" size="sm" asChild title="Open previous run">
                 <Link href={`/projects/${projectId}/runs/${run.parentRunId}`}>
                   <History className="h-3.5 w-3.5" aria-hidden="true" />
@@ -669,6 +675,51 @@ export function QaRunDetails({
         </CardContent>
       </Card>
 
+      {run.status === "COMPLETED" && run.result && (
+        <Card>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold">Previous Run Comparison</CardTitle>
+            {comparison && (
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/projects/${projectId}/runs/${comparison.previousRunId}`}>
+                  Open previous run
+                </Link>
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent>
+            {comparison?.rows.length ? (
+              <TableContainer>
+                <Table aria-label="Case outcome comparison">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Test case</TableHead>
+                      <TableHead>Previous</TableHead>
+                      <TableHead>Current</TableHead>
+                      <TableHead>Category</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {comparison.rows.map((row) => (
+                      <TableRow key={row.caseId}>
+                        <TableCell>{row.key} · {row.title}</TableCell>
+                        <TableCell><StatusBadge status={outcomeToBadgeStatus(row.previousStatus)} /></TableCell>
+                        <TableCell><StatusBadge status={outcomeToBadgeStatus(row.status)} /></TableCell>
+                        <TableCell className="font-medium">{row.category}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            ) : (
+              <p className="text-sm text-[var(--text-secondary)]">
+                {comparison ? emptyComparisonMessage(comparison) : "No previous completed QA run is available."}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Run-level QA Certification (RPT-03) */}
       {run.status === "COMPLETED" && (
         <QaRunCertificationCard
@@ -676,6 +727,7 @@ export function QaRunDetails({
           run={run}
           canRun={canRun}
           viewerId={viewerId}
+          defaultSeniorId={defaultSeniorId}
         />
       )}
 

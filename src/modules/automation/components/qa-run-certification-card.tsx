@@ -54,11 +54,13 @@ export function QaRunCertificationCard({
   run,
   canRun,
   viewerId,
+  defaultSeniorId,
 }: {
   projectId: string;
   run: QaRun;
   canRun: boolean;
   viewerId?: string;
+  defaultSeniorId: string | null;
 }) {
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -79,6 +81,7 @@ export function QaRunCertificationCard({
     canRun,
     viewerId: viewerId ?? "",
     rootRunOwnerId: run.rootRunUserId ?? run.userId,
+    projectSeniorId: defaultSeniorId,
     suite: suiteForCheck,
     certification: run.certification,
   });
@@ -271,7 +274,15 @@ export function QaRunCertificationCard({
                   </AlertDescription>
                 </Alert>
               ) : null}
-              {eligibility.reason ? (
+              {defaultSeniorId === null ? (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  A project owner or admin must assign a QA Senior in{" "}
+                  <Link href={`/projects/${projectId}#project-review`} className="font-medium text-[var(--link-accent)] hover:underline">
+                    Project Progress
+                  </Link>{" "}
+                  before you can submit this run.
+                </p>
+              ) : eligibility.reason ? (
                 <p className="text-xs text-[var(--text-secondary)]">
                   {eligibility.reason}
                 </p>
@@ -323,9 +334,9 @@ export function QaRunCertificationCard({
       </Card>
 
       <Dialog
-        open={dialogOpen}
+        open={dialogOpen && eligibility.canSubmit}
         onOpenChange={(open) => {
-          if (!busy) setDialogOpen(open);
+          if (!busy && (!open || eligibility.canSubmit)) setDialogOpen(open);
         }}
       >
         <DialogContent>
@@ -337,7 +348,7 @@ export function QaRunCertificationCard({
               <span className="font-mono font-medium">
                 {run.rootRunId.slice(0, 8)}
               </span>{" "}
-              and routes it to QA Senior review and QA Manager certification.
+              and sends it to the project’s assigned QA Senior for review before QA Manager certification.
             </DialogDescription>
           </DialogHeader>
 
@@ -393,7 +404,7 @@ export function QaRunCertificationCard({
               <Button
                 type="submit"
                 disabled={
-                  busy || (eligibility.requiresNote && !note.trim())
+                  busy || !eligibility.canSubmit || (eligibility.requiresNote && !note.trim())
                 }
               >
                 {busy ? "Submitting..." : "Submit Run"}

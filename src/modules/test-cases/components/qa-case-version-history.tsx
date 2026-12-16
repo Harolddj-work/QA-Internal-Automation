@@ -5,6 +5,8 @@ import { Eye, EyeOff, Lock } from "lucide-react";
 import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
+import { QaCaseCertificationLink } from "@/modules/test-cases/components/qa-case-certification-link";
+import type { CaseRunCertification } from "@/modules/test-cases/services/qa-case-certification";
 import {
   collectVaultTokenIdsFromFields,
   containsSensitiveCredentials,
@@ -24,12 +26,16 @@ export function QaCaseVersionHistory({
   currentVersion,
   versions,
   canReveal,
+  certifications,
+  certificationsUnavailable,
 }: {
   projectId: string;
   caseId: string;
   currentVersion: number;
   versions: CaseVersionRow[];
   canReveal: boolean;
+  certifications: CaseRunCertification[];
+  certificationsUnavailable: boolean;
 }) {
   const [revealed, setRevealed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -143,9 +149,15 @@ export function QaCaseVersionHistory({
           {error}
         </p>
       )}
+      {certificationsUnavailable && (
+        <p role="status" className="text-sm text-[var(--text-secondary)]">
+          Run certification history is unavailable. Refresh the page to try again.
+        </p>
+      )}
 
       {versions.map((row) => {
         const content = row.content;
+        const certification = certifications.find(({ version }) => version === row.version);
         const fields = [
           ["Saved (UTC)", `${historyTimestamp(row.created_at)} UTC`],
           ["Default matching method", content.method],
@@ -166,6 +178,11 @@ export function QaCaseVersionHistory({
             <summary className="cursor-pointer font-medium">
               Version {row.version} · {renderField(content.title)}
             </summary>
+            {certification && (
+              <div className="mt-3">
+                <QaCaseCertificationLink projectId={projectId} certification={certification} />
+              </div>
+            )}
             <dl className="mt-3 grid gap-4 text-sm md:grid-cols-2">
               {fields.map(([label, value]) => (
                 <div key={label}>

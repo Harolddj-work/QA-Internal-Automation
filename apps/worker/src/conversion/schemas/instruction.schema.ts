@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_ATTEMPTS } from "../../execution/attempt-policy.ts";
+import { MAX_ATTEMPTS, MAX_RECORDED_ATTEMPTS } from "../../execution/attempt-policy.ts";
 import { PlannerResultSchema } from "../types/conversion.types.ts";
 
 export const PipelineCaseSchema = z.object({
@@ -58,7 +58,7 @@ export const PlaywrightInstructionFileSchema = z.object({
   generatedAt: z.string().datetime(),
   executionRules: z.object({
     executeOnlyStatus: z.literal("READY"),
-    maxAttempts: z.union([z.literal(3), z.literal(MAX_ATTEMPTS)]),
+    maxAttempts: z.literal([MAX_ATTEMPTS, MAX_RECORDED_ATTEMPTS]),
     stopAfter: z.tuple([z.literal("PASS"), z.literal("ERROR")]).optional(),
     resultClassification: z.object({
       allPass: z.literal("PASS"),

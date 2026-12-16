@@ -21,6 +21,55 @@ import {
   encryptCaseCredential,
 } from "../../../infrastructure/security/qa-credential-crypto.ts";
 import { parseCaseContent, type LibraryCase } from "../../reviews/services/qa-workflow.ts";
+import { currentCaseOutcome, indexCaseOutcomes, indexCaseRunCertifications } from "../services/qa-case-certification.ts";
+
+describe("Case version certification", () => {
+  it("keeps an earlier certificate beside a later failure and separates edited versions", () => {
+    const certified = indexCaseRunCertifications([{
+      root_run_id: "run-a",
+      status: "certified",
+      snapshot: [{ caseId: "case-1", version: 1, status: "PASS" }],
+      exceptions: {},
+    }]);
+    const outcomes = indexCaseOutcomes([{
+      caseId: "case-1", key: "TC-001", title: "Login button", version: 1, status: "FAIL", runId: "run-b",
+    }]);
+
+    assert.deepEqual(currentCaseOutcome({ id: "case-1", current_version: 1 }, outcomes), {
+      version: 1, status: "FAIL", runId: "run-b",
+    });
+    assert.equal(currentCaseOutcome({ id: "case-1", current_version: 2 }, outcomes), undefined);
+    assert.deepEqual(certified["case-1"], [{ version: 1, runId: "run-a", acceptedWithException: false }]);
+  });
+
+  it("keeps the latest certified run per version and labels only approved exceptions", () => {
+    const firstRun = {
+      root_run_id: "first-run", status: "certified", exceptions: {},
+      snapshot: [{ caseId: "case-1", version: 1, status: "PASS" }],
+    };
+    const certifications = indexCaseRunCertifications([
+      { ...firstRun, root_run_id: null, snapshot: [{ caseId: "project-only", version: 1, status: "PASS" }] },
+      { ...firstRun, root_run_id: "pending", status: "approved", snapshot: [{ caseId: "pending", version: 1, status: "PASS" }] },
+      {
+        root_run_id: "newer-run", status: "certified_with_exceptions", exceptions: { "case-2": "Approved skip" },
+        snapshot: [
+          { caseId: "case-1", version: 2, status: "PASS" },
+          { caseId: "case-2", version: 1, status: "SKIPPED" },
+          { caseId: "case-3", version: 1, status: "SKIPPED" },
+        ],
+      },
+      { ...firstRun, root_run_id: "later-certification-for-v1" },
+      firstRun,
+    ]);
+    assert.deepEqual(certifications, {
+      "case-1": [
+        { version: 2, runId: "newer-run", acceptedWithException: false },
+        { version: 1, runId: "later-certification-for-v1", acceptedWithException: false },
+      ],
+      "case-2": [{ version: 1, runId: "newer-run", acceptedWithException: true }],
+    });
+  });
+});
 
 async function buildSampleWorkbookBuffer(): Promise<Uint8Array> {
   const wb = new ExcelJS.Workbook();

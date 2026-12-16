@@ -62,7 +62,7 @@ export function classify(attempts: readonly AttemptResult[]): CaseStatus {
     if (passes === attempts.length) return "PASS";
     if (passes > 0) return "FLAKY";
     if (attempts.some(a => a.runtime.twoFactorFailed === true)) return "FAIL";
-    return attempts.length === MAX_ATTEMPTS ? "FAIL" : "CANNOT RUN";
+    return attempts.length >= MAX_ATTEMPTS ? "FAIL" : "CANNOT RUN";
 }
 export function blocked(item: SourceIdentity, disposition: Exclude<CaseResult["disposition"], "EXECUTED" | "ALREADY_PASSED">, reason: string): CaseResult {
     return { ...identity(item), status: "CANNOT RUN", attempts: [], disposition, actualResult: "Not executed.", remarks: reason };

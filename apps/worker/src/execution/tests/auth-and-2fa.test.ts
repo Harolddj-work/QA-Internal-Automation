@@ -222,7 +222,7 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     }
   });
 
-  it("classifies a 2FA timeout attempt as FAIL immediately without requiring 3 retries", () => {
+  it("classifies a 2FA timeout attempt as FAIL immediately", () => {
     const attempt: AttemptResult = {
       testCaseId: "TC-2FA-1",
       sourceSheet: "Login",

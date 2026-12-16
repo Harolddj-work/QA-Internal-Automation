@@ -8,11 +8,13 @@ import {
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import type { QaResultCase, QaRun } from "../../reviews/services/qa-workflow.ts";
 import type { QaRunCertificationRecord } from "../../reviews/services/run-certification.ts";
+import type { RunComparison } from "./run-comparison.ts";
 
 export const RUN_REPORT_SHEET_NAMES = {
   summary: "Run Summary",
   results: "Test Results",
   details: "Execution Details",
+  comparison: "Run Comparison",
 } as const;
 
 const EXCEL_MAX_CELL_CHARS = 32_000;
@@ -89,6 +91,7 @@ export interface RunReportModel {
   cases: RunReportCaseRow[];
   suite: RunReportSuiteRow[];
   certification: QaRunCertificationRecord | null;
+  comparison: RunComparison | null;
 }
 
 export interface BuildRunReportInput {
@@ -106,6 +109,7 @@ export interface BuildRunReportInput {
   classifications: Readonly<Record<string, string>>;
   suite?: QaRun["suite"];
   certification?: QaRunCertificationRecord | null;
+  comparison?: RunComparison | null;
 }
 
 function sanitizeText(value: string | null | undefined): string {
@@ -395,5 +399,11 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
     cases,
     suite,
     certification: input.certification ?? null,
+    comparison: input.comparison
+      ? {
+          ...input.comparison,
+          rows: input.comparison.rows.map((row) => ({ ...row, title: sanitizeText(row.title) })),
+        }
+      : null,
   };
 }
