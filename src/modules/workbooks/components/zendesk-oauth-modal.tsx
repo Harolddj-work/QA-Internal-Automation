@@ -52,8 +52,9 @@ export function ZendeskOAuthModal({
             Connect Zendesk OAuth
           </DialogTitle>
           <DialogDescription>
-            This workbook includes test steps that use Zendesk OAuth. Connect your Zendesk
-            account (or paste an existing OAuth access token) before starting the automation run.
+            This workbook includes test steps that use Zendesk OAuth. Connect using a matched
+            configuration from your personal OAuth Library (or add a new encrypted config) before
+            starting the automation run.
           </DialogDescription>
         </DialogHeader>
 
