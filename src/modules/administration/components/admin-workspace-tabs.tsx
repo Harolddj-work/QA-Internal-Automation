@@ -1,6 +1,3 @@
-"use client";
-
-import { useSearchParams } from "next/navigation";
 import { TabNav, type TabNavItem } from "@/shared/components/ui/tabs";
 import { APP_ROUTES } from "@/shared/constants/constants";
 
@@ -8,6 +5,7 @@ export type AdminTab =
   | "overview"
   | "users"
   | "invitations"
+  | "templates"
   | "ai-usage"
   | "audit-logs";
 
@@ -15,6 +13,7 @@ export function readAdminTab(value: string | string[] | undefined): AdminTab {
   if (
     value === "users" ||
     value === "invitations" ||
+    value === "templates" ||
     value === "ai-usage" ||
     value === "audit-logs"
   ) {
@@ -23,10 +22,7 @@ export function readAdminTab(value: string | string[] | undefined): AdminTab {
   return "overview";
 }
 
-export function AdminWorkspaceTabs() {
-  const searchParams = useSearchParams();
-  const activeTab = readAdminTab(searchParams.get("tab") ?? undefined);
-
+export function AdminWorkspaceTabs({ activeTab }: { activeTab: AdminTab }) {
   const items: TabNavItem[] = [
     {
       label: "Overview",
@@ -42,6 +38,11 @@ export function AdminWorkspaceTabs() {
       label: "Invitations",
       href: `${APP_ROUTES.admin}?tab=invitations`,
       active: activeTab === "invitations",
+    },
+    {
+      label: "Manage templates",
+      href: `${APP_ROUTES.admin}?tab=templates`,
+      active: activeTab === "templates",
     },
     {
       label: "AI Usage",

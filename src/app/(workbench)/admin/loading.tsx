@@ -11,7 +11,7 @@ export default function AdminLoading() {
           <Skeleton className="h-4 w-80 max-w-full" />
         </div>
         <div className="flex flex-wrap gap-2">
-          {Array.from({ length: 5 }).map((_, index) => (
+          {Array.from({ length: 6 }).map((_, index) => (
             <Skeleton key={index} className="h-9 w-28 rounded-lg" />
           ))}
         </div>
