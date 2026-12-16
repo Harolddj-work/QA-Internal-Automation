@@ -1,11 +1,19 @@
 import { capturePage, saveScreenshot, retainScreenshots } from "./screenshots.js";
-import { ATTEMPT_NUMBERS, MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.js";
+import {
+    ATTEMPT_NUMBERS,
+    DEFAULT_RETRY_DELAY_MS,
+    isTransientError,
+    MAX_ATTEMPTS,
+    retryBackoffMs,
+    shouldRetryAttempt,
+    type AttemptNumber,
+} from "./attempt-policy.js";
 import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
-import { blocked, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import { writeWorkflowProgress } from "../workflow/progress.js";
 import type { QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -32,6 +40,7 @@ export interface RunnerOptions {
     zendeskOAuthToken?: string;
     interactionDirectory?: string;
     twoFactorTimeoutMs?: number;
+    retryDelayMs?: number;
     caseValidation?: ReadonlyMap<string, QaCaseContent>;
     semantic?: SemanticEvaluator;
     signal?: AbortSignal;
@@ -49,6 +58,10 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     if (!Number.isInteger(twoFactorTimeoutRaw) || twoFactorTimeoutRaw < 1000 || twoFactorTimeoutRaw > 600000) {
         throw new Error("QA_2FA_TIMEOUT_MS must be 1000–600000 milliseconds.");
     }
+    const retryDelayRaw = env.QA_RETRY_DELAY_MS ? Number(env.QA_RETRY_DELAY_MS) : DEFAULT_RETRY_DELAY_MS;
+    if (!Number.isInteger(retryDelayRaw) || retryDelayRaw < 0 || retryDelayRaw > 15000) {
+        throw new Error("QA_RETRY_DELAY_MS must be 0–15000 milliseconds.");
+    }
     const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
     return {
@@ -62,6 +75,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
         ...(interactionDirectory ? { interactionDirectory } : {}),
         twoFactorTimeoutMs: twoFactorTimeoutRaw,
+        retryDelayMs: retryDelayRaw,
     };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
@@ -284,15 +298,26 @@ export async function executeAttempt(
             }
         }
         result.status = result.assertions.some(a => a.status === "FAIL") ? "FAIL" : "PASS";
+        if (result.status === "FAIL") {
+            result.failureReason = extractAttemptFailureReason(result);
+        }
     }
     catch (error) {
         if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
             result.status = validation ? "ERROR" : "FAIL";
             result.runtime.twoFactorFailed = true;
             result.errors.push(error.message);
+            result.failureReason = error.message;
         } else {
+            const reason = errorKind(error);
+            const transient = isTransientError(error, reason);
             result.status = "ERROR";
-            result.errors.push(errorKind(error));
+            result.errors.push(reason);
+            result.failureReason = reason;
+            if (transient) {
+                result.transientError = true;
+                result.runtime.transientError = true;
+            }
         }
     }
     finally {
@@ -331,86 +356,188 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     const blockedLoginGroups = new Set<string>();
     let browser: Browser | undefined;
     let launchFailed = false;
+    const ensureBrowser = async (): Promise<Browser | undefined> => {
+        if (browser && !browser.isConnected()) {
+            await browser.close().catch(() => { });
+            browser = undefined;
+            launchFailed = false;
+        }
+        if (!browser && !launchFailed) {
+            try {
+                const { chromium } = await import("playwright");
+
+                if (process.env.VERCEL === "1") {
+                    const { default: serverlessChromium } =
+                        await import("@sparticuz/chromium");
+
+                    browser = await chromium.launch({
+                        args: serverlessChromium.args,
+                        executablePath: await serverlessChromium.executablePath(),
+                        headless: true,
+                        timeout: options.timeout
+                    });
+                } else {
+                    browser = await chromium.launch({
+                        headless: options.headless,
+                        timeout: Math.max(options.timeout, 15000)
+                    });
+                }
+            }
+            catch {
+                launchFailed = true;
+            }
+        }
+        return browser;
+    };
+
     try {
         for (const [caseIdx, item] of items.entries()) {
             options.signal?.throwIfAborted();
-            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
-            if (loginGroup && blockedLoginGroups.has(loginGroup)) {
-                results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`));
-                continue;
-            }
             const caseNumber = caseIdx + 1;
             const totalCases = items.length;
             const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
-            const reason = preflight(item, options);
-            if (reason) {
-                results.push(blocked(item, "PREFLIGHT_BLOCKED", reason));
-                continue;
-            }
-            if (browser && !browser.isConnected()) {
-                await browser.close().catch(() => { });
-                browser = undefined;
-                launchFailed = false;
-            }
-            if (!browser && !launchFailed) {
-                try {
-                    const { chromium } = await import("playwright");
-
-                    if (process.env.VERCEL === "1") {
-                        const { default: serverlessChromium } =
-                            await import("@sparticuz/chromium");
-
-                        browser = await chromium.launch({
-                            args: serverlessChromium.args,
-                            executablePath: await serverlessChromium.executablePath(),
-                            headless: true,
-                            timeout: options.timeout
+            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
+            try {
+                if (loginGroup && blockedLoginGroups.has(loginGroup)) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`));
+                    continue;
+                }
+                const reason = preflight(item, options);
+                if (reason) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", reason));
+                    continue;
+                }
+                if (!(await ensureBrowser())) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment."));
+                    continue;
+                }
+                const attempts: AttemptResult[] = [];
+                for (const n of ATTEMPT_NUMBERS) {
+                    options.signal?.throwIfAborted();
+                    const activeBrowser = await ensureBrowser();
+                    if (!activeBrowser) {
+                        const launchError = "Chromium failed to relaunch for retry attempt.";
+                        attempts.push({
+                            ...identity(item),
+                            attempt: n,
+                            startedAt: new Date().toISOString(),
+                            finishedAt: new Date().toISOString(),
+                            status: "ERROR",
+                            actions: [],
+                            assertions: [],
+                            runtime: {},
+                            errors: [launchError],
+                            failureReason: launchError,
                         });
-                    } else {
-                        browser = await chromium.launch({
-                            headless: options.headless,
-                            timeout: options.timeout
-                        });
+                        break;
+                    }
+                    const isRetry = n > 1;
+                    const previousFailure = isRetry ? attempts.at(-1)?.failureReason : undefined;
+                    progress(
+                        isRetry
+                            ? `${item.sourceSheet}:${item.sourceRow} retry attempt ${n}/${MAX_ATTEMPTS}${previousFailure ? ` (previous failure: ${previousFailure})` : ""}`
+                            : `${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`,
+                    );
+                    await writeWorkflowProgress(options.interactionDirectory, {
+                        phase: "execution",
+                        phaseLabel: isRetry ? "Retrying Test Case" : "Browser Execution",
+                        detail: isRetry
+                            ? `Retrying ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})${previousFailure ? ` after: ${previousFailure}` : ""}...`
+                            : `Running ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})...`,
+                        percent: basePercent,
+                        currentCaseIndex: caseNumber,
+                        totalCases,
+                        currentTestCaseId: item.testCaseId,
+                        currentAttempt: n,
+                        maxAttempts: MAX_ATTEMPTS,
+                        retrying: isRetry,
+                        ...(previousFailure ? { retryReason: previousFailure } : {}),
+                        retryCount: n - 1,
+                    });
+                    const result = await executeAttempt(activeBrowser, item, n, options, progress);
+                    attempts.push(result);
+                    if (!shouldRetryAttempt(result, n)) {
+                        break;
+                    }
+                    const failReason = extractAttemptFailureReason(result);
+                    const nextAttempt = n + 1;
+                    const errorLabel = result.transientError ? "transient error" : "failed attempt";
+                    progress(
+                        `${item.sourceSheet}:${item.sourceRow} attempt ${n} ${result.status} (${errorLabel}: ${failReason}) — scheduling visible retry ${nextAttempt}/${MAX_ATTEMPTS}`,
+                    );
+                    await writeWorkflowProgress(options.interactionDirectory, {
+                        phase: "execution",
+                        phaseLabel: "Retrying Test Case",
+                        detail: `${item.testCaseId} hit a ${errorLabel} on Attempt ${n} (${failReason}) — retrying Attempt ${nextAttempt}/${MAX_ATTEMPTS}...`,
+                        percent: basePercent,
+                        currentCaseIndex: caseNumber,
+                        totalCases,
+                        currentTestCaseId: item.testCaseId,
+                        currentAttempt: nextAttempt,
+                        maxAttempts: MAX_ATTEMPTS,
+                        retrying: true,
+                        retryReason: failReason,
+                        retryCount: n,
+                    });
+                    const waitMs = retryBackoffMs(n, options.retryDelayMs);
+                    if (waitMs > 0) {
+                        await new Promise<void>(resolve => setTimeout(resolve, waitMs));
                     }
                 }
-                catch {
-                    launchFailed = true;
-                }
-            }
-            if (!browser) {
-                results.push(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment."));
-                continue;
-            }
-            const attempts: AttemptResult[] = [];
-            for (const n of ATTEMPT_NUMBERS) {
-                progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`);
+                const summary = summarize(item, attempts);
+                if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
+                if (options.screenshotDirectory) await retainScreenshots(options.screenshotDirectory, summary, Boolean(options.caseValidation));
+                results.push(summary);
+                const completionStatus = summary.passedAfterRetry
+                    ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length})`
+                    : summary.status;
                 await writeWorkflowProgress(options.interactionDirectory, {
                     phase: "execution",
                     phaseLabel: "Browser Execution",
-                    detail: `Running ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})...`,
-                    percent: basePercent,
+                    detail: `Finished ${item.testCaseId}: ${completionStatus} (${caseNumber}/${totalCases})`,
+                    percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
+                    currentCaseIndex: caseNumber,
+                    totalCases,
+                    currentTestCaseId: item.testCaseId,
+                    currentAttempt: attempts.length,
+                    maxAttempts: MAX_ATTEMPTS,
+                    retrying: false,
+                    retryCount: summary.retryCount ?? 0,
+                });
+            }
+            catch (caseError) {
+                // EXE-03 isolation: only abort the batch if the entire run was cancelled;
+                // otherwise isolate this case failure and continue executing remaining cases.
+                if (options.signal?.aborted) {
+                    throw caseError;
+                }
+                const isolatedReason = errorKind(caseError);
+                const nowIso = new Date().toISOString();
+                const isolatedAttempt: AttemptResult = {
+                    ...identity(item),
+                    attempt: 1,
+                    startedAt: nowIso,
+                    finishedAt: nowIso,
+                    status: "ERROR",
+                    actions: [],
+                    assertions: [],
+                    runtime: { isolatedCaseError: true },
+                    errors: [isolatedReason],
+                    failureReason: isolatedReason,
+                };
+                const isolatedSummary = summarize(item, [isolatedAttempt]);
+                results.push(isolatedSummary);
+                progress(`${item.sourceSheet}:${item.sourceRow} isolated unexpected failure (${isolatedReason}); continuing remaining test cases.`);
+                await writeWorkflowProgress(options.interactionDirectory, {
+                    phase: "execution",
+                    phaseLabel: "Browser Execution",
+                    detail: `Isolated error on ${item.testCaseId} (${isolatedReason}) — continuing to remaining cases (${caseNumber}/${totalCases})`,
+                    percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
                     currentCaseIndex: caseNumber,
                     totalCases,
                     currentTestCaseId: item.testCaseId,
                 });
-                const result = await executeAttempt(browser, item, n, options, progress);
-                attempts.push(result);
-                if (result.status !== "FAIL" || result.runtime.twoFactorFailed === true)
-                    break;
             }
-            const summary = summarize(item, attempts);
-            if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
-            if (options.screenshotDirectory) await retainScreenshots(options.screenshotDirectory, summary, Boolean(options.caseValidation));
-            results.push(summary);
-            await writeWorkflowProgress(options.interactionDirectory, {
-                phase: "execution",
-                phaseLabel: "Browser Execution",
-                detail: `Finished ${item.testCaseId}: ${summary.status} (${caseNumber}/${totalCases})`,
-                percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
-                currentCaseIndex: caseNumber,
-                totalCases,
-                currentTestCaseId: item.testCaseId,
-            });
         }
     }
     finally {

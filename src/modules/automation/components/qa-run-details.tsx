@@ -435,6 +435,26 @@ export function QaRunDetails({
                 value={run.progress?.percent ?? 0}
                 aria-label="Run progress"
               />
+              {run.progress?.detail ? (
+                <p className="text-xs text-[var(--text-primary)]">
+                  {run.progress.detail}
+                </p>
+              ) : null}
+              {run.progress?.retrying ? (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+                  <p className="font-semibold text-amber-600 dark:text-amber-300">
+                    Visible retry in progress
+                    {run.progress.currentAttempt && run.progress.maxAttempts
+                      ? ` (Attempt ${run.progress.currentAttempt} of ${run.progress.maxAttempts})`
+                      : ""}
+                  </p>
+                  {run.progress.retryReason ? (
+                    <p className="mt-0.5 text-[var(--text-secondary)]">
+                      Previous attempt fail reason: {run.progress.retryReason}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               <p className="text-xs text-[var(--text-secondary)]">
                 {run.status === "QUEUED"
                   ? "A queue worker connected to this Supabase project must pick up the run. If it stays queued, check that the worker is running."
@@ -784,6 +804,29 @@ function ResultCase({
   onClassify?: ((value: string) => void) | undefined;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
+  const passedAfterRetry =
+    item.passedAfterRetry === true
+    || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
+  const passingAttempt = passedAfterRetry ? item.attempts.at(-1)?.attempt : undefined;
+  const failedAttemptLogs =
+    item.attemptFailureReasons && item.attemptFailureReasons.length > 0
+      ? item.attemptFailureReasons
+      : item.attempts
+          .filter((attempt) => attempt.status !== "PASS")
+          .map((attempt) => ({
+            attempt: attempt.attempt,
+            status: attempt.status as "FAIL" | "ERROR",
+            reason:
+              attempt.failureReason
+              || attempt.errors.join(" | ")
+              || [...attempt.actions, ...attempt.assertions]
+                  .filter((step) => step.status !== "PASS")
+                  .map((step) => step.detail)
+                  .join(" | ")
+              || "Attempt failed without additional details.",
+            transient:
+              attempt.transientError === true || attempt.runtime?.transientError === true,
+          }));
 
   return (
     <div
@@ -824,6 +867,11 @@ function ResultCase({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {passedAfterRetry && (
+            <Badge variant="gold" className="text-[11px]">
+              Passed after retry{passingAttempt ? ` · Attempt ${passingAttempt}` : ""}
+            </Badge>
+          )}
           {category && (
             <Badge variant="gold" className="text-[11px]">
               {category}
@@ -877,6 +925,27 @@ function ResultCase({
             </p>
           )}
 
+          {failedAttemptLogs.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-xs">
+              <p className="font-semibold text-[var(--text-primary)]">
+                {passedAfterRetry
+                  ? "Passed After Retry — Failed Attempt Reasons Logged"
+                  : "Recorded Failure Reasons by Attempt"}
+              </p>
+              <ul className="space-y-1 text-[var(--text-secondary)]">
+                {failedAttemptLogs.map((entry) => (
+                  <li key={`${item.caseId}-fail-reason-${entry.attempt}`} className="break-words">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      Attempt {entry.attempt} ({entry.status}
+                      {entry.transient ? " · Transient error" : ""}):
+                    </span>{" "}
+                    {formatCredentialsForDisplay(entry.reason)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-4">
             {editUrl && (
               <Button variant="outline" size="sm" asChild>
@@ -928,10 +997,29 @@ function ResultCase({
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
                     Attempt {attempt.attempt}
                   </h3>
-                  <Badge variant="muted" className="text-[11px]">
-                    {attempt.status}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(attempt.transientError || attempt.runtime?.transientError === true) && (
+                      <Badge variant="gold" className="text-[11px]">
+                        Transient error · Retried
+                      </Badge>
+                    )}
+                    {attempt.status === "PASS" && attempt.attempt > 1 && (
+                      <Badge variant="emerald" className="text-[11px]">
+                        Passed after retry
+                      </Badge>
+                    )}
+                    <Badge variant="muted" className="text-[11px]">
+                      {attempt.status}
+                    </Badge>
+                  </div>
                 </div>
+
+                {attempt.status !== "PASS" && attempt.failureReason && (
+                  <p className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-300">
+                    <span className="font-semibold">Fail reason:</span>{" "}
+                    {formatCredentialsForDisplay(attempt.failureReason)}
+                  </p>
+                )}
 
                 {(attempt.actions.length > 0 ||
                   attempt.assertions.length > 0 ||
