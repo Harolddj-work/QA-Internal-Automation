@@ -3,6 +3,10 @@ import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { getSupabaseServerConfig } from "@/config/env";
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { failureCategories, isRecord } from "@/modules/reviews/services/qa-workflow";
+import {
+  summarizeRunCertifications,
+  type RawRunReviewRow,
+} from "@/modules/reviews/services/run-certification";
 import { sealResponse } from "../../../../../../apps/worker/src/qa/sealed-response.ts";
 
 export const runtime = "nodejs";
@@ -16,20 +20,66 @@ export async function GET(_request: Request, { params }: Context) {
   const { runId } = await params;
   if (!isValidUuid(runId)) return fail("Run not found.", 404);
   const [run, job, classifications] = await Promise.all([
-    auth.supabase.from("execution_runs").select("status,user_id").eq("id", runId).maybeSingle(),
+    auth.supabase.from("execution_runs").select("status,user_id,started_at,completed_at,created_at").eq("id", runId).maybeSingle(),
     auth.supabase.from("qa_jobs").select("root_run_id,parent_run_id,selection,result,progress,challenge,error").eq("run_id", runId).maybeSingle(),
     auth.supabase.from("qa_failure_classifications").select("case_id,category").eq("run_id", runId),
   ]);
   if (run.error || job.error || classifications.error) return fail("Unable to load the test run.", 500);
   if (!run.data || !job.data) return fail("Run not found.", 404);
   const { root_run_id, parent_run_id, selection, result, progress, challenge, error } = job.data;
-  const suite = run.data.status === "COMPLETED" ? await auth.supabase.rpc("qa_run_rollup", { root: root_run_id }) : null;
-  if (suite?.error) return fail("Unable to load the combined suite result.", 500);
+  const [suite, reviewsRes, rootRunRes, chainJobsRes] = await Promise.all([
+    run.data.status === "COMPLETED"
+      ? auth.supabase.rpc("qa_run_rollup", { root: root_run_id })
+      : Promise.resolve({ data: [], error: null }),
+    auth.supabase
+      .from("qa_reviews")
+      .select(
+        "id,root_run_id,status,submitted_by,manager_name,submitted_at,reviewed_at,certified_at,submission_note,review_note,decision_note,exceptions",
+      )
+      .eq("root_run_id", root_run_id)
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(20),
+    root_run_id !== runId
+      ? auth.supabase
+          .from("execution_runs")
+          .select("user_id")
+          .eq("id", root_run_id)
+          .maybeSingle()
+      : Promise.resolve({ data: { user_id: run.data.user_id }, error: null }),
+    auth.supabase
+      .from("qa_jobs")
+      .select("run_id")
+      .eq("root_run_id", root_run_id),
+  ]);
+  if (suite.error || reviewsRes.error || rootRunRes.error || chainJobsRes.error) {
+    return fail("Unable to load the combined suite result.", 500);
+  }
+  const chainRunIds = (chainJobsRes.data ?? []).map((item) => item.run_id);
+  const activeChainRes =
+    chainRunIds.length > 0
+      ? await auth.supabase
+          .from("execution_runs")
+          .select("id")
+          .in("id", chainRunIds)
+          .in("status", ["QUEUED", "RUNNING"])
+          .limit(1)
+      : { data: [], error: null };
+  if (activeChainRes.error) {
+    return fail("Unable to verify active reruns.", 500);
+  }
+  const certification = summarizeRunCertifications(
+    (reviewsRes.data ?? []) as RawRunReviewRow[],
+  );
   return Response.json({ runId, rootRunId: root_run_id, parentRunId: parent_run_id, selection, result, progress, error,
     challenge: run.data.user_id === auth.user.id && challenge && Date.parse(challenge.expiresAt) > Date.now() ? challenge : null,
     status: run.data.status, userId: run.data.user_id,
+    rootRunUserId: rootRunRes.data?.user_id ?? run.data.user_id,
+    hasActiveRerun: (activeChainRes.data ?? []).length > 0,
+    startedAt: run.data.started_at, completedAt: run.data.completed_at, createdAt: run.data.created_at,
     classifications: Object.fromEntries((classifications.data ?? []).map(row => [row.case_id, row.category])),
-    suite: suite?.data ?? [],
+    suite: suite.data ?? [],
+    certification,
   }, { headers });
 }
 

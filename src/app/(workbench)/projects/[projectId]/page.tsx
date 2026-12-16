@@ -137,7 +137,7 @@ export default async function ProjectPage({
     supabase.rpc("project_people", { target_project: projectId }),
     supabase
       .from("qa_reviews")
-      .select("id,status,submitted_at,manager_name,certified_at", {
+      .select("id,root_run_id,status,submitted_at,manager_name,certified_at", {
         count: "exact",
       })
       .eq("project_id", projectId)
@@ -639,6 +639,7 @@ export default async function ProjectPage({
                       <TableHeader>
                         <TableRow className="hover:bg-transparent">
                           <TableHead>Submitted (UTC)</TableHead>
+                          <TableHead>Scope</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Released By</TableHead>
                           <TableHead className="text-right">Actions</TableHead>
@@ -652,6 +653,22 @@ export default async function ProjectPage({
                             <TableRow key={item.id}>
                               <TableCell className="whitespace-nowrap text-xs font-medium tabular-nums text-[var(--text-primary)]">
                                 {historyTimestamp(item.submitted_at)}
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                {item.root_run_id ? (
+                                  <Link
+                                    href={`/projects/${projectId}/runs/${item.root_run_id}`}
+                                    className="inline-flex items-center"
+                                  >
+                                    <Badge variant="emerald" className="font-mono text-[11px]">
+                                      Run {item.root_run_id.slice(0, 8)}
+                                    </Badge>
+                                  </Link>
+                                ) : (
+                                  <Badge variant="muted" className="text-[11px]">
+                                    Project
+                                  </Badge>
+                                )}
                               </TableCell>
                               <TableCell>
                                 <div className="flex flex-wrap items-center gap-2">

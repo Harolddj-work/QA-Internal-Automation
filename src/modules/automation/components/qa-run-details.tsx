@@ -13,10 +13,13 @@ import {
   ClipboardCheck,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   History,
   KeyRound,
   Pencil,
+  Printer,
   RotateCcw,
+  Search,
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
 import { Badge, StatusBadge, type StatusBadgeProps } from "@/shared/components/ui/badge";
@@ -28,6 +31,13 @@ import { Pagination } from "@/shared/components/ui/pagination";
 import { Progress } from "@/shared/components/ui/progress";
 import { Skeleton } from "@/shared/components/ui/skeleton";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
+import { QaRunCertificationCard } from "@/modules/automation/components/qa-run-certification-card";
+import { QaRunPrintReport } from "@/modules/automation/components/qa-run-print-report";
+import {
+  buildRunReportModel,
+  formatReportDuration,
+  formatReportTimestampUtc,
+} from "@/modules/automation/services/run-report";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { cn } from "@/shared/utils/utils";
 import { workflowScreenshotPreviews } from "@/modules/automation/services/automation-service";
@@ -93,16 +103,21 @@ function outcomeRowBorder(status: OutcomeStatus): string {
 
 export function QaRunDetails({
   projectId,
+  projectName = "QA Project",
   runId,
+  viewerId,
   canRun,
   canClassify,
 }: {
   projectId: string;
+  projectName?: string;
   runId: string;
+  viewerId?: string;
   canRun: boolean;
   canClassify: boolean;
 }) {
   const router = useRouter();
+  const printLogoRef = useRef<HTMLImageElement | null>(null);
   const url = `/api/qa/runs/${runId}`;
   const [run, setRun] = useState<QaRun | null>(null);
   const [error, setError] = useState("");
@@ -112,6 +127,7 @@ export function QaRunDetails({
   const [answered, setAnswered] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
   const [casePage, setCasePage] = useState(1);
   const [casePageSize, setCasePageSize] = useState(10);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -146,6 +162,26 @@ export function QaRunDetails({
 
   const cases = useMemo(() => run?.result?.cases ?? [], [run?.result?.cases]);
 
+  const reportModel = useMemo(() => {
+    if (!run || !run.result) return null;
+    return buildRunReportModel({
+      runId: run.runId,
+      rootRunId: run.rootRunId,
+      parentRunId: run.parentRunId,
+      projectName,
+      runStatus: run.status,
+      startedAt: run.startedAt ?? null,
+      completedAt: run.completedAt ?? null,
+      createdAt: run.createdAt ?? null,
+      generatedAt: run.result.generatedAt ?? null,
+      selection: run.selection,
+      cases: run.result.cases,
+      classifications: run.classifications,
+      suite: run.suite,
+      certification: run.certification?.latest ?? null,
+    });
+  }, [run, projectName]);
+
   // Support #caseKey deep links without breaking under active status filters
   const applyHashDeepLink = useCallback(
     (force = false) => {
@@ -173,6 +209,7 @@ export function QaRunDetails({
       }
 
       lastHandledHashRef.current = rawHash;
+      setSearchQuery("");
       setStatusFilter((current) =>
         current !== "ALL" && current !== target.status ? "ALL" : current,
       );
@@ -220,9 +257,20 @@ export function QaRunDetails({
   }
 
   const filteredCases = useMemo(() => {
-    if (statusFilter === "ALL") return cases;
-    return cases.filter((item) => item.status === statusFilter);
-  }, [cases, statusFilter]);
+    const query = searchQuery.trim().toLowerCase();
+    return cases.filter((item) => {
+      if (statusFilter !== "ALL" && item.status !== statusFilter) return false;
+      if (!query) return true;
+      const category = run?.classifications[item.caseId] ?? "";
+      return (
+        item.key.toLowerCase().includes(query) ||
+        item.title.toLowerCase().includes(query) ||
+        item.actualResult.toLowerCase().includes(query) ||
+        item.remarks.toLowerCase().includes(query) ||
+        category.toLowerCase().includes(query)
+      );
+    });
+  }, [cases, statusFilter, searchQuery, run?.classifications]);
 
   const caseBounds = getPaginationBounds(
     casePage,
@@ -316,6 +364,21 @@ export function QaRunDetails({
     });
   }
 
+  function handlePrint() {
+    const logo = printLogoRef.current;
+    if (logo && !logo.complete) {
+      const triggerPrint = () => {
+        logo.removeEventListener("load", triggerPrint);
+        logo.removeEventListener("error", triggerPrint);
+        window.print();
+      };
+      logo.addEventListener("load", triggerPrint);
+      logo.addEventListener("error", triggerPrint);
+      return;
+    }
+    window.print();
+  }
+
   const runHeading = challenge
     ? "Waiting for 2FA"
     : run.status === "QUEUED"
@@ -326,8 +389,11 @@ export function QaRunDetails({
           ? "Execution Summary"
           : "Run Failed";
 
+  const canonicalCounts = reportModel?.totals.counts ?? run.result?.counts;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-qa-print-report>
+      <div className="space-y-6 print:hidden">
       {error && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" aria-hidden="true" />
@@ -349,6 +415,13 @@ export function QaRunDetails({
             <Badge variant="muted" className="font-mono text-[11px]">
               {runId.slice(0, 8)}
             </Badge>
+            {reportModel && (
+              <Badge variant="muted" className="tabular-nums text-[11px]">
+                {reportModel.totals.totalCases}{" "}
+                {reportModel.totals.totalCases === 1 ? "case" : "cases"} ·{" "}
+                {reportModel.totals.passRatePercent.toFixed(1)}% pass rate
+              </Badge>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {run.parentRunId && (
@@ -359,24 +432,47 @@ export function QaRunDetails({
                 </Link>
               </Button>
             )}
-            {run.result && (
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                title="Download Excel results workbook"
-              >
-                <a href={`/api/automation/${runId}/workbook`}>
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  Download
-                </a>
-              </Button>
+            {reportModel && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handlePrint}
+                  title="Print or save formal QA run report as PDF"
+                >
+                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export PDF
+                </Button>
+                <Button
+                  asChild
+                  variant="outline"
+                  size="sm"
+                  title="Download structured Excel run report with summary totals and details"
+                >
+                  <a href={`/api/qa/runs/${runId}/export?format=xlsx`}>
+                    <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                    Export Excel
+                  </a>
+                </Button>
+                <Button
+                  asChild
+                  variant="ghost"
+                  size="sm"
+                  title="Download raw worker workbook with embedded screenshots"
+                >
+                  <a href={`/api/automation/${runId}/workbook`}>
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    Evidence Workbook
+                  </a>
+                </Button>
+              </>
             )}
-            {run.result && canRun && run.result.counts.FAIL > 0 && (
+            {run.result && canRun && (canonicalCounts?.FAIL ?? 0) > 0 && (
               <Button
                 size="sm"
                 disabled={busy}
-                title={`Rerun ${run.result.counts.FAIL} failed test case${run.result.counts.FAIL === 1 ? "" : "s"}`}
+                title={`Rerun ${canonicalCounts?.FAIL ?? 0} failed test case${canonicalCounts?.FAIL === 1 ? "" : "s"}`}
                 onClick={() =>
                   void act(async () => {
                     const { data } = await qaRequest<{ data: string }>(
@@ -388,7 +484,7 @@ export function QaRunDetails({
                 }
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                Rerun ({run.result.counts.FAIL})
+                Rerun ({canonicalCounts?.FAIL ?? 0})
               </Button>
             )}
             {run.result && blocked.length > 0 && canRun && (
@@ -502,44 +598,86 @@ export function QaRunDetails({
             </div>
           )}
 
-          {run.result && (
-            <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-              {outcomeStatuses.map((status) => {
-                const count = run.result?.counts[status] ?? 0;
-                const isSelected = statusFilter === status;
-                return (
-                  <button
-                    key={status}
-                    type="button"
-                    onClick={() => {
-                      setStatusFilter((current) =>
-                        current === status ? "ALL" : status,
-                      );
-                      setCasePage(1);
-                    }}
-                    className={cn(
-                      "rounded-lg border p-3 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]",
-                      outcomeCardAccent(status, count),
-                      isSelected && "ring-2 ring-[var(--primary)]",
-                    )}
-                    title={`Filter by ${outcomeLabels[status]}`}
-                  >
-                    <dt className="mb-2">
-                      <StatusBadge
-                        status={outcomeToBadgeStatus(status)}
-                        className="px-2 py-0.5 text-[11px]"
-                      />
-                    </dt>
-                    <dd className="text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-                      {count}
-                    </dd>
-                  </button>
-                );
-              })}
-            </dl>
+          {reportModel && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs tabular-nums text-[var(--text-secondary)]">
+                <span>
+                  Started:{" "}
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    {formatReportTimestampUtc(reportModel.startedAt)}
+                  </strong>
+                </span>
+                <span>
+                  Completed:{" "}
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    {formatReportTimestampUtc(reportModel.completedAt)}
+                  </strong>
+                </span>
+                <span>
+                  Duration:{" "}
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    {formatReportDuration(reportModel.durationMs)}
+                  </strong>
+                </span>
+                {reportModel.failureBreakdown.length > 0 && (
+                  <span>
+                    Failure Breakdown:{" "}
+                    <strong className="font-medium text-[var(--text-primary)]">
+                      {reportModel.failureBreakdown
+                        .map((entry) => `${entry.category} (${entry.count})`)
+                        .join(" · ")}
+                    </strong>
+                  </span>
+                )}
+              </div>
+              <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                {outcomeStatuses.map((status) => {
+                  const count = canonicalCounts?.[status] ?? 0;
+                  const isSelected = statusFilter === status;
+                  return (
+                    <button
+                      key={status}
+                      type="button"
+                      onClick={() => {
+                        setStatusFilter((current) =>
+                          current === status ? "ALL" : status,
+                        );
+                        setCasePage(1);
+                      }}
+                      className={cn(
+                        "rounded-lg border p-3 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]",
+                        outcomeCardAccent(status, count),
+                        isSelected && "ring-2 ring-[var(--primary)]",
+                      )}
+                      title={`Filter by ${outcomeLabels[status]}`}
+                    >
+                      <dt className="mb-2">
+                        <StatusBadge
+                          status={outcomeToBadgeStatus(status)}
+                          className="px-2 py-0.5 text-[11px]"
+                        />
+                      </dt>
+                      <dd className="text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+                        {count}
+                      </dd>
+                    </button>
+                  );
+                })}
+              </dl>
+            </div>
           )}
         </CardContent>
       </Card>
+
+      {/* Run-level QA Certification (RPT-03) */}
+      {run.status === "COMPLETED" && (
+        <QaRunCertificationCard
+          projectId={projectId}
+          run={run}
+          canRun={canRun}
+          viewerId={viewerId}
+        />
+      )}
 
       {/* Case Results Section with Status Filters & Expand/Collapse All */}
       {run.result && (
@@ -568,7 +706,7 @@ export function QaRunDetails({
                 <span className="tabular-nums opacity-80">({cases.length})</span>
               </button>
               {outcomeStatuses.map((status) => {
-                const count = run.result?.counts[status] ?? 0;
+                const count = canonicalCounts?.[status] ?? 0;
                 if (count === 0 && statusFilter !== status) return null;
                 const isActive = statusFilter === status;
                 return (
@@ -596,44 +734,68 @@ export function QaRunDetails({
               })}
             </div>
 
-            {filteredCases.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={allVisibleExpanded}
-                  onClick={expandAllVisible}
-                  title="Expand all visible test case results"
-                >
-                  <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  Expand
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!anyVisibleExpanded}
-                  onClick={collapseAllVisible}
-                  title="Collapse all visible test case results"
-                >
-                  <ChevronsDownUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  Collapse
-                </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] sm:w-64">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => {
+                    setSearchQuery(event.target.value);
+                    setCasePage(1);
+                  }}
+                  placeholder="Search case ID, title, or remarks..."
+                  aria-label="Search test cases in run report"
+                  className="h-8 pl-8 text-xs"
+                />
               </div>
-            )}
+
+              {filteredCases.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={allVisibleExpanded}
+                    onClick={expandAllVisible}
+                    title="Expand all visible test case results"
+                  >
+                    <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    Expand
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!anyVisibleExpanded}
+                    onClick={collapseAllVisible}
+                    title="Collapse all visible test case results"
+                  >
+                    <ChevronsDownUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    Collapse
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
 
           {filteredCases.length === 0 ? (
             <EmptyState
               title="No matching test cases"
-              description="No test cases in this run match the selected status filter."
+              description="No test cases in this run match the selected status filter or search query."
               action={
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => setStatusFilter("ALL")}
+                  onClick={() => {
+                    setStatusFilter("ALL");
+                    setSearchQuery("");
+                    setCasePage(1);
+                  }}
                 >
                   Reset
                 </Button>
@@ -756,6 +918,11 @@ export function QaRunDetails({
           </CardContent>
         </Card>
       )}
+      </div>
+
+      {reportModel ? (
+        <QaRunPrintReport report={reportModel} printLogoRef={printLogoRef} />
+      ) : null}
     </div>
   );
 }

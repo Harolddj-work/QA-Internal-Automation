@@ -35,7 +35,7 @@ export async function POST(request: Request) {
   const note = typeof body.note === "string" ? body.note.trim() : "";
   if (
     note.length > 2000 ||
-    (!["submit_project", "assign_senior"].includes(body.action) &&
+    (!["submit_project", "submit_run", "assign_senior"].includes(body.action) &&
       !reviewActions.includes(body.action))
   ) {
     return Response.json(
@@ -90,8 +90,11 @@ export async function POST(request: Request) {
     return Response.json({ id: body.id }, { headers });
   }
 
-  const submitted = body.action === "submit_project";
-  if (submitted) {
+  const submittedProject = body.action === "submit_project";
+  const submittedRun = body.action === "submit_run";
+  const submitted = submittedProject || submittedRun;
+
+  if (submittedProject) {
     // Feature 4.3: Enforce certified-project protection server-side immediately
     // (reinforced atomically with a project row lock in migration 20261215000001).
     const { data: existingCertified, error: certifiedCheckError } =
@@ -113,6 +116,31 @@ export async function POST(request: Request) {
     if (existingCertified) {
       return Response.json(
         { error: "This project has already been certified." },
+        { status: 409, headers },
+      );
+    }
+  }
+
+  if (submittedRun) {
+    // RPT-03: Prevent duplicate certifications against an already certified run.
+    const { data: existingCertifiedRun, error: certifiedRunCheckError } =
+      await auth.supabase
+        .from("qa_reviews")
+        .select("id")
+        .eq("root_run_id", body.id)
+        .in("status", ["certified", "certified_with_exceptions"])
+        .limit(1)
+        .maybeSingle();
+
+    if (certifiedRunCheckError) {
+      return Response.json(
+        { error: "Unable to verify run certification status." },
+        { status: 500, headers },
+      );
+    }
+    if (existingCertifiedRun) {
+      return Response.json(
+        { error: "This run has already been certified." },
         { status: 409, headers },
       );
     }
@@ -155,22 +183,27 @@ export async function POST(request: Request) {
   const signaturesMigrationApplied =
     process.env.QA_SIGNATURES_MIGRATION_APPLIED === "true";
 
-  const { data, error } = submitted
+  const { data, error } = submittedProject
     ? await auth.supabase.rpc("qa_submit_project_review", {
         project: body.id,
         confirm_incomplete: body.confirmIncomplete === true,
         note,
       })
-    : await auth.supabase.rpc("qa_review_action", {
-        review_id: body.id,
-        decision: body.action,
-        expected_revision: expectedRevision,
-        note,
-        waivers,
-        ...(signaturesMigrationApplied
-          ? { signature_data: validatedSignature }
-          : {}),
-      });
+    : submittedRun
+      ? await auth.supabase.rpc("qa_submit_review", {
+          root: body.id,
+          note,
+        })
+      : await auth.supabase.rpc("qa_review_action", {
+          review_id: body.id,
+          decision: body.action,
+          expected_revision: expectedRevision,
+          note,
+          waivers,
+          ...(signaturesMigrationApplied
+            ? { signature_data: validatedSignature }
+            : {}),
+        });
 
   if (error) {
     if (error.code === "40001") {
@@ -184,7 +217,9 @@ export async function POST(request: Request) {
         {
           error:
             error.code === "23505"
-              ? "This project already has an open review."
+              ? submittedRun
+                ? "This run already has an open review."
+                : "This project already has an open review."
               : error.message,
         },
         {

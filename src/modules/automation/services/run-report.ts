@@ -1,0 +1,399 @@
+import { formatCredentialsForDisplay } from "../../../infrastructure/security/qa-credentials.ts";
+import {
+  failureCategories,
+  outcomeLabels,
+  outcomeStatuses,
+  type OutcomeStatus,
+  type QaCaseSnapshot,
+} from "../../../../apps/worker/src/qa/contracts.ts";
+import type { QaResultCase, QaRun } from "../../reviews/services/qa-workflow.ts";
+import type { QaRunCertificationRecord } from "../../reviews/services/run-certification.ts";
+
+export const RUN_REPORT_SHEET_NAMES = {
+  summary: "Run Summary",
+  results: "Test Results",
+  details: "Execution Details",
+} as const;
+
+const EXCEL_MAX_CELL_CHARS = 32_000;
+
+export interface RunReportTotals {
+  totalCases: number;
+  executedCases: number;
+  passRatePercent: number;
+  counts: Record<OutcomeStatus, number>;
+}
+
+export interface FailureCategoryBreakdownRow {
+  category: string;
+  count: number;
+}
+
+export interface RunReportAttemptRow {
+  attempt: number;
+  status: string;
+  actions: string[];
+  assertions: Array<{
+    detail: string;
+    method?: string;
+    expected?: string;
+    observed?: string;
+  }>;
+  errors: string[];
+  screenshotCount: number;
+}
+
+export interface RunReportCaseRow {
+  caseId: string;
+  key: string;
+  title: string;
+  version: number;
+  status: OutcomeStatus;
+  statusLabel: string;
+  classification: string;
+  matchingMethod: string;
+  channel: string;
+  actorRole: string;
+  testData: string;
+  expected: string;
+  actualResult: string;
+  remarks: string;
+  attemptCount: number;
+  screenshotCount: number;
+  attempts: RunReportAttemptRow[];
+}
+
+export interface RunReportSuiteRow {
+  caseId: string;
+  key: string;
+  title: string;
+  version: number;
+  status: OutcomeStatus;
+  statusLabel: string;
+  runId: string;
+}
+
+export interface RunReportModel {
+  runId: string;
+  rootRunId: string;
+  parentRunId: string | null;
+  projectName: string;
+  runStatus: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string | null;
+  generatedAt: string | null;
+  durationMs: number | null;
+  totals: RunReportTotals;
+  failureBreakdown: FailureCategoryBreakdownRow[];
+  cases: RunReportCaseRow[];
+  suite: RunReportSuiteRow[];
+  certification: QaRunCertificationRecord | null;
+}
+
+export interface BuildRunReportInput {
+  runId: string;
+  rootRunId: string;
+  parentRunId: string | null;
+  projectName: string;
+  runStatus: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  createdAt?: string | null;
+  generatedAt?: string | null;
+  selection: readonly QaCaseSnapshot[];
+  cases: readonly QaResultCase[];
+  classifications: Readonly<Record<string, string>>;
+  suite?: QaRun["suite"];
+  certification?: QaRunCertificationRecord | null;
+}
+
+function sanitizeText(value: string | null | undefined): string {
+  if (!value) return "";
+  return formatCredentialsForDisplay(value).trim();
+}
+
+/**
+ * Wraps long cell strings using embedded newline characters (`\n`, Excel's Alt+Enter)
+ * so text stays neatly organized inside a single cell instead of overflowing across
+ * neighboring cells. Preserves existing manual line breaks and wraps at word boundaries.
+ */
+export function wrapExcelCellText(
+  value: string,
+  maxCharsPerLine: number,
+): string {
+  const normalized = value.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  const limit = Math.max(8, Math.floor(maxCharsPerLine));
+
+  const wrappedLines: string[] = [];
+  for (const rawLine of normalized.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      wrappedLines.push("");
+      continue;
+    }
+    if (trimmed.length <= limit) {
+      wrappedLines.push(trimmed);
+      continue;
+    }
+
+    const words = trimmed.split(/\s+/);
+    let current = "";
+    for (const word of words) {
+      if (!current) {
+        if (word.length <= limit) {
+          current = word;
+        } else {
+          // Break overlong unbroken tokens (e.g., long URLs or IDs) cleanly.
+          for (let offset = 0; offset < word.length; offset += limit) {
+            const slice = word.slice(offset, offset + limit);
+            if (offset + limit < word.length) {
+              wrappedLines.push(slice);
+            } else {
+              current = slice;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (current.length + 1 + word.length <= limit) {
+        current = `${current} ${word}`;
+      } else {
+        wrappedLines.push(current);
+        if (word.length <= limit) {
+          current = word;
+        } else {
+          current = "";
+          for (let offset = 0; offset < word.length; offset += limit) {
+            const slice = word.slice(offset, offset + limit);
+            if (offset + limit < word.length) {
+              wrappedLines.push(slice);
+            } else {
+              current = slice;
+            }
+          }
+        }
+      }
+    }
+
+    if (current) {
+      wrappedLines.push(current);
+    }
+  }
+
+  const joined = wrappedLines.join("\n");
+  if (joined.length > EXCEL_MAX_CELL_CHARS) {
+    return `${joined.slice(0, EXCEL_MAX_CELL_CHARS - 16)}\n… [truncated]`;
+  }
+  return joined;
+}
+
+/**
+ * Computes canonical run totals directly from the individual case results.
+ * Used across the UI summary cards, printable PDF report, and Excel export
+ * so totals can never drift from the underlying case list (RPT-01).
+ */
+export function computeRunReportTotals(
+  cases: readonly Pick<QaResultCase, "status">[],
+): RunReportTotals {
+  const counts = Object.fromEntries(
+    outcomeStatuses.map((status) => [status, 0]),
+  ) as Record<OutcomeStatus, number>;
+
+  for (const item of cases) {
+    if (Object.prototype.hasOwnProperty.call(counts, item.status)) {
+      counts[item.status] += 1;
+    }
+  }
+
+  const totalCases = cases.length;
+  const executedCases = totalCases - counts.SKIPPED;
+  const passRatePercent =
+    executedCases > 0
+      ? Math.round((counts.PASS / executedCases) * 1000) / 10
+      : 0;
+
+  return {
+    totalCases,
+    executedCases,
+    passRatePercent,
+    counts,
+  };
+}
+
+/**
+ * Aggregates QA failure classifications across non-passing, non-skipped cases
+ * so QA leads can immediately see Product vs. Automation vs. Environment splits.
+ */
+export function computeFailureCategoryBreakdown(
+  cases: readonly Pick<QaResultCase, "caseId" | "status">[],
+  classifications: Readonly<Record<string, string>>,
+): FailureCategoryBreakdownRow[] {
+  const classifiable = cases.filter(
+    (item) => item.status !== "PASS" && item.status !== "SKIPPED",
+  );
+  if (classifiable.length === 0) return [];
+
+  const counts = new Map<string, number>();
+  for (const category of failureCategories) {
+    counts.set(category, 0);
+  }
+  let unclassified = 0;
+
+  for (const item of classifiable) {
+    const assigned = classifications[item.caseId]?.trim();
+    if (assigned && counts.has(assigned)) {
+      counts.set(assigned, (counts.get(assigned) ?? 0) + 1);
+    } else if (assigned) {
+      counts.set(assigned, (counts.get(assigned) ?? 0) + 1);
+    } else {
+      unclassified += 1;
+    }
+  }
+
+  const rows: FailureCategoryBreakdownRow[] = [];
+  for (const [category, count] of counts.entries()) {
+    if (count > 0) {
+      rows.push({ category, count });
+    }
+  }
+  if (unclassified > 0) {
+    rows.push({ category: "Unclassified", count: unclassified });
+  }
+  return rows;
+}
+
+export function computeDurationMs(
+  startedAt?: string | null,
+  completedAt?: string | null,
+): number | null {
+  if (!startedAt || !completedAt) return null;
+  const start = Date.parse(startedAt);
+  const end = Date.parse(completedAt);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
+  return end - start;
+}
+
+export function formatReportDuration(durationMs: number | null): string {
+  if (durationMs === null || !Number.isFinite(durationMs) || durationMs < 0) {
+    return "—";
+  }
+  if (durationMs < 1000) return `${Math.round(durationMs)} ms`;
+  const totalSeconds = Math.round(durationMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+export function formatReportTimestampUtc(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function formatRunReportFileName(
+  runId: string,
+  projectName?: string,
+  extension: "xlsx" | "pdf" = "xlsx",
+): string {
+  const safeProject = (projectName ?? "")
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+  const shortId =
+    runId
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, "")
+      .slice(0, 8) || "run";
+  const prefix = safeProject ? `QA_Run_Report_${safeProject}` : "QA_Run_Report";
+  return `${prefix}_${shortId}.${extension}`;
+}
+
+export function buildRunReportModel(input: BuildRunReportInput): RunReportModel {
+  const snapshotByCaseId = new Map(
+    input.selection.map((item) => [item.caseId, item.content]),
+  );
+
+  const cases: RunReportCaseRow[] = input.cases.map((item) => {
+    const content = snapshotByCaseId.get(item.caseId);
+    const screenshots = item.screenshots ?? [];
+    const attempts: RunReportAttemptRow[] = (item.attempts ?? []).map((attempt) => ({
+      attempt: attempt.attempt,
+      status: attempt.status,
+      actions: (attempt.actions ?? []).map((action) => sanitizeText(action.detail)),
+      assertions: (attempt.assertions ?? []).map((assertion) => ({
+        detail: sanitizeText(assertion.detail),
+        ...(assertion.validation
+          ? {
+              method: assertion.validation.method,
+              expected: sanitizeText(assertion.validation.expected),
+              observed: sanitizeText(assertion.validation.observed),
+            }
+          : {}),
+      })),
+      errors: (attempt.errors ?? []).map((entry) => sanitizeText(entry)),
+      screenshotCount: screenshots.filter((shot) => shot.attempt === attempt.attempt)
+        .length,
+    }));
+
+    return {
+      caseId: item.caseId,
+      key: item.key,
+      title: sanitizeText(item.title),
+      version: item.version,
+      status: item.status,
+      statusLabel: outcomeLabels[item.status] ?? item.status,
+      classification: input.classifications[item.caseId]?.trim() || "",
+      matchingMethod: content?.method ?? "",
+      channel: sanitizeText(content?.channel),
+      actorRole: sanitizeText(content?.actorRole),
+      testData: sanitizeText(content?.testData),
+      expected: sanitizeText(content?.expected),
+      actualResult: sanitizeText(item.actualResult),
+      remarks: sanitizeText(item.remarks),
+      attemptCount: attempts.length,
+      screenshotCount: screenshots.length,
+      attempts,
+    };
+  });
+
+  const totals = computeRunReportTotals(input.cases);
+  const failureBreakdown = computeFailureCategoryBreakdown(
+    input.cases,
+    input.classifications,
+  );
+  const suite: RunReportSuiteRow[] = (input.suite ?? []).map((item) => ({
+    caseId: item.caseId,
+    key: item.key,
+    title: sanitizeText(item.title),
+    version: item.version,
+    status: item.status,
+    statusLabel: outcomeLabels[item.status] ?? item.status,
+    runId: item.runId,
+  }));
+
+  return {
+    runId: input.runId,
+    rootRunId: input.rootRunId,
+    parentRunId: input.parentRunId,
+    projectName: input.projectName.trim() || "QA Project",
+    runStatus: input.runStatus,
+    startedAt: input.startedAt ?? null,
+    completedAt: input.completedAt ?? null,
+    createdAt: input.createdAt ?? null,
+    generatedAt: input.generatedAt ?? null,
+    durationMs: computeDurationMs(input.startedAt, input.completedAt),
+    totals,
+    failureBreakdown,
+    cases,
+    suite,
+    certification: input.certification ?? null,
+  };
+}

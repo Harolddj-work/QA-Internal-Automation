@@ -29,17 +29,17 @@
 - **Ownership:** Versioned test case library, cross-page selection, AI-assisted Playwright preparation, and execution triggers.
 
 ## `src/modules/automation`
-- **Components:** `qa-run-details.tsx`, `automation-progress-modal.tsx`, `two-factor-modal.tsx`, `workflow-screenshot-gallery.tsx`, `history-workbench.tsx`, `run-detail-view.tsx`
+- **Components:** `qa-run-details.tsx`, `qa-run-certification-card.tsx`, `qa-run-print-report.tsx`, `automation-progress-modal.tsx`, `two-factor-modal.tsx`, `workflow-screenshot-gallery.tsx`, `history-workbench.tsx`, `run-detail-view.tsx`
 - **Hooks:** `use-history-runs.ts`
-- **Services:** `automation-service.ts`, `automation-interactions.ts`, `automation-artifacts.ts`, `qa-direct-runner.ts`, `qa-artifacts.ts`, `worker-command.ts`, `worker-service.ts`, `workflow-artifacts.ts`, `history-repository.ts`, `history-helpers.ts`
-- **Tests:** `__tests__/history.test.ts`
-- **Ownership:** Application-side execution orchestration, live progress & 2FA polling, run history, case results, and screenshot evidence.
+- **Services:** `automation-service.ts`, `automation-interactions.ts`, `automation-artifacts.ts`, `qa-direct-runner.ts`, `qa-artifacts.ts`, `run-report.ts`, `run-report-excel.ts`, `worker-command.ts`, `worker-service.ts`, `workflow-artifacts.ts`, `history-repository.ts`, `history-helpers.ts`
+- **Tests:** `__tests__/history.test.ts`, `__tests__/run-report.test.ts`
+- **Ownership:** Application-side execution orchestration, live progress & 2FA polling, run history, case results, run report PDF/Excel exports, and screenshot evidence.
 
 ## `src/modules/reviews`
 - **Components:** `qa-project-review.tsx`, `qa-review-details.tsx`
-- **Services:** `qa-workflow.ts`, `qa-signature.ts`
-- **Tests:** `__tests__/qa-review-workflow.test.ts`, `__tests__/package4-enhancements.test.ts`
-- **Ownership:** Project progress stepper, QA Senior assignment & auto-claim, QA Manager return-to-senior workflow, optimistic revision concurrency (`409 Conflict`), handwritten signature pad validation, and formal printable A4 certification rendering.
+- **Services:** `qa-workflow.ts`, `qa-signature.ts`, `run-certification.ts`
+- **Tests:** `__tests__/qa-review-workflow.test.ts`, `__tests__/package4-enhancements.test.ts`, `__tests__/run-certification.test.ts`
+- **Ownership:** Project & run-level QA review workflows, QA Senior assignment & auto-claim, QA Manager return-to-senior workflow, optimistic revision concurrency (`409 Conflict`), handwritten signature pad validation, and formal printable A4 certification rendering.
 
 ## `src/modules/certification`
 - **Components:** `certified-projects-workspace.tsx`

@@ -56,6 +56,19 @@ export default async function ReviewQueuePage({
   if (error) throw new Error("Unable to load the review queue.");
 
   const items = data ?? [];
+  const reviewIds = items.map((item) => item.id);
+  const scopeRes =
+    reviewIds.length > 0
+      ? await db
+          .from("qa_reviews")
+          .select("id,root_run_id")
+          .in("id", reviewIds)
+      : { data: [], error: null };
+  const runIdByReviewId = new Map<string, string | null>(
+    ((scopeRes.data ?? []) as Array<{ id: string; root_run_id: string | null }>).map(
+      (row) => [row.id, row.root_run_id],
+    ),
+  );
 
   return (
     <PageContainer className="space-y-6">
@@ -100,16 +113,24 @@ export default async function ReviewQueuePage({
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead>Project</TableHead>
+                    <TableHead>Scope</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Submitted (UTC)</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {items.map((item) => (
+                  {items.map((item) => {
+                    const rootRunId = runIdByReviewId.get(item.id) ?? null;
+                    return (
                     <TableRow key={item.id}>
                       <TableCell className="font-medium text-[var(--text-primary)]">
                         {item.project_name}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <Badge variant={rootRunId ? "emerald" : "muted"} className="text-[11px]">
+                          {rootRunId ? `Run ${rootRunId.slice(0, 8)}` : "Project"}
+                        </Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <StatusBadge
@@ -142,7 +163,8 @@ export default async function ReviewQueuePage({
                         </Button>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             </TableContainer>

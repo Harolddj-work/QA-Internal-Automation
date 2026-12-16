@@ -252,6 +252,7 @@ export function CertifiedProjectsWorkspace({
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead>Project</TableHead>
+                    <TableHead>Scope</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Certified By</TableHead>
                     <TableHead>Certified (UTC)</TableHead>
@@ -270,6 +271,22 @@ export function CertifiedProjectsWorkspace({
                         >
                           {item.projectName}
                         </Link>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {item.rootRunId ? (
+                          <Link
+                            href={`/projects/${item.projectId}/runs/${item.rootRunId}`}
+                            className="inline-flex items-center"
+                          >
+                            <Badge variant="emerald" className="font-mono text-[11px]">
+                              Run {item.rootRunId.slice(0, 8)}
+                            </Badge>
+                          </Link>
+                        ) : (
+                          <Badge variant="muted" className="text-[11px]">
+                            Project
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -315,14 +332,24 @@ export function CertifiedProjectsWorkspace({
                             variant="ghost"
                             size="sm"
                             asChild
-                            title="Open project workspace"
+                            title={
+                              item.rootRunId
+                                ? "Open certified test run report"
+                                : "Open project workspace"
+                            }
                           >
-                            <Link href={`/projects/${item.projectId}`}>
+                            <Link
+                              href={
+                                item.rootRunId
+                                  ? `/projects/${item.projectId}/runs/${item.rootRunId}`
+                                  : `/projects/${item.projectId}`
+                              }
+                            >
                               <ExternalLink
                                 className="h-3.5 w-3.5"
                                 aria-hidden="true"
                               />
-                              Project
+                              {item.rootRunId ? "Run" : "Project"}
                             </Link>
                           </Button>
                         </div>

@@ -291,6 +291,11 @@ export function QaReviewDetails({
                 <CardTitle className="text-lg font-semibold">
                   {projectName}
                 </CardTitle>
+                <Badge variant={projectReview ? "muted" : "emerald"} className="text-xs">
+                  {projectReview
+                    ? "Project Certification"
+                    : `Run Certification · ${review.root_run_id!.slice(0, 8)}`}
+                </Badge>
                 <StatusBadge status={mapReviewStatusBadge(review.status)} />
                 <Badge variant="muted" className="text-xs">
                   {statusLabel}
@@ -302,16 +307,26 @@ export function QaReviewDetails({
                 {review.snapshot.length === 1 ? "test case" : "test cases"}
               </p>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handlePrint}
-              title="Print or save formal QA certification as PDF"
-            >
-              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-              Print / Save PDF
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {review.root_run_id ? (
+                <Button variant="outline" size="sm" asChild title="Open source test run report">
+                  <Link href={`/projects/${review.project_id}/runs/${review.root_run_id}`}>
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    Open Run Report
+                  </Link>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handlePrint}
+                title="Print or save formal QA certification as PDF"
+              >
+                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                Print / Save PDF
+              </Button>
+            </div>
           </CardHeader>
         </Card>
 
@@ -892,14 +907,22 @@ export function QaReviewDetails({
               <DialogTitle>
                 {signDialogAction === "release"
                   ? exceptional.length
-                    ? "Sign & Certify with Exceptions"
-                    : "Sign & Certify Project"
+                    ? projectReview
+                      ? "Sign & Certify Project with Exceptions"
+                      : "Sign & Certify Run with Exceptions"
+                    : projectReview
+                      ? "Sign & Certify Project"
+                      : "Sign & Certify Run"
                   : "Sign & Approve for QA Manager"}
               </DialogTitle>
               <DialogDescription>
                 {signDialogAction === "release"
-                  ? "Provide your handwritten signature to release the formal QA certification for this project."
-                  : "Provide your handwritten signature to approve this project and forward it to the QA Manager."}
+                  ? projectReview
+                    ? "Provide your handwritten signature to release the formal QA certification for this project."
+                    : `Provide your handwritten signature to release the formal QA certification for run ${review.root_run_id?.slice(0, 8)}.`
+                  : projectReview
+                    ? "Provide your handwritten signature to approve this project and forward it to the QA Manager."
+                    : `Provide your handwritten signature to approve run ${review.root_run_id?.slice(0, 8)} and forward it to the QA Manager.`}
               </DialogDescription>
             </DialogHeader>
 
@@ -1001,6 +1024,14 @@ export function QaReviewDetails({
             <div className="qa-cert-info-item">
               <dt>Project Name</dt>
               <dd>{projectName}</dd>
+            </div>
+            <div className="qa-cert-info-item">
+              <dt>Certification Scope</dt>
+              <dd>
+                {projectReview
+                  ? "Project Certification"
+                  : `Run Certification (Run ${review.root_run_id?.slice(0, 8)})`}
+              </dd>
             </div>
             <div className="qa-cert-info-item">
               <dt>Certification Status</dt>

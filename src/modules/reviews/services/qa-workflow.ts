@@ -1,6 +1,7 @@
 import { matchingMethods, type MatchingMethod, type OutcomeStatus, type QaCaseContent, type QaCaseSnapshot } from "../../../../apps/worker/src/qa/contracts.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
 import { reviewCredentialText } from "../../../infrastructure/security/qa-credentials.ts";
+import type { QaRunCertificationSummary } from "./run-certification.ts";
 
 export { failureCategories, matchingMethods, outcomeLabels, outcomeStatuses, qaRoleLabels, qaRoles } from "../../../../apps/worker/src/qa/contracts.ts";
 export type { QaCaseContent, QaRole } from "../../../../apps/worker/src/qa/contracts.ts";
@@ -28,13 +29,19 @@ export interface QaRun {
   parentRunId: string | null;
   status: string;
   userId: string;
+  rootRunUserId?: string;
+  hasActiveRerun?: boolean;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  createdAt?: string | null;
   selection: QaCaseSnapshot[];
   progress: { phaseLabel: string; percent: number } | null;
   challenge: { challengeId: string; testCaseId: string; expiresAt: string } | null;
   error: string | null;
-  result: { counts: Record<OutcomeStatus, number>; cases: QaResultCase[] } | null;
+  result: { counts: Record<OutcomeStatus, number>; cases: QaResultCase[]; generatedAt?: string } | null;
   classifications: Record<string, string>;
   suite: Array<Omit<QaReviewCase, "status" | "runId"> & { status: OutcomeStatus; runId: string }>;
+  certification?: QaRunCertificationSummary;
 }
 export interface QaReviewCase {
   caseId: string;

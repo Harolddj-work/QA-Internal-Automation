@@ -3,6 +3,7 @@ import { getPaginationBounds, paginateItems } from "../../../shared/utils/pagina
 export interface CertifiedProjectRecord {
   reviewId: string;
   projectId: string;
+  rootRunId?: string | null;
   projectName: string;
   status: "certified" | "certified_with_exceptions";
   managerId: string | null;
@@ -45,7 +46,8 @@ export function filterAndSortCertifiedProjects(
     if (term) {
       const matchProject = item.projectName.toLowerCase().includes(term);
       const matchManager = item.managerName.toLowerCase().includes(term);
-      if (!matchProject && !matchManager) return false;
+      const matchRun = Boolean(item.rootRunId?.toLowerCase().includes(term));
+      if (!matchProject && !matchManager && !matchRun) return false;
     }
     return true;
   });

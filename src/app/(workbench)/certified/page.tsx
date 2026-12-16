@@ -14,6 +14,7 @@ export const metadata: Metadata = {
 interface CertifiedReviewRow {
   id: string;
   project_id: string;
+  root_run_id: string | null;
   status: "certified" | "certified_with_exceptions";
   manager_id: string | null;
   manager_name: string | null;
@@ -35,9 +36,8 @@ export default async function CertifiedProjectsPage() {
   const { data, error } = await db
     .from("qa_reviews")
     .select(
-      "id,project_id,status,manager_id,manager_name,certified_at,submitted_at,snapshot,projects(name)",
+      "id,project_id,root_run_id,status,manager_id,manager_name,certified_at,submitted_at,snapshot,projects(name)",
     )
-    .is("root_run_id", null)
     .in("status", ["certified", "certified_with_exceptions"])
     .order("certified_at", { ascending: false, nullsFirst: false })
     .order("id", { ascending: false })
@@ -58,6 +58,7 @@ export default async function CertifiedProjectsPage() {
     return {
       reviewId: row.id,
       projectId: row.project_id,
+      rootRunId: row.root_run_id,
       projectName: projectRel?.name ?? "Untitled Project",
       status: row.status,
       managerId: row.manager_id,

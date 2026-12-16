@@ -776,4 +776,87 @@
     font-size: 8pt;
     color: #475569;
   }
+
+  [data-qa-print-report] .qa-run-print-drilldown {
+    display: flex;
+    flex-direction: column;
+    gap: 10pt;
+  }
+
+  [data-qa-print-report] .qa-run-print-case-card {
+    border: 0.75pt solid #cbd5e1;
+    border-left: 2.5pt solid #003d5b;
+    border-radius: 3pt;
+    padding: 7pt 9pt;
+    background: #ffffff;
+  }
+
+  [data-qa-print-report] .qa-run-print-case-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8pt;
+    margin-bottom: 6pt;
+    font-size: 9pt;
+    color: #00263a;
+  }
+
+  [data-qa-print-report] .qa-run-print-case-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6pt;
+    margin: 0;
+  }
+
+  [data-qa-print-report] .qa-run-print-case-fields dt {
+    font-size: 7pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #475569;
+    margin: 0 0 2pt 0;
+  }
+
+  [data-qa-print-report] .qa-run-print-case-fields dd {
+    font-size: 8pt;
+    color: #0f172a;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: #f8fafc;
+    border: 0.5pt solid #e2e8f0;
+    padding: 4pt 5pt;
+  }
+
+  [data-qa-print-report] .qa-run-print-case-remarks {
+    margin: 5pt 0 0 0;
+    font-size: 8pt;
+    color: #1e293b;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  [data-qa-print-report] .qa-run-print-attempts {
+    margin-top: 6pt;
+    padding-top: 5pt;
+    border-top: 0.5pt solid #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    gap: 4pt;
+  }
+
+  [data-qa-print-report] .qa-run-print-attempt-title {
+    margin: 0;
+    font-size: 7.5pt;
+    font-weight: 700;
+    color: #003d5b;
+  }
+
+  [data-qa-print-report] .qa-run-print-errors {
+    margin: 2pt 0 0 14pt;
+    padding: 0;
+    font-size: 8pt;
+    color: #991b1b;
+    word-break: break-word;
+  }
 }
