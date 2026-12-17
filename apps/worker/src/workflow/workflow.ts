@@ -12,6 +12,7 @@ import { evaluateEvidenceCoverage, resolveTargetMetadata } from "../execution/ev
 import { writeWorkflowProgress } from "./progress.js";
 import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
+import type { EnvironmentLogin } from "../qa/project-environment.ts";
 const ReportSchema = z.object({ contractVersion: z.literal(4), sourceFile: z.string().nullable().optional(), sourceProcessedAt: z.string().nullable().optional(), cases: z.array(z.object({ sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), testCaseId: z.string().min(1), status: z.enum(["READY", "NEEDS_CLARIFICATION", "UNSUPPORTED", "INVALID", "CONVERSION_ERROR"]), issues: z.array(z.string()).optional(), clarificationQuestions: z.array(z.string()).optional() })) });
 type Pipeline = z.infer<typeof PipelineInputSchema>;
 type Report = z.infer<typeof ReportSchema>;
@@ -151,6 +152,8 @@ export interface WorkflowInput {
         caseValidation: ReadonlyMap<string, QaCaseContent>;
         semantic?: SemanticEvaluator;
         signal?: AbortSignal;
+        environmentLogin?: EnvironmentLogin;
+        managedEnvironment?: boolean;
     };
 }
 

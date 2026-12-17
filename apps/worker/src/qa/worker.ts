@@ -14,6 +14,8 @@ import type { CaseResult } from "../execution/results.ts";
 import type { TwoFactorChallenge } from "../execution/two-factor.ts";
 import type { WorkflowProgressSnapshot } from "../workflow/progress.ts";
 import { optionsFromEnv } from "../execution/runner.ts";
+import { applyEnvironmentToSelection, ProjectEnvironmentError, projectEnvironmentRuntime, type RunEnvironment } from "./project-environment.ts";
+import { readEnvironmentCredentials } from "./project-environment-credentials.ts";
 
 loadEnv({
     path: ["../../.env", "../../../../.env.local", "../../../../.env"].map(relative => fileURLToPath(new URL(relative, import.meta.url))),
@@ -25,6 +27,8 @@ interface Job {
     projectId: string;
     lease: string;
     selection: QaCaseSnapshot[];
+    environment: RunEnvironment | null;
+    environmentCredentials: string | null;
 }
 
 const bucket = "qa-workbench-results";
@@ -86,15 +90,22 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         await fs.mkdir(interaction, { mode: 0o700 });
         sync();
         const source = path.join(root, "qa-cases.xlsx");
-        await writeQaWorkbook(source, job.selection);
+        const credentials = job.environment ? readEnvironmentCredentials(job.environmentCredentials, secret, job.projectId, job.environment) : {};
+        const selection = job.environment ? applyEnvironmentToSelection(job.selection, job.environment, credentials.login?.originalUsername) : job.selection;
+        const runtime = job.environment ? projectEnvironmentRuntime(job.environment, credentials, process.env) : process.env;
+        await writeQaWorkbook(source, selection);
         process.env.QA_USAGE_PROJECT_ID = job.projectId;
         process.env.QA_USAGE_ACTIVITY = "Automation planning";
         const semantic = createSemanticEvaluator();
         stage = "execute the selected test cases";
         const output = await runWorkflow({
             original: source, outputDir: root,
-            env: { ...process.env, QA_INTERACTION_DIR: interaction, QA_2FA_TIMEOUT_MS: "120000", QA_CAPTURE_OBSERVED_TEXT: "0" },
-            validation: { caseValidation: new Map(job.selection.map(item => [item.key, item.content])), signal: controller.signal, ...(semantic ? { semantic } : {}) },
+            env: { ...runtime, QA_INTERACTION_DIR: interaction, QA_2FA_TIMEOUT_MS: "120000", QA_CAPTURE_OBSERVED_TEXT: "0" },
+            validation: {
+                caseValidation: new Map(selection.map(item => [item.key, item.content])), signal: controller.signal,
+                ...(job.environment ? { managedEnvironment: true } : {}),
+                ...(semantic ? { semantic } : {}), ...(credentials.login ? { environmentLogin: credentials.login } : {}),
+            },
         });
         controller.signal.throwIfAborted();
         stage = "save execution results and evidence";
@@ -146,9 +157,10 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         });
         if (error || data !== true) throw new Error("Unable to commit QA results.");
         applied = true;
-    } catch {
+    } catch (error) {
         // A network failure may occur after the commit. Confirm ownership before removing artifacts.
-        const response = await db.rpc("qa_finish_job", { job: job.runId, token: job.lease, outcome: null, artifact: null, problem: `The worker could not ${stage}.` });
+        const problem = error instanceof ProjectEnvironmentError ? error.message : `The worker could not ${stage}.`;
+        const response = await db.rpc("qa_finish_job", { job: job.runId, token: job.lease, outcome: null, artifact: null, problem });
         if (!response.error && response.data === true && uploaded.length) await db.storage.from(bucket).remove(uploaded);
     } finally {
         clearInterval(timer);
@@ -179,7 +191,7 @@ async function main(): Promise<void> {
     let stopping = false;
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { stopping = true; });
     while (!stopping) {
-        const { data, error } = await db.rpc("qa_claim_job");
+        const { data, error } = await db.rpc("qa_claim_project_job", { include_environments: true });
         if (error) console.error(`Unable to claim a QA job (${error.code}).`);
         if (data && !error) await executeJob(db, data as Job, secret);
         else await delay(error ? 5000 : 2000);

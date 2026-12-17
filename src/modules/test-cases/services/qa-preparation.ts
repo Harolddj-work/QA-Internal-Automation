@@ -3,6 +3,7 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
+import { applyProjectEnvironment, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { credentialReviewMarker } from "../../../infrastructure/security/qa-credentials.ts";
 import type { CasePreparation, LibraryCase } from "../../reviews/services/qa-workflow.ts";
 
@@ -31,12 +32,23 @@ async function loadWorkerEnvDefaults(): Promise<Record<string, string>> {
 export async function prepareLibraryCases(
   cases: readonly LibraryCase[],
   projectId?: string,
+  environment?: RunEnvironment,
 ): Promise<CasePreparation[]> {
   const results = new Map<string, CasePreparation>();
   const rowToCase = new Map<number, LibraryCase>();
 
   const candidateCases = cases.flatMap((item, index) => {
-    const { id, current_version: version, content } = item;
+    const { id, current_version: version } = item;
+    let content = item.content;
+    if (environment && !content.skipReason?.trim()) {
+      try {
+        content = applyProjectEnvironment(content, environment);
+      } catch (error) {
+        if (!(error instanceof ProjectEnvironmentError)) throw error;
+        results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: [error.message] });
+        return [];
+      }
+    }
     const { title, precondition, steps, expected, testData, loginGroup, skipReason } = content;
     const fields = [title, precondition, steps, expected, testData, loginGroup ?? "", skipReason ?? ""];
     if (fields.some((field) => field.includes(credentialReviewMarker))) {

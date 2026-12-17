@@ -22,6 +22,7 @@ import {
 import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
+import type { RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -130,6 +131,10 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     } else {
       const body: unknown = await request.json();
       if (!isRecord(body)) return problem("Enter a valid request.");
+      const environmentId = body.environmentId;
+      if (environmentId !== undefined && (typeof environmentId !== "string" || !isValidUuid(environmentId))) {
+        return problem("Choose a valid project environment.");
+      }
 
       if (body.action === "prepare") {
         if (
@@ -162,11 +167,15 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         if (ordered.length !== selected.length) {
           return problem("Some cases are unavailable. Refresh the case library and select them again.", 409);
         }
-        const { items: hydratedCases, secretValues } = await hydrateCaseContentsWithVault(
-          projectId,
-          ordered,
-        );
-        const rawPreparation = await prepareLibraryCases(hydratedCases, projectId);
+        const { data: environment, error: environmentError } = await auth.supabase.rpc("qa_project_run_environment", {
+          project: projectId,
+          target: environmentId ?? null,
+        });
+        if (environmentError) return problem(environmentError.code === "22023" ? environmentError.message : "Unable to load the project environment.", environmentError.code === "22023" ? 400 : 500);
+        const { items: hydratedCases, secretValues } = environment
+          ? { items: ordered, secretValues: [] }
+          : await hydrateCaseContentsWithVault(projectId, ordered);
+        const rawPreparation = await prepareLibraryCases(hydratedCases, projectId, (environment as RunEnvironment | null) ?? undefined);
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
               ...entry,
@@ -388,6 +397,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           ...args,
           ...(body.selected ? { selected: [...new Set(body.selected as string[])] } : {}),
           ...(body.previous ? { previous: body.previous } : {}),
+          ...(environmentId ? { target_environment: environmentId } : {}),
         };
         runOptions = { interactionId, allowedOrigins, zendeskOAuthKey };
       } else {
@@ -442,7 +452,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         allowedOrigins: runOptions.allowedOrigins,
         zendeskOAuthKey: runOptions.zendeskOAuthKey,
       });
-      return Response.json({ data, run }, { headers: privateHeaders });
+      return Response.json({ data, ...(run ? { run } : {}) }, { headers: privateHeaders });
     }
 
     return Response.json(

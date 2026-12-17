@@ -39,6 +39,7 @@ import {
   DialogTitle,
 } from "@/shared/components/ui/dialog";
 import { Input } from "@/shared/components/ui/input";
+import { Label } from "@/shared/components/ui/label";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { nativeSelectClassName } from "@/shared/components/ui/select";
 import {
@@ -50,7 +51,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/components/ui/table";
-import { Textarea } from "@/shared/components/ui/textarea";
+import type { CaseEnvironmentVariable } from "@/modules/projects/services/project-environment-settings";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
 import { QaCaseCertificationLink } from "@/modules/test-cases/components/qa-case-certification-link";
@@ -66,6 +67,7 @@ import {
 import { ValidationPanel } from "@/modules/workbooks/components/validation-panel";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import { CaseTemplateDialog } from "./qa-case-templates";
+import { QaCaseTextField } from "./qa-case-text-field";
 import {
   ZendeskOAuthConnector,
   type ConnectedZendeskOAuth,
@@ -319,6 +321,9 @@ export function QaCaseLibrary({
   initialOutcomes,
   certifications,
   certificationsUnavailable,
+  environments,
+  environmentVariables,
+  requiresEnvironment,
 }: {
   projectId: string;
   cases: LibraryCase[];
@@ -328,6 +333,9 @@ export function QaCaseLibrary({
   initialOutcomes: CaseOutcomeMap;
   certifications: CaseRunCertifications;
   certificationsUnavailable: boolean;
+  environments: { id: string; name: string; base_url: string }[];
+  environmentVariables: readonly CaseEnvironmentVariable[];
+  requiresEnvironment: boolean;
 }) {
   const router = useRouter();
   const path = `/api/projects/${projectId}/qa`;
@@ -368,6 +376,8 @@ export function QaCaseLibrary({
 
   // Execution, Allowed Origins, and Zendesk OAuth state
   const [allowedOrigins, setAllowedOrigins] = useState(() => extractCaseOrigins(cases).join(", "));
+  const [selectedEnvironment, setSelectedEnvironment] = useState("");
+  const environmentId = environments.some((item) => item.id === selectedEnvironment) ? selectedEnvironment : "";
   const [busy, setBusy] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [runningLabel, setRunningLabel] = useState<string | null>(null);
@@ -710,7 +720,9 @@ export function QaCaseLibrary({
           separatedCount?: number;
           otherFilesDetected?: string[];
           preparation?: CasePreparation[];
-        }>(path, body);
+        }>(path, !(body instanceof FormData) && body.action === "prepare" && environmentId
+          ? { ...body, environmentId }
+          : body);
 
         if (response.preparation) {
           setPrepared((current) => ({
@@ -782,7 +794,7 @@ export function QaCaseLibrary({
         setBusy(false);
       }
     },
-    [path, router],
+    [path, router, environmentId],
   );
 
   const importWorkbookFile = useCallback(
@@ -934,10 +946,11 @@ export function QaCaseLibrary({
           action: "run",
           ...(payload.selected ? { selected: payload.selected } : {}),
           ...(payload.previous ? { previous: payload.previous } : {}),
+          ...(!payload.previous && environmentId ? { environmentId } : {}),
           interactionId,
-          ...(allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
-          ...(effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
-          ...(!effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
+          ...(!requiresEnvironment && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
+          ...(!requiresEnvironment && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
+          ...(!requiresEnvironment && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
         });
 
         const run = response.run;
@@ -958,6 +971,9 @@ export function QaCaseLibrary({
           window.setTimeout(() => {
             resultsSection.current?.scrollIntoView({ behavior: "smooth", block: "start" });
           }, 100);
+        } else {
+          setMessage("The run was picked up by the queue worker. Open Runs & History to follow it.");
+          router.refresh();
         }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Test execution failed.");
@@ -972,7 +988,7 @@ export function QaCaseLibrary({
         setActiveTwoFactorChallenge(null);
       }
     },
-    [path, allowedOrigins, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
+    [path, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
   );
 
   function startRun(payload: {
@@ -982,6 +998,14 @@ export function QaCaseLibrary({
     initiator?: "all" | "selected" | "single";
   }) {
     if (isBusy) return;
+    if (requiresEnvironment) {
+      if (!environmentId && !payload.previous) {
+        setError("Select a project environment before running test cases.");
+        return;
+      }
+      void executeRunDirect(payload);
+      return;
+    }
     const targetCases = payload.selected
       ? cases.filter((item) => payload.selected!.includes(item.id))
       : active;
@@ -1317,6 +1341,31 @@ export function QaCaseLibrary({
       </section>
 
       {/* Section B: Dedicated Main Workflow Actions */}
+      {canEdit && requiresEnvironment && (
+        <div className="space-y-2 rounded-lg border p-4">
+          <Label htmlFor="project-run-environment">Run environment</Label>
+          {environments.length ? (
+            <select
+              id="project-run-environment"
+              className={`${nativeSelectClassName} block max-w-xl`}
+              value={environmentId}
+              disabled={isBusy}
+              onChange={(event) => {
+                setSelectedEnvironment(event.target.value);
+                setPrepared({});
+                setError("");
+              }}
+            >
+              <option value="">Select an environment</option>
+              {environments.map((environment) => <option key={environment.id} value={environment.id}>{environment.name} ({environment.base_url})</option>)}
+            </select>
+          ) : (
+            <p className="text-sm text-[var(--text-secondary)]">
+              <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> before running cases.
+            </p>
+          )}
+        </div>
+      )}
       {canEdit && (
         <section
           aria-label="Main workflow actions"
@@ -2030,7 +2079,7 @@ export function QaCaseLibrary({
       ) : null}
 
       {/* Zendesk OAuth Configuration Card (auto-detected from uploaded workbook or project cases) */}
-      {canEdit && (projectAuthRequirements.requiresZendeskOAuth || connectedOAuth || manualOAuthKey.trim()) ? (
+      {canEdit && !requiresEnvironment && (projectAuthRequirements.requiresZendeskOAuth || connectedOAuth || manualOAuthKey.trim()) ? (
         <Card>
           <CardContent className="space-y-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2084,6 +2133,7 @@ export function QaCaseLibrary({
             <CaseEditor
               key={editor === "new" ? "new" : `${editor.id}:${editor.current_version}`}
               projectId={projectId}
+              environmentVariables={environmentVariables}
               item={editor === "new" ? null : editor}
               busy={isBusy}
               error={error}
@@ -2831,6 +2881,7 @@ function buildMaskedEditorState(initial: QaCaseContent): {
 
 function CaseEditor({
   projectId,
+  environmentVariables,
   item,
   busy,
   error,
@@ -2842,6 +2893,7 @@ function CaseEditor({
   onRevealTokens,
 }: {
   projectId: string;
+  environmentVariables: readonly CaseEnvironmentVariable[];
   item: LibraryCase | null;
   busy: boolean;
   error?: string;
@@ -3060,30 +3112,21 @@ function CaseEditor({
           </label>
         </div>
         {textFields.map(([field, label, limit]) => (
-          <div key={field} className="space-y-1 text-sm">
-            <div className="flex items-center justify-between gap-2">
-              <label className="block" htmlFor={`${fieldId}-${field}`}>
-                {label}
-              </label>
-              {(tokenMaps[field]?.length ?? 0) > 0 && !showCredentials && (
-                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <Lock className="h-3 w-3 text-[var(--gold-primary)]" aria-hidden="true" />
-                  Masked ({tokenMaps[field]!.length})
-                </span>
-              )}
-            </div>
-            <Textarea
-              id={`${fieldId}-${field}`}
-              rows={field === "steps" ? 5 : 2}
-              maxLength={limit}
-              value={content[field]}
-              required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                setContent((current) => ({ ...current, [field]: value }));
-              }}
-            />
-          </div>
+          <QaCaseTextField
+            key={field}
+            id={`${fieldId}-${field}`}
+            label={label}
+            rows={field === "steps" ? 5 : 2}
+            maxLength={limit}
+            value={content[field]}
+            required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
+            maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+            variables={field === "testData" || field === "steps"
+              ? environmentVariables
+              : environmentVariables.filter((variable) => !variable.credential)}
+            busy={busy}
+            onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+          />
         ))}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-sm">
