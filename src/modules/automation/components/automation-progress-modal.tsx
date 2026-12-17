@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   Maximize2,
   Minus,
+  RotateCcw,
   Terminal,
   X,
 } from "lucide-react";
@@ -175,6 +176,12 @@ export function AutomationProgressModal({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status="RUNNING" />
+              {progress?.retrying ? (
+                <Badge variant="gold" className="text-[11px]">
+                  <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
+                  Retry {progress.currentAttempt ?? 2}/{progress.maxAttempts ?? 4}
+                </Badge>
+              ) : null}
               <Badge variant="muted" className="font-mono text-[11px]">
                 <Clock className="mr-1 h-3 w-3" aria-hidden="true" />
                 {formatElapsed(elapsedSeconds)}
@@ -223,6 +230,22 @@ export function AutomationProgressModal({
             <p className="break-words text-xs text-[var(--text-secondary)]">
               {activeDetail}
             </p>
+            {progress?.retrying ? (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-[var(--text-primary)]">
+                <p className="flex items-center gap-1.5 font-semibold text-amber-600 dark:text-amber-300">
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Automatic retry in progress
+                  {progress.currentAttempt && progress.maxAttempts
+                    ? ` (Attempt ${progress.currentAttempt} of ${progress.maxAttempts})`
+                    : ""}
+                </p>
+                {progress.retryReason ? (
+                  <p className="mt-1 break-words text-[11px] text-[var(--text-secondary)]">
+                    Previous attempt reason: {progress.retryReason}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Case Counters */}

@@ -27,7 +27,7 @@ export default async function OAuthLibraryPage() {
     <PageContainer className="space-y-6">
       <PageHeader
         title="OAuth Library"
-        description="Manage your personal, encrypted Zendesk OAuth configurations and control which teammates can access them."
+        description="Save your personal Zendesk connections in one place and choose which teammates can use them."
       />
       <OAuthLibraryWorkbench
         initialConfigs={initialConfigs}

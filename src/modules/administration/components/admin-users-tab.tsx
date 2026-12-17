@@ -36,6 +36,7 @@ import {
 import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { nativeSelectClassName } from "@/shared/components/ui/select";
 import { Skeleton } from "@/shared/components/ui/skeleton";
 import {
   Table,
@@ -348,7 +349,7 @@ export function AdminUsersTab() {
                 );
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="all">All system roles</option>
               <option value="admin">Admin</option>
@@ -362,7 +363,7 @@ export function AdminUsersTab() {
                 setQaRoleFilter(e.target.value as "all" | QaRole);
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="all">All QA roles</option>
               {qaRoles.map((r) => (
@@ -381,7 +382,7 @@ export function AdminUsersTab() {
                 );
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="all">All statuses</option>
               <option value="active">Active</option>
@@ -396,7 +397,7 @@ export function AdminUsersTab() {
                 setSort(e.target.value as SortOrder);
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="newest">Newest created</option>
               <option value="oldest">Oldest created</option>
@@ -728,7 +729,7 @@ function QaRoleInlineControl({
       <div className="flex items-center gap-1.5">
         <select
           aria-label={`QA role for ${user.email}`}
-          className="h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2 text-xs text-[var(--text-primary)]"
+          className={`${nativeSelectClassName} h-8 rounded-md px-2 text-xs`}
           value={role}
           disabled={busy}
           onChange={(event) => {

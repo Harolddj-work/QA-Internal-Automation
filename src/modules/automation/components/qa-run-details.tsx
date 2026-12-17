@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -20,6 +21,8 @@ import {
   Printer,
   RotateCcw,
   Search,
+  ShieldAlert,
+  Terminal,
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
 import { Badge, StatusBadge, type StatusBadgeProps } from "@/shared/components/ui/badge";
@@ -43,6 +46,17 @@ import {
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { cn } from "@/shared/utils/utils";
 import { workflowScreenshotPreviews } from "@/modules/automation/services/automation-service";
+import {
+  filterCasesByFailureCategory,
+  isClassifiableFailureStatus,
+  summarizeFailureClassifications,
+  UNCLASSIFIED_CATEGORY,
+  type FailureCategoryFilter,
+} from "@/modules/automation/services/failure-classification";
+import {
+  formatMissingEvidenceField,
+  summarizeRunEvidenceCoverage,
+} from "@/modules/automation/services/failure-evidence";
 import { formatCredentialsForDisplay } from "@/infrastructure/security/qa-credentials";
 import {
   failureCategories,
@@ -74,32 +88,32 @@ function outcomeCardAccent(status: OutcomeStatus, count: number): string {
   }
   switch (status) {
     case "PASS":
-      return "border-emerald-500/35 bg-emerald-500/[0.06]";
+      return "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)]";
     case "FAIL":
     case "ERROR":
-      return "border-rose-500/40 bg-rose-500/[0.07]";
+      return "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]";
     case "FLAKY":
-      return "border-amber-500/40 bg-amber-500/[0.07]";
+      return "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]";
     case "BLOCKED":
-      return "border-orange-500/35 bg-orange-500/[0.06]";
+      return "border-[var(--status-blocked-border)] bg-[var(--status-blocked-bg)]";
     case "SKIPPED":
-      return "border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50";
+      return "border-[var(--status-skipped-border)] bg-[var(--status-skipped-bg)]";
   }
 }
 
 function outcomeRowBorder(status: OutcomeStatus): string {
   switch (status) {
     case "PASS":
-      return "border-l-emerald-500/75";
+      return "border-l-[var(--status-pass-fg)]";
     case "FAIL":
     case "ERROR":
-      return "border-l-rose-500";
+      return "border-l-[var(--status-fail-fg)]";
     case "FLAKY":
-      return "border-l-amber-500";
+      return "border-l-[var(--status-flaky-fg)]";
     case "BLOCKED":
-      return "border-l-orange-500";
+      return "border-l-[var(--status-blocked-fg)]";
     case "SKIPPED":
-      return "border-l-[var(--border-subtle)]";
+      return "border-l-[var(--status-skipped-border)]";
   }
 }
 
@@ -132,6 +146,7 @@ export function QaRunDetails({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<FailureCategoryFilter>("ALL");
   const [casePage, setCasePage] = useState(1);
   const [casePageSize, setCasePageSize] = useState(10);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -261,11 +276,35 @@ export function QaRunDetails({
     }
   }
 
+  const classificationSummary = useMemo(
+    () =>
+      summarizeFailureClassifications(
+        cases,
+        run?.classifications ?? {},
+        "caseId",
+      ),
+    [cases, run?.classifications],
+  );
+
+  const evidenceCoverage = useMemo(
+    () => summarizeRunEvidenceCoverage(cases),
+    [cases],
+  );
+
   const filteredCases = useMemo(() => {
+    const statusFiltered =
+      statusFilter === "ALL"
+        ? cases
+        : cases.filter((item) => item.status === statusFilter);
+    const categoryFiltered = filterCasesByFailureCategory(
+      statusFiltered,
+      run?.classifications ?? {},
+      categoryFilter,
+      "caseId",
+    );
     const query = searchQuery.trim().toLowerCase();
-    return cases.filter((item) => {
-      if (statusFilter !== "ALL" && item.status !== statusFilter) return false;
-      if (!query) return true;
+    if (!query) return categoryFiltered;
+    return categoryFiltered.filter((item) => {
       const category = run?.classifications[item.caseId] ?? "";
       return (
         item.key.toLowerCase().includes(query) ||
@@ -275,7 +314,7 @@ export function QaRunDetails({
         category.toLowerCase().includes(query)
       );
     });
-  }, [cases, statusFilter, searchQuery, run?.classifications]);
+  }, [cases, statusFilter, categoryFilter, searchQuery, run?.classifications]);
 
   const caseBounds = getPaginationBounds(
     casePage,
@@ -537,6 +576,26 @@ export function QaRunDetails({
                 value={run.progress?.percent ?? 0}
                 aria-label="Run progress"
               />
+              {run.progress?.detail ? (
+                <p className="text-xs text-[var(--text-primary)]">
+                  {run.progress.detail}
+                </p>
+              ) : null}
+              {run.progress?.retrying ? (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+                  <p className="font-semibold text-amber-600 dark:text-amber-300">
+                    Visible retry in progress
+                    {run.progress.currentAttempt && run.progress.maxAttempts
+                      ? ` (Attempt ${run.progress.currentAttempt} of ${run.progress.maxAttempts})`
+                      : ""}
+                  </p>
+                  {run.progress.retryReason ? (
+                    <p className="mt-0.5 text-[var(--text-secondary)]">
+                      Previous attempt fail reason: {run.progress.retryReason}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               <p className="text-xs text-[var(--text-secondary)]">
                 {run.status === "QUEUED"
                   ? "A queue worker connected to this Supabase project must pick up the run. If it stays queued, check that the worker is running."
@@ -731,6 +790,189 @@ export function QaRunDetails({
         />
       )}
 
+      {/* Failure Evidence Coverage Summary (DEF-01B) */}
+      {run.result && (
+        <Card>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 pb-3">
+            <div className="space-y-0.5">
+              <CardTitle className="text-sm font-semibold text-[var(--text-primary)]">
+                Failure Evidence Coverage
+              </CardTitle>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {evidenceCoverage.state === "no_failures"
+                  ? "No failures recorded in this run."
+                  : evidenceCoverage.state === "historical_unrecorded"
+                    ? "Historical run — structured DEF-01 failure evidence was not captured for this execution."
+                    : `${evidenceCoverage.completeEvidenceCount} of ${evidenceCoverage.totalFailures} eligible failure${evidenceCoverage.totalFailures === 1 ? "" : "s"} with complete evidence (${evidenceCoverage.coveragePercent}% coverage)`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {run.result.environment?.environment ? (
+                <Badge variant="muted" className="text-[11px]">
+                  Env: {run.result.environment.environment}
+                </Badge>
+              ) : null}
+              {run.result.environment?.applicationBuild ? (
+                <Badge variant="muted" className="font-mono text-[11px]">
+                  Build: {run.result.environment.applicationBuild}
+                </Badge>
+              ) : null}
+            </div>
+          </CardHeader>
+          {evidenceCoverage.state === "recorded" ? (
+            <CardContent className="space-y-3 pt-0">
+              <Progress
+                value={evidenceCoverage.coveragePercent}
+                aria-label={`Failure evidence coverage: ${evidenceCoverage.withEvidenceCount} of ${evidenceCoverage.totalFailures} failures have evidence`}
+              />
+              <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2">
+                  <dt className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    Eligible Failures
+                  </dt>
+                  <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                    {evidenceCoverage.totalFailures}
+                  </dd>
+                </div>
+                <div className="rounded-lg border border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] px-3 py-2">
+                  <dt className="text-[11px] font-medium text-[var(--status-pass-fg)]">
+                    Complete Evidence
+                  </dt>
+                  <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                    {evidenceCoverage.completeEvidenceCount}
+                  </dd>
+                </div>
+                <div
+                  className={cn(
+                    "rounded-lg border px-3 py-2",
+                    evidenceCoverage.incompleteEvidenceCount > 0
+                      ? "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]"
+                      : "border-[var(--border-subtle)] bg-[var(--surface-primary)]",
+                  )}
+                >
+                  <dt className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    Incomplete Evidence
+                  </dt>
+                  <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                    {evidenceCoverage.incompleteEvidenceCount}
+                  </dd>
+                </div>
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2">
+                  <dt className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    Evidence Coverage
+                  </dt>
+                  <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                    {evidenceCoverage.coveragePercent}%
+                  </dd>
+                </div>
+              </dl>
+            </CardContent>
+          ) : null}
+        </Card>
+      )}
+
+      {/* Failures by Category Summary & Filter */}
+      {run.result && (
+        <Card>
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 pb-3">
+            <div className="space-y-0.5">
+              <CardTitle className="text-sm font-semibold text-[var(--text-primary)]">
+                Failures by Category
+              </CardTitle>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {classificationSummary.totalFailures === 0
+                  ? "No failures recorded in this run."
+                  : `${classificationSummary.classifiedCount} of ${classificationSummary.totalFailures} failure${classificationSummary.totalFailures === 1 ? "" : "s"} classified (${classificationSummary.percentClassified}%)`}
+              </p>
+            </div>
+            {categoryFilter !== "ALL" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setCategoryFilter("ALL");
+                  setCasePage(1);
+                }}
+              >
+                Clear category filter
+              </Button>
+            ) : null}
+          </CardHeader>
+          {classificationSummary.totalFailures > 0 ? (
+            <CardContent className="space-y-3 pt-0">
+              <Progress
+                value={classificationSummary.percentClassified}
+                aria-label={`Failure classification progress: ${classificationSummary.classifiedCount} of ${classificationSummary.totalFailures} classified`}
+              />
+              <div
+                className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7"
+                role="group"
+                aria-label="Filter failures by classification category"
+              >
+                {classificationSummary.categories.map(({ category, count }) => {
+                  const isActive = categoryFilter === category;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      onClick={() => {
+                        setCategoryFilter((current) =>
+                          current === category ? "ALL" : category,
+                        );
+                        setCasePage(1);
+                      }}
+                      aria-pressed={isActive}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                        isActive
+                          ? "border-[var(--primary)] bg-[var(--primary)]/12"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--primary)]/50",
+                      )}
+                    >
+                      <span className="block truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                        {category}
+                      </span>
+                      <span className="mt-0.5 block text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryFilter((current) =>
+                      current === UNCLASSIFIED_CATEGORY
+                        ? "ALL"
+                        : UNCLASSIFIED_CATEGORY,
+                    );
+                    setCasePage(1);
+                  }}
+                  aria-pressed={categoryFilter === UNCLASSIFIED_CATEGORY}
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                    categoryFilter === UNCLASSIFIED_CATEGORY
+                      ? "border-[var(--primary)] bg-[var(--primary)]/12"
+                      : classificationSummary.unclassifiedCount > 0
+                        ? "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--primary)]/50",
+                  )}
+                >
+                  <span className="block truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                    {UNCLASSIFIED_CATEGORY}
+                  </span>
+                  <span className="mt-0.5 block text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                    {classificationSummary.unclassifiedCount}
+                  </span>
+                </button>
+              </div>
+            </CardContent>
+          ) : null}
+        </Card>
+      )}
+      )}
+
       {/* Case Results Section with Status Filters & Expand/Collapse All */}
       {run.result && (
         <section className="space-y-3" aria-label="Case results">
@@ -837,7 +1079,7 @@ export function QaRunDetails({
           {filteredCases.length === 0 ? (
             <EmptyState
               title="No matching test cases"
-              description="No test cases in this run match the selected status filter or search query."
+              description="No test cases in this run match the selected status, failure category, or search query."
               action={
                 <Button
                   type="button"
@@ -846,6 +1088,7 @@ export function QaRunDetails({
                   onClick={() => {
                     setStatusFilter("ALL");
                     setSearchQuery("");
+                    setCategoryFilter("ALL");
                     setCasePage(1);
                   }}
                 >
@@ -1003,6 +1246,29 @@ function ResultCase({
   onClassify?: ((value: string) => void) | undefined;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
+  const passedAfterRetry =
+    item.passedAfterRetry === true
+    || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
+  const passingAttempt = passedAfterRetry ? item.attempts.at(-1)?.attempt : undefined;
+  const failedAttemptLogs =
+    item.attemptFailureReasons && item.attemptFailureReasons.length > 0
+      ? item.attemptFailureReasons
+      : item.attempts
+          .filter((attempt) => attempt.status !== "PASS")
+          .map((attempt) => ({
+            attempt: attempt.attempt,
+            status: attempt.status as "FAIL" | "ERROR",
+            reason:
+              attempt.failureReason
+              || attempt.errors.join(" | ")
+              || [...attempt.actions, ...attempt.assertions]
+                  .filter((step) => step.status !== "PASS")
+                  .map((step) => step.detail)
+                  .join(" | ")
+              || "Attempt failed without additional details.",
+            transient:
+              attempt.transientError === true || attempt.runtime?.transientError === true,
+          }));
 
   return (
     <div
@@ -1017,9 +1283,9 @@ function ResultCase({
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-secondary)]/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--primary)]"
+        className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-secondary)]/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--primary)]"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           {expanded ? (
             <ChevronDown
               className="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
@@ -1034,7 +1300,7 @@ function ResultCase({
           <span className="shrink-0 font-semibold text-[var(--text-primary)]">
             {item.key}
           </span>
-          <span className="truncate text-sm text-[var(--text-primary)]">
+          <span className="min-w-0 truncate text-sm text-[var(--text-primary)]">
             {item.title}
           </span>
           <Badge variant="muted" className="shrink-0 text-[11px]">
@@ -1043,6 +1309,11 @@ function ResultCase({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {passedAfterRetry && (
+            <Badge variant="gold" className="text-[11px]">
+              Passed after retry{passingAttempt ? ` · Attempt ${passingAttempt}` : ""}
+            </Badge>
+          )}
           {category && (
             <Badge variant="gold" className="text-[11px]">
               {category}
@@ -1096,6 +1367,218 @@ function ResultCase({
             </p>
           )}
 
+          {failedAttemptLogs.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-xs">
+              <p className="font-semibold text-[var(--text-primary)]">
+                {passedAfterRetry
+                  ? "Passed After Retry — Failed Attempt Reasons Logged"
+                  : "Recorded Failure Reasons by Attempt"}
+              </p>
+              <ul className="space-y-1 text-[var(--text-secondary)]">
+                {failedAttemptLogs.map((entry) => (
+                  <li key={`${item.caseId}-fail-reason-${entry.attempt}`} className="break-words">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      Attempt {entry.attempt} ({entry.status}
+                      {entry.transient ? " · Transient error" : ""}):
+                    </span>{" "}
+                    {formatCredentialsForDisplay(entry.reason)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* DEF-01B Failure Evidence Panel & Expandable Execution Logs (connected to DEF-02 classification) */}
+          {isClassifiableFailureStatus(item.status) && (
+            <section
+              aria-label="Failure evidence"
+              className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+                    Failure Evidence
+                  </h3>
+                  {item.failureEvidence ? (
+                    item.failureEvidence.availability.complete ? (
+                      <Badge
+                        variant="muted"
+                        className="inline-flex items-center gap-1 border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[11px] text-[var(--status-pass-fg)]"
+                      >
+                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                        Complete
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="muted"
+                        className="inline-flex items-center gap-1 border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[11px] text-[var(--status-flaky-fg)]"
+                      >
+                        <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                        Incomplete
+                      </Badge>
+                    )
+                  ) : (
+                    <Badge variant="muted" className="text-[11px]">
+                      Not recorded (historical)
+                    </Badge>
+                  )}
+                </div>
+                {item.failureEvidence ? (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {item.failureEvidence.attempt !== null
+                      ? `Attempt ${item.failureEvidence.attempt}`
+                      : "Preflight / Blocked"}
+                  </span>
+                ) : null}
+              </div>
+
+              {item.failureEvidence ? (
+                <>
+                  <dl className="grid gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="sm:col-span-2">
+                      <dt className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Failed Step ({item.failureEvidence.failedStep.phase}
+                        {item.failureEvidence.failedStep.index !== null
+                          ? ` #${item.failureEvidence.failedStep.index + 1}`
+                          : ""}
+                        )
+                      </dt>
+                      <dd className="mt-0.5 break-words text-[var(--text-primary)]">
+                        {item.failureEvidence.failedStep.description}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Target Environment
+                      </dt>
+                      <dd className="mt-0.5 break-words text-[var(--text-primary)]">
+                        {item.failureEvidence.environment ?? "Not configured"}
+                        {item.failureEvidence.targetOrigin ? (
+                          <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                            {item.failureEvidence.targetOrigin}
+                          </span>
+                        ) : null}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Application Build
+                      </dt>
+                      <dd className="mt-0.5 break-words font-mono text-[var(--text-primary)]">
+                        {item.failureEvidence.applicationBuild ?? "Not configured"}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {item.failureEvidence.visualOrTranscript.transcript ? (
+                    <div className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-primary)] px-3 py-2 text-xs">
+                      <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Transcript / Assertion Excerpt
+                      </p>
+                      <p className="mt-0.5 whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                        {item.failureEvidence.visualOrTranscript.transcript}
+                      </p>
+                    </div>
+                  ) : item.failureEvidence.visualOrTranscript.fallbackSummary ? (
+                    <div className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-primary)] px-3 py-2 text-xs">
+                      <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Fallback Evidence Summary
+                      </p>
+                      <p className="mt-0.5 whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                        {item.failureEvidence.visualOrTranscript.fallbackSummary}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {(item.failureEvidence.availability.missingFields.length > 0 ||
+                    item.failureEvidence.availability.captureErrors.length > 0) && (
+                    <div className="space-y-1 rounded-md border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/60 px-3 py-2 text-xs">
+                      {item.failureEvidence.availability.missingFields.length > 0 && (
+                        <p className="text-[var(--text-primary)]">
+                          <span className="font-medium">Missing evidence:</span>{" "}
+                          {item.failureEvidence.availability.missingFields
+                            .map(formatMissingEvidenceField)
+                            .join(", ")}
+                        </p>
+                      )}
+                      {item.failureEvidence.availability.captureErrors.length > 0 && (
+                        <p className="text-[var(--status-fail-fg)]">
+                          <span className="font-medium">Capture issues:</span>{" "}
+                          {item.failureEvidence.availability.captureErrors.join(" | ")}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Task 3 — Expandable Redacted Execution Logs */}
+                  <details className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)]">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-secondary)]/30">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Terminal className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                        Execution Logs ({item.failureEvidence.logs.length})
+                      </span>
+                      {item.failureEvidence.logsTruncated > 0 ? (
+                        <span className="text-[11px] text-[var(--status-flaky-fg)]">
+                          +{item.failureEvidence.logsTruncated} truncated
+                        </span>
+                      ) : null}
+                    </summary>
+                    <div className="border-t border-[var(--border-subtle)] px-3 py-2">
+                      {item.failureEvidence.logs.length === 0 ? (
+                        <p className="text-xs text-[var(--text-muted)]">
+                          No execution logs captured for this failure.
+                        </p>
+                      ) : (
+                        <ul className="max-h-60 space-y-1.5 overflow-y-auto font-mono text-[11px]">
+                          {item.failureEvidence.logs.map((entry, idx) => (
+                            <li
+                              key={`${entry.timestamp}-${idx}`}
+                              className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded px-1.5 py-1 odd:bg-[var(--surface-secondary)]/20"
+                            >
+                              <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
+                                {entry.timestamp.replace("T", " ").replace(/\.\d+Z$/, "Z")}
+                              </span>
+                              <span
+                                className={cn(
+                                  "shrink-0 uppercase font-semibold",
+                                  entry.level === "error"
+                                    ? "text-[var(--status-fail-fg)]"
+                                    : entry.level === "warn"
+                                      ? "text-[var(--status-flaky-fg)]"
+                                      : "text-[var(--text-secondary)]",
+                                )}
+                              >
+                                [{entry.level}]
+                              </span>
+                              <span className="shrink-0 text-[var(--text-secondary)]">
+                                {entry.source}
+                                {entry.stepIndex !== undefined ? `·step ${entry.stepIndex + 1}` : ""}
+                              </span>
+                              <span className="min-w-0 flex-1 break-words text-[var(--text-primary)]">
+                                {entry.message}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {item.failureEvidence.logsTruncated > 0 && (
+                        <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+                          Showing first {item.failureEvidence.logs.length} redacted entries;{" "}
+                          {item.failureEvidence.logsTruncated} additional log{" "}
+                          {item.failureEvidence.logsTruncated === 1 ? "entry was" : "entries were"} truncated.
+                        </p>
+                      )}
+                    </div>
+                  </details>
+                </>
+              ) : (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Structured DEF-01 evidence was not recorded for this historical run. Review the results and screenshots below.
+                </p>
+              )}
+            </section>
+          )}
+
           <div className="flex flex-wrap items-center gap-4">
             {editUrl && (
               <Button variant="outline" size="sm" asChild>
@@ -1147,10 +1630,29 @@ function ResultCase({
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
                     Attempt {attempt.attempt}
                   </h3>
-                  <Badge variant="muted" className="text-[11px]">
-                    {attempt.status}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(attempt.transientError || attempt.runtime?.transientError === true) && (
+                      <Badge variant="gold" className="text-[11px]">
+                        Transient error · Retried
+                      </Badge>
+                    )}
+                    {attempt.status === "PASS" && attempt.attempt > 1 && (
+                      <Badge variant="emerald" className="text-[11px]">
+                        Passed after retry
+                      </Badge>
+                    )}
+                    <Badge variant="muted" className="text-[11px]">
+                      {attempt.status}
+                    </Badge>
+                  </div>
                 </div>
+
+                {attempt.status !== "PASS" && attempt.failureReason && (
+                  <p className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-300">
+                    <span className="font-semibold">Fail reason:</span>{" "}
+                    {formatCredentialsForDisplay(attempt.failureReason)}
+                  </p>
+                )}
 
                 {(attempt.actions.length > 0 ||
                   attempt.assertions.length > 0 ||
@@ -1177,7 +1679,7 @@ function ResultCase({
                     {attempt.errors.map((entry, index) => (
                       <li
                         key={`error-${index}`}
-                        className="text-rose-600 dark:text-rose-300"
+                        className="text-[var(--status-fail-fg)]"
                       >
                         {entry}
                       </li>

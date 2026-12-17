@@ -1,11 +1,26 @@
 import { capturePage, saveScreenshot, retainScreenshots } from "./screenshots.js";
-import { ATTEMPT_NUMBERS, MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.js";
+import {
+    ATTEMPT_NUMBERS,
+    DEFAULT_RETRY_DELAY_MS,
+    isTransientError,
+    MAX_ATTEMPTS,
+    retryBackoffMs,
+    shouldRetryAttempt,
+    type AttemptNumber,
+} from "./attempt-policy.js";
 import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
-import { blocked, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import {
+    AttemptLogCollector,
+    buildFailureEvidence,
+    resolveTargetMetadata,
+    sanitizeOrigin,
+    type TargetEnvironmentMetadata,
+} from "./evidence.ts";
 import { writeWorkflowProgress } from "../workflow/progress.js";
 import type { QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -32,9 +47,12 @@ export interface RunnerOptions {
     zendeskOAuthToken?: string;
     interactionDirectory?: string;
     twoFactorTimeoutMs?: number;
+    retryDelayMs?: number;
     caseValidation?: ReadonlyMap<string, QaCaseContent>;
     semantic?: SemanticEvaluator;
     signal?: AbortSignal;
+    targetEnvironment?: string;
+    targetBuild?: string;
 }
 export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOptions {
     const origins = new Set((env.QA_ALLOWED_ORIGINS ?? "").split(",").map(s => s.trim()).filter(Boolean).map(s => {
@@ -49,8 +67,13 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     if (!Number.isInteger(twoFactorTimeoutRaw) || twoFactorTimeoutRaw < 1000 || twoFactorTimeoutRaw > 600000) {
         throw new Error("QA_2FA_TIMEOUT_MS must be 1000–600000 milliseconds.");
     }
+    const retryDelayRaw = env.QA_RETRY_DELAY_MS ? Number(env.QA_RETRY_DELAY_MS) : DEFAULT_RETRY_DELAY_MS;
+    if (!Number.isInteger(retryDelayRaw) || retryDelayRaw < 0 || retryDelayRaw > 15000) {
+        throw new Error("QA_RETRY_DELAY_MS must be 0–15000 milliseconds.");
+    }
     const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
+    const targetMetadata = resolveTargetMetadata(env);
     return {
         origins,
         timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000),
@@ -62,6 +85,9 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
         ...(interactionDirectory ? { interactionDirectory } : {}),
         twoFactorTimeoutMs: twoFactorTimeoutRaw,
+        retryDelayMs: retryDelayRaw,
+        ...(targetMetadata.environment ? { targetEnvironment: targetMetadata.environment } : {}),
+        ...(targetMetadata.applicationBuild ? { targetBuild: targetMetadata.applicationBuild } : {}),
     };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
@@ -126,6 +152,16 @@ export async function executeAttempt(
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
     const sensitiveValues: string[] = options.zendeskOAuthToken ? [options.zendeskOAuthToken] : [];
+    for (const action of item.actions) {
+        if (action.type === "fill" && typeof action.value === "string" && action.value.trim()) {
+            const hint = `${action.description ?? ""} ${action.sourceStep ?? ""} ${JSON.stringify(action.locator ?? "")}`;
+            if (/(?:password|passwd|pwd|secret|token|otp|passcode|pin|api.?key)/i.test(hint)) {
+                sensitiveValues.push(action.value);
+            }
+        }
+    }
+    const logCollector = new AttemptLogCollector(sensitiveValues);
+    let activeStepIndex: number | undefined;
     let suppliedTwoFactor = false;
     const twoFactorTimeoutMs = options.twoFactorTimeoutMs ?? DEFAULT_TWO_FACTOR_TIMEOUT_MS;
     const checkPage = () => { options.signal?.throwIfAborted(); if (!page || page.isClosed() || crashed)
@@ -158,12 +194,25 @@ export async function executeAttempt(
             await route.fallback();
         });
         page = await context.newPage();
-        page.on("crash", () => { crashed = true; });
+        page.on("crash", () => {
+            crashed = true;
+            logCollector.push("error", "runner", "Browser page crashed.", activeStepIndex);
+        });
+        page.on("console", (msg) => {
+            const type = msg.type();
+            if (type === "error" || type === "warning") {
+                logCollector.push(type === "error" ? "error" : "warn", "console", msg.text(), activeStepIndex);
+            }
+        });
+        page.on("pageerror", (pageErr) => {
+            logCollector.push("error", "pageerror", pageErr instanceof Error ? pageErr.message : String(pageErr), activeStepIndex);
+        });
         page.setDefaultTimeout(options.timeout);
         page.setDefaultNavigationTimeout(options.timeout);
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
         for (const [index, action] of item.actions.entries()) {
+            activeStepIndex = index;
             try {
                 options.signal?.throwIfAborted();
                 if (isExplicitTwoFactorAction(action)) {
@@ -243,10 +292,13 @@ export async function executeAttempt(
             }
             catch (error) {
                 if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
+                    logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${error.message}`, index);
                     result.actions.push({ index, status: "FAIL", detail: `Action ${index + 1} (${action.type}): ${error.message}` });
                     throw error;
                 }
-                result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${errorKind(error)}` });
+                const kind = errorKind(error);
+                logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${kind}`, index);
+                result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${kind}` });
                 throw error;
             }
         }
@@ -263,6 +315,7 @@ export async function executeAttempt(
             }
         }
         for (const [index, assertion] of item.assertions.entries()) {
+            activeStepIndex = index;
             try {
                 checkPage();
                 const outcome = await runAssertion(page, assertion, options.assertionTimeout, options.captureText, validation ? {
@@ -271,6 +324,9 @@ export async function executeAttempt(
                     semantic: options.semantic,
                 } : undefined);
                 checkPage();
+                if (!outcome.passed || outcome.reviewRequired) {
+                    logCollector.push(outcome.reviewRequired ? "warn" : "error", "runner", `Assertion ${index + 1} (${assertion.type}): ${outcome.detail}`, index);
+                }
                 result.assertions.push({ index, status: outcome.reviewRequired ? "ERROR" : outcome.passed ? "PASS" : "FAIL", detail: `Assertion ${index + 1} (${assertion.type}): ${outcome.detail}`, evidence: outcome.detail, ...(outcome.structured ? { validation: outcome.structured } : {}) });
                 if (outcome.reviewRequired) {
                     result.runtime.reviewRequired = true;
@@ -279,35 +335,54 @@ export async function executeAttempt(
                 }
             }
             catch (error) {
-                result.assertions.push({ index, status: "ERROR", detail: `Assertion ${index + 1} (${assertion.type}): ${errorKind(error)}` });
+                const kind = errorKind(error);
+                logCollector.push("error", "runner", `Assertion ${index + 1} (${assertion.type}): ${kind}`, index);
+                result.assertions.push({ index, status: "ERROR", detail: `Assertion ${index + 1} (${assertion.type}): ${kind}` });
                 throw error;
             }
         }
         result.status = result.assertions.some(a => a.status === "FAIL") ? "FAIL" : "PASS";
+        if (result.status === "FAIL") {
+            result.failureReason = extractAttemptFailureReason(result);
+        }
     }
     catch (error) {
         if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
             result.status = validation ? "ERROR" : "FAIL";
             result.runtime.twoFactorFailed = true;
             result.errors.push(error.message);
+            result.failureReason = error.message;
         } else {
+            const reason = errorKind(error);
+            const transient = isTransientError(error, reason);
             result.status = "ERROR";
-            result.errors.push(errorKind(error));
+            result.errors.push(reason);
+            result.failureReason = reason;
+            if (transient) {
+                result.transientError = true;
+                result.runtime.transientError = true;
+            }
         }
     }
     finally {
         let screenshot: Buffer | undefined;
+        if (page && !page.isClosed() && !crashed) {
+            const origin = sanitizeOrigin(page.url());
+            if (origin) result.pageOrigin = origin;
+        }
         if (options.screenshotDirectory) {
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
                 if (validation && (suppliedTwoFactor || await detectLiveTwoFactorInput(page!))) {
                     result.screenshotIssue = "Screenshot withheld for a verification challenge.";
+                    logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
                 } else screenshot = await capturePage(page!, options.timeout);
                 checkPage();
             } catch {
                 screenshot = undefined;
                 result.screenshotIssue = "Screenshot unavailable: page invalid, closed, or capture failed.";
+                logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
             }
         }
         if (context)
@@ -317,10 +392,19 @@ export async function executeAttempt(
             catch {
                 result.status = "ERROR";
                 result.errors.push("Browser context cleanup failed.");
+                logCollector.push("error", "runner", "Browser context cleanup failed.");
             }
         if (screenshot && options.screenshotDirectory) {
             try { result.screenshot = await saveScreenshot(options.screenshotDirectory, result, screenshot); }
-            catch { result.screenshotIssue = "Screenshot could not be saved."; }
+            catch {
+                result.screenshotIssue = "Screenshot could not be saved.";
+                logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
+            }
+        }
+        const logSnapshot = logCollector.snapshot();
+        if (logSnapshot.logs.length > 0) {
+            result.logs = logSnapshot.logs;
+            if (logSnapshot.logsTruncated > 0) result.logsTruncated = logSnapshot.logsTruncated;
         }
         result.finishedAt = new Date().toISOString();
     }
@@ -331,86 +415,208 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     const blockedLoginGroups = new Set<string>();
     let browser: Browser | undefined;
     let launchFailed = false;
+    const ensureBrowser = async (): Promise<Browser | undefined> => {
+        if (browser && !browser.isConnected()) {
+            await browser.close().catch(() => { });
+            browser = undefined;
+            launchFailed = false;
+        }
+        if (!browser && !launchFailed) {
+            try {
+                const { chromium } = await import("playwright");
+
+                if (process.env.VERCEL === "1") {
+                    const { default: serverlessChromium } =
+                        await import("@sparticuz/chromium");
+
+                    browser = await chromium.launch({
+                        args: serverlessChromium.args,
+                        executablePath: await serverlessChromium.executablePath(),
+                        headless: true,
+                        timeout: options.timeout
+                    });
+                } else {
+                    browser = await chromium.launch({
+                        headless: options.headless,
+                        timeout: Math.max(options.timeout, 15000)
+                    });
+                }
+            }
+            catch {
+                launchFailed = true;
+            }
+        }
+        return browser;
+    };
+
     try {
         for (const [caseIdx, item] of items.entries()) {
             options.signal?.throwIfAborted();
-            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
-            if (loginGroup && blockedLoginGroups.has(loginGroup)) {
-                results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`));
-                continue;
-            }
+            const firstNavAction = item.actions.find(a => a.type === "navigate");
+            const caseOrigin = sanitizeOrigin(firstNavAction?.type === "navigate" ? firstNavAction.url : undefined)
+                ?? [...options.origins][0]
+                ?? null;
+            const caseMetadata: TargetEnvironmentMetadata = {
+                environment: options.targetEnvironment ?? null,
+                applicationBuild: options.targetBuild ?? null,
+                targetOrigin: caseOrigin,
+            };
+            const caseExpected = options.caseValidation?.get(item.testCaseId)?.expected ?? null;
+            const evidenceContext = { expectedOutput: caseExpected, metadata: caseMetadata };
             const caseNumber = caseIdx + 1;
             const totalCases = items.length;
             const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
-            const reason = preflight(item, options);
-            if (reason) {
-                results.push(blocked(item, "PREFLIGHT_BLOCKED", reason));
-                continue;
-            }
-            if (browser && !browser.isConnected()) {
-                await browser.close().catch(() => { });
-                browser = undefined;
-                launchFailed = false;
-            }
-            if (!browser && !launchFailed) {
-                try {
-                    const { chromium } = await import("playwright");
-
-                    if (process.env.VERCEL === "1") {
-                        const { default: serverlessChromium } =
-                            await import("@sparticuz/chromium");
-
-                        browser = await chromium.launch({
-                            args: serverlessChromium.args,
-                            executablePath: await serverlessChromium.executablePath(),
-                            headless: true,
-                            timeout: options.timeout
+            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
+            try {
+                if (loginGroup && blockedLoginGroups.has(loginGroup)) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext));
+                    continue;
+                }
+                const reason = preflight(item, options);
+                if (reason) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
+                    continue;
+                }
+                if (!(await ensureBrowser())) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext));
+                    continue;
+                }
+                const attempts: AttemptResult[] = [];
+                for (const n of ATTEMPT_NUMBERS) {
+                    options.signal?.throwIfAborted();
+                    const activeBrowser = await ensureBrowser();
+                    if (!activeBrowser) {
+                        const launchError = "Chromium failed to relaunch for retry attempt.";
+                        attempts.push({
+                            ...identity(item),
+                            attempt: n,
+                            startedAt: new Date().toISOString(),
+                            finishedAt: new Date().toISOString(),
+                            status: "ERROR",
+                            actions: [],
+                            assertions: [],
+                            runtime: {},
+                            errors: [launchError],
+                            failureReason: launchError,
                         });
-                    } else {
-                        browser = await chromium.launch({
-                            headless: options.headless,
-                            timeout: options.timeout
-                        });
+                        break;
+                    }
+                    const isRetry = n > 1;
+                    const previousFailure = isRetry ? attempts.at(-1)?.failureReason : undefined;
+                    progress(
+                        isRetry
+                            ? `${item.sourceSheet}:${item.sourceRow} retry attempt ${n}/${MAX_ATTEMPTS}${previousFailure ? ` (previous failure: ${previousFailure})` : ""}`
+                            : `${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`,
+                    );
+                    await writeWorkflowProgress(options.interactionDirectory, {
+                        phase: "execution",
+                        phaseLabel: isRetry ? "Retrying Test Case" : "Browser Execution",
+                        detail: isRetry
+                            ? `Retrying ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})${previousFailure ? ` after: ${previousFailure}` : ""}...`
+                            : `Running ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})...`,
+                        percent: basePercent,
+                        currentCaseIndex: caseNumber,
+                        totalCases,
+                        currentTestCaseId: item.testCaseId,
+                        currentAttempt: n,
+                        maxAttempts: MAX_ATTEMPTS,
+                        retrying: isRetry,
+                        ...(previousFailure ? { retryReason: previousFailure } : {}),
+                        retryCount: n - 1,
+                    });
+                    const result = await executeAttempt(activeBrowser, item, n, options, progress);
+                    attempts.push(result);
+                    if (!shouldRetryAttempt(result, n)) {
+                        break;
+                    }
+                    const failReason = extractAttemptFailureReason(result);
+                    const nextAttempt = n + 1;
+                    const errorLabel = result.transientError ? "transient error" : "failed attempt";
+                    progress(
+                        `${item.sourceSheet}:${item.sourceRow} attempt ${n} ${result.status} (${errorLabel}: ${failReason}) — scheduling visible retry ${nextAttempt}/${MAX_ATTEMPTS}`,
+                    );
+                    await writeWorkflowProgress(options.interactionDirectory, {
+                        phase: "execution",
+                        phaseLabel: "Retrying Test Case",
+                        detail: `${item.testCaseId} hit a ${errorLabel} on Attempt ${n} (${failReason}) — retrying Attempt ${nextAttempt}/${MAX_ATTEMPTS}...`,
+                        percent: basePercent,
+                        currentCaseIndex: caseNumber,
+                        totalCases,
+                        currentTestCaseId: item.testCaseId,
+                        currentAttempt: nextAttempt,
+                        maxAttempts: MAX_ATTEMPTS,
+                        retrying: true,
+                        retryReason: failReason,
+                        retryCount: n,
+                    });
+                    const waitMs = retryBackoffMs(n, options.retryDelayMs);
+                    if (waitMs > 0) {
+                        await new Promise<void>(resolve => setTimeout(resolve, waitMs));
                     }
                 }
-                catch {
-                    launchFailed = true;
+                const summary = summarize(item, attempts, evidenceContext);
+                if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
+                if (options.screenshotDirectory) {
+                    await retainScreenshots(options.screenshotDirectory, summary, Boolean(options.caseValidation));
+                    const refreshedEvidence = buildFailureEvidence({
+                        item,
+                        result: summary,
+                        expectedOutput: evidenceContext.expectedOutput,
+                        metadata: evidenceContext.metadata,
+                    });
+                    if (refreshedEvidence) summary.failureEvidence = refreshedEvidence;
                 }
-            }
-            if (!browser) {
-                results.push(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment."));
-                continue;
-            }
-            const attempts: AttemptResult[] = [];
-            for (const n of ATTEMPT_NUMBERS) {
-                progress(`${item.sourceSheet}:${item.sourceRow} attempt ${n}/${MAX_ATTEMPTS}`);
+                results.push(summary);
+                const completionStatus = summary.passedAfterRetry
+                    ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length})`
+                    : summary.status;
                 await writeWorkflowProgress(options.interactionDirectory, {
                     phase: "execution",
                     phaseLabel: "Browser Execution",
-                    detail: `Running ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})...`,
-                    percent: basePercent,
+                    detail: `Finished ${item.testCaseId}: ${completionStatus} (${caseNumber}/${totalCases})`,
+                    percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
+                    currentCaseIndex: caseNumber,
+                    totalCases,
+                    currentTestCaseId: item.testCaseId,
+                    currentAttempt: attempts.length,
+                    maxAttempts: MAX_ATTEMPTS,
+                    retrying: false,
+                    retryCount: summary.retryCount ?? 0,
+                });
+            }
+            catch (caseError) {
+                // EXE-03 isolation: only abort the batch if the entire run was cancelled;
+                // otherwise isolate this case failure and continue executing remaining cases.
+                if (options.signal?.aborted) {
+                    throw caseError;
+                }
+                const isolatedReason = errorKind(caseError);
+                const nowIso = new Date().toISOString();
+                const isolatedAttempt: AttemptResult = {
+                    ...identity(item),
+                    attempt: 1,
+                    startedAt: nowIso,
+                    finishedAt: nowIso,
+                    status: "ERROR",
+                    actions: [],
+                    assertions: [],
+                    runtime: { isolatedCaseError: true },
+                    errors: [isolatedReason],
+                    failureReason: isolatedReason,
+                };
+                const isolatedSummary = summarize(item, [isolatedAttempt], evidenceContext);
+                results.push(isolatedSummary);
+                progress(`${item.sourceSheet}:${item.sourceRow} isolated unexpected failure (${isolatedReason}); continuing remaining test cases.`);
+                await writeWorkflowProgress(options.interactionDirectory, {
+                    phase: "execution",
+                    phaseLabel: "Browser Execution",
+                    detail: `Isolated error on ${item.testCaseId} (${isolatedReason}) — continuing to remaining cases (${caseNumber}/${totalCases})`,
+                    percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
                     currentCaseIndex: caseNumber,
                     totalCases,
                     currentTestCaseId: item.testCaseId,
                 });
-                const result = await executeAttempt(browser, item, n, options, progress);
-                attempts.push(result);
-                if (result.status !== "FAIL" || result.runtime.twoFactorFailed === true)
-                    break;
             }
-            const summary = summarize(item, attempts);
-            if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
-            if (options.screenshotDirectory) await retainScreenshots(options.screenshotDirectory, summary, Boolean(options.caseValidation));
-            results.push(summary);
-            await writeWorkflowProgress(options.interactionDirectory, {
-                phase: "execution",
-                phaseLabel: "Browser Execution",
-                detail: `Finished ${item.testCaseId}: ${summary.status} (${caseNumber}/${totalCases})`,
-                percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
-                currentCaseIndex: caseNumber,
-                totalCases,
-                currentTestCaseId: item.testCaseId,
-            });
         }
     }
     finally {

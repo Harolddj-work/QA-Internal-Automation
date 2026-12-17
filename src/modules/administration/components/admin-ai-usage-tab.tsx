@@ -16,6 +16,7 @@ import {
 } from "@/shared/components/ui/card";
 import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { nativeSelectClassName } from "@/shared/components/ui/select";
 import {
   Table,
   TableBody,
@@ -359,7 +360,7 @@ export function AdminAiUsageTab({
             setDateRange(e.target.value as DateRangeFilter);
             setPage(1);
           }}
-          className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+          className={`${nativeSelectClassName} text-xs`}
         >
           <option value="all">All dates</option>
           <option value="7d">Last 7 days</option>
@@ -373,7 +374,7 @@ export function AdminAiUsageTab({
             setProjectFilter(e.target.value);
             setPage(1);
           }}
-          className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+          className={`${nativeSelectClassName} text-xs`}
         >
           <option value="all">All projects</option>
           {projectOptions.map(([id, name]) => (
@@ -390,7 +391,7 @@ export function AdminAiUsageTab({
             setActivityFilter(e.target.value);
             setPage(1);
           }}
-          className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+          className={`${nativeSelectClassName} text-xs`}
         >
           <option value="all">All activities</option>
           {activityOptions.map((act) => (
@@ -407,7 +408,7 @@ export function AdminAiUsageTab({
             setModelFilter(e.target.value);
             setPage(1);
           }}
-          className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)]"
+          className={`${nativeSelectClassName} text-xs`}
         >
           <option value="all">All models</option>
           {modelOptions.map((mod) => (

@@ -1,5 +1,6 @@
 import { matchingMethods, type MatchingMethod, type OutcomeStatus, type QaCaseContent, type QaCaseSnapshot } from "../../../../apps/worker/src/qa/contracts.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
+import type { EvidenceCoverageSummary, TargetEnvironmentMetadata } from "../../../../apps/worker/src/execution/evidence.ts";
 import { reviewCredentialText } from "../../../infrastructure/security/qa-credentials.ts";
 import type { RunComparison } from "../../automation/services/run-comparison.ts";
 import type { QaRunCertificationSummary } from "./run-certification.ts";
@@ -36,10 +37,24 @@ export interface QaRun {
   completedAt?: string | null;
   createdAt?: string | null;
   selection: QaCaseSnapshot[];
-  progress: { phaseLabel: string; percent: number } | null;
+  progress: {
+    phaseLabel: string;
+    percent: number;
+    detail?: string;
+    retrying?: boolean;
+    currentAttempt?: number;
+    maxAttempts?: number;
+    retryReason?: string;
+  } | null;
   challenge: { challengeId: string; testCaseId: string; expiresAt: string } | null;
   error: string | null;
-  result: { counts: Record<OutcomeStatus, number>; cases: QaResultCase[]; generatedAt?: string } | null;
+  result: {
+    counts: Record<OutcomeStatus, number>;
+    cases: QaResultCase[];
+    generatedAt?: string;
+    environment?: TargetEnvironmentMetadata;
+    evidenceCoverage?: EvidenceCoverageSummary;
+  } | null;
   classifications: Record<string, string>;
   suite: Array<Omit<QaReviewCase, "status" | "runId"> & { status: OutcomeStatus; runId: string }>;
   certification?: QaRunCertificationSummary;
@@ -52,6 +67,7 @@ export interface QaReviewCase {
   version: number;
   status: OutcomeStatus | "NOT_RUN";
   runId: string | null;
+  failureCategory?: string | null;
 }
 export interface QaProjectReviewEvent {
   id: string;

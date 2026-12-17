@@ -30,6 +30,7 @@ import {
   DialogTitle,
 } from "@/shared/components/ui/dialog";
 import { SignaturePad } from "@/shared/components/ui/signature-pad";
+import { Textarea } from "@/shared/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -42,6 +43,17 @@ import {
 import type { QaWorkflowStatus } from "@/shared/constants/constants";
 import { cn } from "@/shared/utils/utils";
 import { formatCredentialsForDisplay } from "@/infrastructure/security/qa-credentials";
+import {
+  extractFrozenSnapshotClassifications,
+  hasFrozenSnapshotClassifications,
+  summarizeFailureClassifications,
+  UNCLASSIFIED_CATEGORY,
+} from "@/modules/automation/services/failure-classification";
+import {
+  formatMissingEvidenceField,
+  summarizeRunEvidenceCoverage,
+  type FailureEvidence,
+} from "@/modules/automation/services/failure-evidence";
 import {
   selectCurrentCycleSignatures,
   validateSignatureDataUrl,
@@ -85,17 +97,17 @@ function outcomeCardAccent(status: SnapshotStatus, count: number): string {
   }
   switch (status) {
     case "PASS":
-      return "border-emerald-500/35 bg-emerald-500/[0.06]";
+      return "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)]";
     case "FAIL":
     case "ERROR":
-      return "border-rose-500/40 bg-rose-500/[0.07]";
+      return "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]";
     case "FLAKY":
-      return "border-amber-500/40 bg-amber-500/[0.07]";
+      return "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]";
     case "BLOCKED":
-      return "border-orange-500/35 bg-orange-500/[0.06]";
+      return "border-[var(--status-blocked-border)] bg-[var(--status-blocked-bg)]";
     case "SKIPPED":
     case "NOT_RUN":
-      return "border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50";
+      return "border-[var(--status-skipped-border)] bg-[var(--status-skipped-bg)]";
   }
 }
 
@@ -105,6 +117,8 @@ export function QaReviewDetails({
   reviewerName,
   viewerName,
   signatures = [],
+  failureClassifications = {},
+  failureEvidenceByKey = {},
   review,
   canClaim,
   canReview,
@@ -115,6 +129,8 @@ export function QaReviewDetails({
   reviewerName?: string | null;
   viewerName?: string | null;
   signatures?: QaReviewSignatureRecord[];
+  failureClassifications?: Record<string, string>;
+  failureEvidenceByKey?: Record<string, FailureEvidence>;
   review: QaReview;
   canClaim: boolean;
   canReview: boolean;
@@ -179,6 +195,25 @@ export function QaReviewDetails({
     label: label(status),
     count: review.snapshot.filter((row) => row.status === status).length,
   }));
+
+  const hasFrozenCategories = hasFrozenSnapshotClassifications(review.snapshot);
+  const failureClassificationSummary = certified
+    ? summarizeFailureClassifications(
+        review.snapshot,
+        hasFrozenCategories
+          ? extractFrozenSnapshotClassifications(review.snapshot)
+          : {},
+        "caseId",
+      )
+    : summarizeFailureClassifications(
+        review.snapshot,
+        failureClassifications,
+        "runAndCase",
+      );
+  const showCertifiedLegacyNote =
+    certified &&
+    failureClassificationSummary.totalFailures > 0 &&
+    !hasFrozenCategories;
 
   async function decide(action: string, signature?: string | null) {
     if (submitLockRef.current || busy) return;
@@ -402,7 +437,7 @@ export function QaReviewDetails({
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                {certified ? (
+                {showCertifiedLegacyNote ? (
                   <Award
                     className="h-4 w-4 text-[var(--gold-primary)]"
                     aria-hidden="true"
@@ -531,6 +566,120 @@ export function QaReviewDetails({
             })}
           </dl>
         </section>
+
+        {/* D2. Failure Classification Breakdown */}
+        <section
+          aria-label="Failure classification breakdown"
+          className="space-y-2.5"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              Failures by Category
+            </h2>
+            {failureClassificationSummary.totalFailures > 0 &&
+            !showCertifiedLegacyNote ? (
+              <p className="text-xs tabular-nums text-[var(--text-secondary)]">
+                {failureClassificationSummary.classifiedCount} of{" "}
+                {failureClassificationSummary.totalFailures} classified (
+                {failureClassificationSummary.percentClassified}%) ·{" "}
+                {failureClassificationSummary.unclassifiedCount} unclassified
+              </p>
+            ) : null}
+          </div>
+
+          {failureClassificationSummary.totalFailures === 0 ? (
+            <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+              No failures recorded in this review.
+            </p>
+          ) : showCertifiedLegacyNote ? (
+            <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+              {failureClassificationSummary.totalFailures} non-passing{" "}
+              {failureClassificationSummary.totalFailures === 1
+                ? "case was"
+                : "cases were"}{" "}
+              recorded in this certified snapshot. Historical failure categories
+              are not frozen in certification snapshots; live post-certification
+              edits are excluded to preserve report integrity.
+            </p>
+          ) : (
+            <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+              {failureClassificationSummary.categories.map(
+                ({ category, count }) => (
+                  <div
+                    key={category}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2"
+                  >
+                    <dt className="truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                      {category}
+                    </dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                      {count}
+                    </dd>
+                  </div>
+                ),
+              )}
+              <div
+                className={cn(
+                  "rounded-lg border px-3 py-2",
+                  failureClassificationSummary.unclassifiedCount > 0
+                    ? "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]"
+                    : "border-[var(--border-subtle)] bg-[var(--surface-primary)]",
+                )}
+              >
+                <dt className="truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                  {UNCLASSIFIED_CATEGORY}
+                </dt>
+                <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                  {failureClassificationSummary.unclassifiedCount}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </section>
+
+        {/* D3. Failure Evidence Coverage (Open Reviews Only — Certified Snapshots Untouched) */}
+        {!certified && failureClassificationSummary.totalFailures > 0 ? (() => {
+          const openEvidenceCases = review.snapshot.map((row) => ({
+            caseId: row.caseId,
+            status: row.status,
+            failureEvidence: row.runId ? failureEvidenceByKey[`${row.runId}:${row.caseId}`] : undefined,
+          }));
+          const openCoverage = summarizeRunEvidenceCoverage(openEvidenceCases);
+          return (
+            <section aria-label="Failure evidence coverage" className="space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Failure Evidence Coverage
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {openCoverage.state === "historical_unrecorded"
+                    ? "Historical runs — structured DEF-01 evidence was not captured."
+                    : `${openCoverage.completeEvidenceCount} of ${openCoverage.totalFailures} failures with complete evidence (${openCoverage.coveragePercent}% coverage)`}
+                </p>
+              </div>
+              {openCoverage.state === "recorded" ? (
+                <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2">
+                    <dt className="text-[11px] font-medium text-[var(--text-secondary)]">Eligible Failures</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">{openCoverage.totalFailures}</dd>
+                  </div>
+                  <div className="rounded-lg border border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] px-3 py-2">
+                    <dt className="text-[11px] font-medium text-[var(--status-pass-fg)]">Complete Evidence</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">{openCoverage.completeEvidenceCount}</dd>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2">
+                    <dt className="text-[11px] font-medium text-[var(--text-secondary)]">Incomplete Evidence</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">{openCoverage.incompleteEvidenceCount}</dd>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2">
+                    <dt className="text-[11px] font-medium text-[var(--text-secondary)]">Evidence Coverage</dt>
+                    <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">{openCoverage.coveragePercent}%</dd>
+                  </div>
+                </dl>
+              ) : null}
+            </section>
+          );
+        })() : null}
 
         {/* E. Reviewed Test Cases */}
         <Card>
@@ -716,8 +865,7 @@ export function QaReviewDetails({
                         ? `Decision notes (explain the ${handoffNoteTopics} for QA Manager, or give a reason for returning to QA)`
                         : "Decision notes (required when returning to QA)"}
                   </span>
-                  <textarea
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2.5 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                  <Textarea
                     rows={3}
                     value={note}
                     maxLength={2000}
@@ -736,8 +884,7 @@ export function QaReviewDetails({
                     <span>
                       Exception reason for {row.key} ({label(row.status)})
                     </span>
-                    <textarea
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2.5 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    <Textarea
                       rows={2}
                       value={waivers[row.caseId] ?? ""}
                       maxLength={1000}
@@ -854,7 +1001,7 @@ export function QaReviewDetails({
                   </div>
                 </div>
 
-                {certified ? (
+                {showCertifiedLegacyNote ? (
                   <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-4">
                     <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                       Certified by
@@ -978,7 +1125,7 @@ export function QaReviewDetails({
                 {busy ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    Submitting...
+                    {signDialogAction === "release" ? "Certifying…" : "Approving…"}
                   </>
                 ) : signDialogAction === "release" ? (
                   "Sign & Certify"
@@ -1117,6 +1264,101 @@ export function QaReviewDetails({
             </tbody>
           </table>
         </section>
+
+        {/* D2. Printable Failure Classification Breakdown */}
+        {failureClassificationSummary.totalFailures > 0 ? (
+          <section className="qa-cert-section print-avoid-break">
+            <h2 className="qa-cert-section-heading">
+              Failure Classification Breakdown
+            </h2>
+            {showCertifiedLegacyNote ? (
+              <p className="text-xs text-slate-600">
+                {failureClassificationSummary.totalFailures} non-passing{" "}
+                {failureClassificationSummary.totalFailures === 1
+                  ? "case was"
+                  : "cases were"}{" "}
+                recorded in this snapshot. Historical failure categories are not
+                frozen in certification snapshots; live edits after certification
+                are omitted to preserve report integrity.
+              </p>
+            ) : (
+              <table className="qa-cert-summary-table">
+                <thead>
+                  <tr>
+                    {failureClassificationSummary.categories.map(
+                      ({ category }) => (
+                        <th key={category}>{category}</th>
+                      ),
+                    )}
+                    <th>{UNCLASSIFIED_CATEGORY}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    {failureClassificationSummary.categories.map(
+                      ({ category, count }) => (
+                        <td key={category}>{count}</td>
+                      ),
+                    )}
+                    <td>{failureClassificationSummary.unclassifiedCount}</td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+          </section>
+        ) : null}
+
+        {/* D3. Printable Failure Evidence Summary (Open Reviews Only) */}
+        {!certified && failureClassificationSummary.totalFailures > 0 ? (() => {
+          const openEvidenceCases = review.snapshot.map((row) => ({
+            caseId: row.caseId,
+            status: row.status,
+            failureEvidence: row.runId ? failureEvidenceByKey[`${row.runId}:${row.caseId}`] : undefined,
+          }));
+          const openCoverage = summarizeRunEvidenceCoverage(openEvidenceCases);
+          if (openCoverage.state !== "recorded") return null;
+          const failureRows = review.snapshot.filter(
+            (row) => row.runId && failureEvidenceByKey[`${row.runId}:${row.caseId}`],
+          );
+          return (
+            <section className="qa-cert-section print-avoid-break">
+              <h2 className="qa-cert-section-heading">
+                Failure Evidence Summary ({openCoverage.completeEvidenceCount}/{openCoverage.totalFailures} Complete · {openCoverage.coveragePercent}% Coverage)
+              </h2>
+              <table className="qa-cert-cases-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: "14%" }}>Test Case ID</th>
+                    <th style={{ width: "14%" }}>Evidence</th>
+                    <th style={{ width: "36%" }}>Failed Step</th>
+                    <th style={{ width: "18%" }}>Env / Build</th>
+                    <th style={{ width: "18%" }}>Missing</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {failureRows.map((row) => {
+                    const ev = failureEvidenceByKey[`${row.runId}:${row.caseId}`]!;
+                    return (
+                      <tr key={row.caseId}>
+                        <td>{row.key}</td>
+                        <td>{ev.availability.complete ? "Complete" : "Incomplete"}</td>
+                        <td>{ev.failedStep.description}</td>
+                        <td>
+                          {ev.environment ?? "Not set"} / {ev.applicationBuild ?? "Not set"}
+                        </td>
+                        <td>
+                          {ev.availability.missingFields.length > 0
+                            ? ev.availability.missingFields.map(formatMissingEvidenceField).join(", ")
+                            : "None"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
+          );
+        })() : null}
 
         {/* E. Certified Test Cases */}
         <section className="qa-cert-section">

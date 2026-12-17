@@ -8,6 +8,7 @@ import { applyResults, embedScreenshots, prepareWorkbook, saveWorkbook, type Pre
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
 import { MAX_RECORDED_ATTEMPTS, RECORDED_ATTEMPT_NUMBERS } from "../execution/attempt-policy.js";
 import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } from "../execution/results.js";
+import { evaluateEvidenceCoverage, resolveTargetMetadata } from "../execution/evidence.ts";
 import { writeWorkflowProgress } from "./progress.js";
 import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -65,20 +66,25 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     });
     const executed = await runBrowserCases(plans, runnerOptions, progress);
     const runMap = indexBySource(executed);
+    const runMetadata = resolveTargetMetadata(env, [...runnerOptions.origins][0] ?? null);
     const results: CaseResult[] = prepared.cases.map(c => {
         const key = sourceKey(c);
         const skipReason = validation?.caseValidation.get(c.testCaseId)?.skipReason;
         if (skipReason) return blocked(c, "NOT_SELECTED", `Skipped: ${skipReason}`);
         if (c.classification === "SKIPPED_ALREADY_PASSED")
             return alreadyPassed(c);
+        const blockedContext = {
+            expectedOutput: validation?.caseValidation.get(c.testCaseId)?.expected ?? c.expectedOutput ?? null,
+            metadata: runMetadata,
+        };
         if (c.classification === "NEEDS_MANUAL_REVIEW")
-            return blocked(c, "PIPELINE_BLOCKED", c.issues.map(i => i.message).join(" | ") || "Manual review required by data pipeline.");
+            return blocked(c, "PIPELINE_BLOCKED", c.issues.map(i => i.message).join(" | ") || "Manual review required by data pipeline.", blockedContext);
         const result = runMap.get(key);
         if (result)
             return result;
         const entry = reportMap.get(key);
         if (entry)
-            return blocked(c, "CONVERSION_BLOCKED", `${entry.status}: ${[...(entry.issues ?? []), ...(entry.clarificationQuestions ?? [])].filter(Boolean).join(" | ") || "Resolve conversion blockers before execution."}`);
+            return blocked(c, "CONVERSION_BLOCKED", `${entry.status}: ${[...(entry.issues ?? []), ...(entry.clarificationQuestions ?? [])].filter(Boolean).join(" | ") || "Resolve conversion blockers before execution."}`, blockedContext);
         return blocked(c, "NOT_SELECTED", "Case was not selected for this conversion run. Reconvert without --limit to include it.");
     });
     const resultPath = path.join(dir, `${base}.execution-results.json`);
@@ -93,8 +99,15 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         percent: 92,
         totalCases: prepared.cases.length,
     });
-    await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length, cases: results });
-    applyResults(prepared, results, validation ? row => outcomeLabels[qaOutcome(row)] : undefined);
+    const evidenceCoverage = evaluateEvidenceCoverage(results);
+    await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), environment: runMetadata, evidenceCoverage, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length, cases: results });
+    applyResults(
+        prepared,
+        results,
+        validation
+            ? row => (row.passedAfterRetry === true ? "Passed after retry" : outcomeLabels[qaOutcome(row)])
+            : undefined,
+    );
     await embedScreenshots(prepared, results, screenshotDirectory, Boolean(validation));
     await saveWorkbook(prepared, output);
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
@@ -106,8 +119,9 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     });
     return { outputWorkbook: output, executionResults: resultPath, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length };
 }
+const AttemptFailureLogSchema = z.object({ attempt: z.literal(ATTEMPT_NUMBERS), status: z.enum(["FAIL", "ERROR"]), reason: z.string().min(1), transient: z.boolean() });
 const ScreenshotSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
-const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
+const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), passedAfterRetry: z.boolean().optional(), retryCount: z.number().int().nonnegative().optional(), attemptFailureReasons: z.array(AttemptFailureLogSchema).optional(), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
 export async function writeback(original: string, resultFile: string, output: string): Promise<string> {
     if (path.extname(original).toLowerCase() !== ".xlsx" || path.extname(output).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");

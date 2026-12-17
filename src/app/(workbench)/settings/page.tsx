@@ -20,14 +20,17 @@ export default async function SettingsPage() {
 
   return (
     <PageContainer className="space-y-8">
-      <PageHeader title="Settings" />
+      <PageHeader
+        title="Settings"
+        description="Manage your account details, display theme, and password."
+      />
       <Card>
         <CardHeader><CardTitle>Account Details</CardTitle></CardHeader>
         <CardContent><dl className="grid gap-4 text-sm sm:grid-cols-2">
-          <div><dt className="text-muted-foreground">Email</dt><dd className="mt-1 break-all font-medium">{profile.email}</dd></div>
-          <div><dt className="text-muted-foreground">QA role</dt><dd className="mt-1 font-medium">{displayedRole ? qaRoleLabels[displayedRole] : "Unavailable"}</dd></div>
-          {profile.role === "admin" && <div><dt className="text-muted-foreground">System role</dt><dd className="mt-1 font-medium">Admin</dd></div>}
-        </dl><div className="mt-6 border-t pt-5"><ChangeUsernameForm key={profile.id} userId={profile.id} displayName={profile.display_name} /></div></CardContent>
+          <div><dt className="text-[var(--text-secondary)]">Email</dt><dd className="mt-1 break-all font-medium">{profile.email}</dd></div>
+          <div><dt className="text-[var(--text-secondary)]">QA role</dt><dd className="mt-1 font-medium">{displayedRole ? qaRoleLabels[displayedRole] : "Unavailable"}</dd></div>
+          {profile.role === "admin" && <div><dt className="text-[var(--text-secondary)]">System role</dt><dd className="mt-1 font-medium">Admin</dd></div>}
+        </dl><div className="mt-6 border-t border-[var(--border-subtle)] pt-5"><ChangeUsernameForm key={profile.id} userId={profile.id} displayName={profile.display_name} /></div></CardContent>
       </Card>
       <AppearanceSettings />
       <section id="change-password" tabIndex={-1} aria-label="Change password" className="scroll-mt-24">

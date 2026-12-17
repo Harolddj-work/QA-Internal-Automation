@@ -3,7 +3,8 @@ import path from "node:path";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import { isValidAutomationRunId } from "@/modules/automation/services/automation-artifacts";
 import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
-import { redirectToQaArtifact } from "@/modules/automation/services/qa-artifacts";
+import { downloadQaWorkbookBuffer, redirectToQaArtifact } from "@/modules/automation/services/qa-artifacts";
+import { enrichWorkbookWithClassifications } from "@/modules/automation/services/qa-workbook-export";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 
 export const runtime = "nodejs";
@@ -42,6 +43,38 @@ export async function GET(
   if (!run) return Response.json({ error: "Workbook not found." }, { status: 404 });
 
   try {
+    const managedDownload = await downloadQaWorkbookBuffer(runId);
+    if (managedDownload) {
+      const { data: classificationRows, error: classError } = await auth.supabase
+        .from("qa_failure_classifications")
+        .select("case_id, category")
+        .eq("run_id", runId);
+      if (classError && classError.code !== "PGRST205" && classError.code !== "42P01") {
+        return Response.json(
+          { error: "Unable to load failure classifications." },
+          { status: 500 },
+        );
+      }
+      const classifications: Record<string, string> = {};
+      for (const row of classificationRows ?? []) {
+        if (typeof row.case_id === "string" && typeof row.category === "string") {
+          classifications[row.case_id] = row.category;
+        }
+      }
+      const enriched = await enrichWorkbookWithClassifications(
+        managedDownload.buffer,
+        managedDownload.cases,
+        classifications,
+      );
+      return new Response(new Uint8Array(enriched), {
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": "attachment; filename=\"qa-results.xlsx\"",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
     const managed = await redirectToQaArtifact(runId, "results.xlsx");
     if (managed) return managed;
     if (IS_VERCEL) {

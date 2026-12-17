@@ -87,7 +87,7 @@ const WORKFLOW_STATUS_STYLES: Record<WorkflowStatus, string> = {
 const WORKFLOW_STATUS_LABELS: Record<WorkflowStatus, string> = {
   PASS: "Passed",
   FAIL: "Failed",
-  FLAKY: "Inconsistent Result",
+  FLAKY: "Passed after retry",
   "CANNOT RUN": "Unable to Run",
 };
 
@@ -390,6 +390,28 @@ function WorkflowCaseCard({
     : testCase.testCaseId;
   const hasAttempts = testCase.attempts.length > 0;
   const screenshots = runId ? workflowScreenshotPreviews(runId, testCase.screenshots) : [];
+  const passedAfterRetry =
+    testCase.passedAfterRetry === true
+    || (testCase.status === "FLAKY" && testCase.attempts.at(-1)?.status === "PASS");
+  const passingAttempt = passedAfterRetry ? testCase.attempts.at(-1)?.attempt : undefined;
+  const failureLogs =
+    testCase.attemptFailureReasons && testCase.attemptFailureReasons.length > 0
+      ? testCase.attemptFailureReasons
+      : testCase.attempts
+          .filter((attempt) => attempt.status !== "PASS")
+          .map((attempt) => ({
+            attempt: attempt.attempt,
+            status: attempt.status as "FAIL" | "ERROR",
+            reason:
+              attempt.failureReason
+              || attempt.errors.join(" | ")
+              || [...attempt.actions, ...attempt.assertions]
+                  .filter((step) => step.status !== "PASS")
+                  .map((step) => step.detail)
+                  .join(" | ")
+              || "Attempt did not pass.",
+            transient: attempt.transientError === true,
+          }));
 
   return (
     <article className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-4">
@@ -400,8 +422,15 @@ function WorkflowCaseCard({
           </h4>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
             <Badge className={WORKFLOW_STATUS_STYLES[testCase.status]}>
-              {WORKFLOW_STATUS_LABELS[testCase.status]}
+              {passedAfterRetry
+                ? `Passed after retry${passingAttempt ? ` (Attempt ${passingAttempt})` : ""}`
+                : WORKFLOW_STATUS_LABELS[testCase.status]}
             </Badge>
+            {testCase.attempts.length > 1 ? (
+              <Badge variant="muted" className="text-[11px]">
+                {testCase.attempts.length} attempts
+              </Badge>
+            ) : null}
             <span>
               {testCase.sourceSheet} · Row {testCase.sourceRow}
             </span>
@@ -441,6 +470,27 @@ function WorkflowCaseCard({
         <p className="text-xs text-[var(--text-muted)]">{testCase.remarks}</p>
       ) : null}
 
+      {failureLogs.length > 0 ? (
+        <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-xs">
+          <p className="font-semibold text-[var(--text-primary)]">
+            {passedAfterRetry
+              ? "Failed Attempt Reasons Recorded Before Retry Passed"
+              : "Recorded Failure Reasons by Attempt"}
+          </p>
+          <ul className="space-y-1 text-[var(--text-secondary)]">
+            {failureLogs.map((entry) => (
+              <li key={`${testCase.testCaseId}-fail-log-${entry.attempt}`} className="break-words">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Attempt {entry.attempt} ({entry.status}
+                  {entry.transient ? " · Transient error" : ""}):
+                </span>{" "}
+                {entry.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {screenshots.length ? <WorkflowScreenshotGallery screenshots={screenshots} />
         : hasAttempts ? <p className="text-xs text-[var(--text-muted)]">No screenshot was saved for this case.</p> : null}
 
@@ -451,9 +501,28 @@ function WorkflowCaseCard({
               key={`${testCase.testCaseId}-attempt-${attempt.attempt}`}
               className="rounded-lg bg-[var(--surface-secondary)]/55 p-3"
             >
-              <p className="text-xs font-semibold text-[var(--text-primary)]">
-                Attempt {attempt.attempt}: {attempt.status}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  Attempt {attempt.attempt}: {attempt.status}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {attempt.transientError ? (
+                    <Badge variant="gold" className="text-[10px]">
+                      Transient error · Retried
+                    </Badge>
+                  ) : null}
+                  {attempt.status === "PASS" && attempt.attempt > 1 ? (
+                    <Badge variant="emerald" className="text-[10px]">
+                      Passed after retry
+                    </Badge>
+                  ) : null}
+                </div>
+              </div>
+              {attempt.status !== "PASS" && attempt.failureReason ? (
+                <p className="mt-1.5 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs text-[var(--status-fail-fg)]">
+                  <span className="font-semibold">Fail reason:</span> {attempt.failureReason}
+                </p>
+              ) : null}
               {attempt.actions.map((step) => (
                 <p
                   key={`action-${step.index}`}

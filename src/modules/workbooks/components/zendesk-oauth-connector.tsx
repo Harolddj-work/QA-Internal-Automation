@@ -47,9 +47,9 @@ export interface ZendeskOAuthConnectorProps {
 }
 
 const MATCH_REASON_LABELS: Record<Exclude<OAuthMatchReason, "none">, string> = {
-  "primary-subdomain": "Auto-matched by Zendesk subdomain",
-  "brand-subdomain": "Auto-matched by associated brand",
-  "single-available": "Auto-selected from OAuth Library",
+  "primary-subdomain": "Matched automatically",
+  "brand-subdomain": "Matched automatically",
+  "single-available": "Selected from your Library",
 };
 
 export function ZendeskOAuthConnector({
@@ -215,7 +215,7 @@ export function ZendeskOAuthConnector({
             <span>Connected to {connectedSession.subdomain}.zendesk.com</span>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="emerald">Scope: {connectedSession.scope}</Badge>
+            <Badge variant="emerald">Ready</Badge>
             <Button
               type="button"
               variant="outline"
@@ -237,9 +237,8 @@ export function ZendeskOAuthConnector({
         >
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
           <span>
-            Protected token:{" "}
-            <code className="font-mono">{connectedSession.maskedPreview}</code>{" "}
-            (stored server-side only; non-copyable).
+            Signed in safely · Key hidden:{" "}
+            <code className="font-mono">{connectedSession.maskedPreview}</code>
           </span>
         </div>
       </div>
@@ -251,7 +250,7 @@ export function ZendeskOAuthConnector({
       {isLoadingLibrary ? (
         <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 px-3 py-2.5 text-xs text-[var(--text-secondary)]">
           <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          Checking your OAuth Library for a matching configuration…
+          Looking up your saved Zendesk connections…
         </div>
       ) : libraryConfigs.length > 0 ? (
         <div className="space-y-3">
@@ -259,7 +258,7 @@ export function ZendeskOAuthConnector({
             <div className="flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label htmlFor={`${idPrefix}-library-select`} className="text-xs text-[var(--text-secondary)]">
-                  OAuth Library Configuration
+                  Saved Zendesk Connection
                 </Label>
                 {matchReason !== "none" ? (
                   <Badge variant="emerald" className="text-[10px]">
@@ -268,7 +267,7 @@ export function ZendeskOAuthConnector({
                   </Badge>
                 ) : detectedSubdomain ? (
                   <Badge variant="gold" className="text-[10px]">
-                    No exact match for {detectedSubdomain}
+                    Pick a connection or add one for {detectedSubdomain}
                   </Badge>
                 ) : null}
               </div>
@@ -306,7 +305,7 @@ export function ZendeskOAuthConnector({
                 ) : (
                   <>
                     <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                    Connect Zendesk OAuth
+                    Connect to Zendesk
                   </>
                 )}
               </Button>
@@ -325,17 +324,15 @@ export function ZendeskOAuthConnector({
                 <Lock className="h-3.5 w-3.5 text-[var(--gold-primary)]" aria-hidden="true" />
                 <span>
                   {selectedConfig.hasClientSecret
-                    ? `Encrypted secret (${selectedConfig.secretMaskedPreview || "••••••••••••"})`
-                    : "Public PKCE client"}
+                    ? `Secret saved & hidden (${selectedConfig.secretMaskedPreview || "••••••••••••"})`
+                    : "No secret required"}
                 </span>
-                <span>·</span>
-                <span className="font-mono">Scope: {selectedConfig.scopes}</span>
                 {!selectedConfig.isOwner ? (
                   <>
                     <span>·</span>
                     <span className="inline-flex items-center gap-1">
                       <Users className="h-3 w-3" aria-hidden="true" />
-                      Shared
+                      Shared with you
                     </span>
                   </>
                 ) : null}
@@ -367,12 +364,12 @@ export function ZendeskOAuthConnector({
             <div className="space-y-0.5">
               <p className="flex items-center gap-1.5 text-sm font-medium text-[var(--text-primary)]">
                 <KeyRound className="h-4 w-4 text-[var(--gold-primary)]" aria-hidden="true" />
-                No OAuth configuration in your Library
+                Set up a Zendesk connection
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
                 {detectedSubdomain
-                  ? `Add a personal OAuth config prefilled for ${detectedSubdomain}.zendesk.com. It will be encrypted and stored in the database.`
-                  : "Add a personal Zendesk OAuth config to your Library. It will be encrypted and stored in the database."}
+                  ? `You don't have a saved connection yet. Click Add OAuth and we'll pre-fill ${detectedSubdomain}.zendesk.com for you.`
+                  : "You don't have a saved Zendesk connection yet. Click Add OAuth to save one to your Library."}
               </p>
             </div>
             <Button
@@ -407,8 +404,8 @@ export function ZendeskOAuthConnector({
           className="text-xs font-medium text-[var(--text-secondary)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline"
         >
           {showManual || manualKey.length > 0
-            ? "Hide manual OAuth token paste"
-            : "Or paste an existing OAuth access token manually"}
+            ? "Hide manual access token"
+            : "Or paste a Zendesk access token manually"}
         </button>
 
         {showManual || manualKey.length > 0 ? (

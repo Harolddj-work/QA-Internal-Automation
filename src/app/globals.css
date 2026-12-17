@@ -7,6 +7,7 @@
   --bg-midnight: #002632;
   --bg-deep: #011a23;
   --surface-elevated: #052f3d;
+  --surface-primary: var(--surface-elevated);
   --surface-secondary: #0a3b4c;
   --accent-emerald: #003d5b;
   --border-subtle: #184e61;
@@ -149,6 +150,7 @@
   --bg-midnight: #f4f8fa;
   --bg-deep: #e8f1f5;
   --surface-elevated: #ffffff;
+  --surface-primary: var(--surface-elevated);
   --surface-secondary: #edf4f7;
   --accent-emerald: #003d5b;
   --border-subtle: #cfe0e7;

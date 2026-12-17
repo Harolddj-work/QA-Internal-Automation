@@ -137,11 +137,10 @@ export function OAuthLibraryWorkbench({
           />
           <p>
             <span className="font-semibold text-[var(--text-primary)]">
-              Personal &amp; Encrypted OAuth Vault:
+              Private by default:
             </span>{" "}
-            Your OAuth configurations are private by default and invisible to other users unless you
-            explicitly grant Member Access. Stored secrets are encrypted in the database with
-            AES-256-GCM and cannot be revealed or copied once saved.
+            Only you can see your saved OAuth connections unless you share them with teammates.
+            Saved secrets are always encrypted and cannot be copied.
           </p>
         </div>
         <Button type="button" size="sm" onClick={() => setIsAddOpen(true)}>
@@ -226,13 +225,13 @@ export function OAuthLibraryWorkbench({
           icon={<KeyRound className="h-6 w-6" aria-hidden="true" />}
           title={
             configs.length === 0
-              ? "No OAuth configurations yet"
-              : "No matching OAuth configurations"
+              ? "No saved OAuth connections yet"
+              : "No matching OAuth connections"
           }
           description={
             configs.length === 0
-              ? "Add your first personal Zendesk OAuth configuration. Projects will automatically detect and select it when running OAuth-enabled test steps."
-              : "Adjust your search or scope filter, or add a new personal OAuth configuration."
+              ? "Add your Zendesk OAuth connection once and projects will automatically pick it whenever your test cases need Zendesk."
+              : "Try a different search or filter, or add a new Zendesk OAuth connection."
           }
           action={
             <Button type="button" onClick={() => setIsAddOpen(true)}>
@@ -296,26 +295,26 @@ export function OAuthLibraryWorkbench({
                       </span>
                       <span className="font-mono text-[var(--text-primary)]">
                         {cfg.hasClientSecret
-                          ? `Encrypted (${cfg.secretMaskedPreview || "••••••••••••"})`
-                          : "Public PKCE (no secret)"}
+                          ? `Saved & hidden (${cfg.secretMaskedPreview || "••••••••••••"})`
+                          : "No secret required"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--text-muted)]">Scopes</span>
+                      <span className="text-[var(--text-muted)]">Permissions</span>
                       <span className="font-mono text-[var(--text-secondary)]">
                         {cfg.scopes}
                       </span>
                     </div>
                     {cfg.brandSubdomains.length > 0 ? (
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[var(--text-muted)]">Matched Brands</span>
+                        <span className="text-[var(--text-muted)]">Also matches</span>
                         <span className="font-mono text-[var(--text-secondary)]">
                           {cfg.brandSubdomains.join(", ")}
                         </span>
                       </div>
                     ) : null}
                     <p className="border-t border-[var(--border-subtle)] pt-1.5 text-[11px] text-[var(--text-muted)]">
-                      Protected in database · Copy &amp; reveal disabled for stored OAuth credentials.
+                      Hidden for security · Saved credentials cannot be revealed or copied.
                     </p>
                   </div>
 
@@ -423,14 +422,13 @@ export function OAuthLibraryWorkbench({
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Delete OAuth Configuration</DialogTitle>
+            <DialogTitle>Delete Saved OAuth</DialogTitle>
             <DialogDescription>
-              Are you sure you want to permanently remove{" "}
+              Are you sure you want to remove{" "}
               <span className="font-semibold text-[var(--text-primary)]">
                 {deletingConfig?.name}
               </span>
-              ? Its encrypted secret and shared member access will also be deleted from the
-              database.
+              ? Teammates it was shared with will also lose access to it.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -10,6 +10,7 @@ import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import type { QaReviewSignatureRecord } from "@/modules/reviews/services/qa-signature";
 import type { QaReview } from "@/modules/reviews/services/qa-workflow";
+import type { FailureEvidence } from "@/modules/automation/services/failure-evidence";
 
 export const metadata: Metadata = {
   title: "QA Review & Certification",
@@ -70,6 +71,58 @@ export default async function ReviewPage({
   const viewerName = profile.display_name?.trim() || profile.email;
 
   const detail = review.data as QaReview;
+  const isCertifiedReview =
+    detail.status === "certified" ||
+    detail.status === "certified_with_exceptions";
+
+  // Only load live mutable qa_failure_classifications for non-certified reviews
+  // so historical certified reports never silently change if classifications are edited later.
+  const snapshotRunIds = !isCertifiedReview
+    ? Array.from(
+        new Set(
+          detail.snapshot
+            .map((row) => row.runId)
+            .filter((id): id is string => typeof id === "string" && isValidUuid(id)),
+        ),
+      )
+    : [];
+  const [classificationsRes, jobsRes] =
+    snapshotRunIds.length > 0
+      ? await Promise.all([
+          db
+            .from("qa_failure_classifications")
+            .select("run_id, case_id, category")
+            .in("run_id", snapshotRunIds),
+          db
+            .from("qa_jobs")
+            .select("run_id, result")
+            .in("run_id", snapshotRunIds),
+        ])
+      : [
+          { data: [] as Array<{ run_id: string; case_id: string; category: string }>, error: null },
+          { data: [] as Array<{ run_id: string; result: unknown }>, error: null },
+        ];
+
+  const failureClassifications: Record<string, string> = {};
+  if (!classificationsRes.error && Array.isArray(classificationsRes.data)) {
+    for (const row of classificationsRes.data) {
+      failureClassifications[`${row.run_id}:${row.case_id}`] = row.category;
+    }
+  }
+
+  // Only load live DEF-01 failure evidence for open (non-certified) reviews via RLS-protected qa_jobs.
+  const failureEvidenceByKey: Record<string, FailureEvidence> = {};
+  if (!jobsRes.error && Array.isArray(jobsRes.data)) {
+    for (const jobRow of jobsRes.data) {
+      const cases = (jobRow.result as { cases?: Array<{ caseId?: string; failureEvidence?: FailureEvidence }> } | null)?.cases;
+      if (!Array.isArray(cases)) continue;
+      for (const c of cases) {
+        if (typeof c.caseId === "string" && c.failureEvidence && typeof c.failureEvidence === "object") {
+          failureEvidenceByKey[`${jobRow.run_id}:${c.caseId}`] = c.failureEvidence;
+        }
+      }
+    }
+  }
   const senior =
     role.data === "qa_senior" &&
     member.data === true &&
@@ -117,6 +170,8 @@ export default async function ReviewPage({
         reviewerName={reviewerName}
         viewerName={viewerName}
         signatures={signatures}
+        failureClassifications={failureClassifications}
+        failureEvidenceByKey={failureEvidenceByKey}
         review={detail}
         canClaim={canActAsSenior && detail.status === "submitted"}
         canReview={

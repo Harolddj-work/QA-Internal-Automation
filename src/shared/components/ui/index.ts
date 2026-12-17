@@ -47,6 +47,7 @@ export {
   SelectValue,
 } from "./select";
 export { Skeleton } from "./skeleton";
+export { Textarea, type TextareaProps } from "./textarea";
 export {
   Table,
   TableBody,

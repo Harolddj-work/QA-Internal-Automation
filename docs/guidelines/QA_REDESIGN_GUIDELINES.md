@@ -9,7 +9,7 @@ Concise reference for all UI/UX and workflow implementation stages.
 - **Printable Certification:** Dedicated formal corporate A4 white-background layout (`@media print` in `globals.css`) with official Concentrix logo (`/brand/concentrix-logo.png`), navy/teal typography, no app shell/navigation, no fabricated metadata.
 
 ## 2. Shared Component Architecture
-- **Hybrid `shadcn/ui` (`components.json`, `new-york`):** Reuse primitives from `src/components/ui/` (`Button`, `IconButton`, `Badge`, `StatusBadge`, `Card*`, `Dialog*`, `ActionMenu`, `Tabs`/`TabNav`, `Breadcrumbs`, `EmptyState`, `Pagination`, `Progress`, `Alert*`, `Skeleton`, `Tooltip*`, `Input`, `Label`, `Select*`, `Table*`).
+- **Hybrid `shadcn/ui` (`components.json`, `new-york`):** Reuse primitives from `src/shared/components/ui/` (`Button`, `IconButton`, `Badge`, `StatusBadge`, `Card*`, `Dialog*`, `ActionMenu`, `Tabs`/`TabNav`, `Breadcrumbs`, `EmptyState`, `Pagination`, `Progress`, `Alert*`, `Skeleton`, `Tooltip*`, `Input`, `Textarea`, `Label`, `Select*`, `Table*`, `SignaturePad`).
 - **Layout:** Reuse `WorkbenchLayout`, `WorkbenchSidebar`, `WorkbenchHeader`, `PageContainer`, `PageHeader`.
 - **Rules:** Do not introduce duplicate UI components, do not migrate working custom components unnecessarily, and do not install new npm dependencies without approval.
 

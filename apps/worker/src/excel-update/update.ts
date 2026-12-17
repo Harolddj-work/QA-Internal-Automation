@@ -88,8 +88,12 @@ export async function prepareWorkbook(input: string): Promise<PreparedWorkbook> 
     return { workbook, cases, columns };
 }
 function safeCellText(s: string): string { return s.length > 32000 ? s.slice(0, 31970) + " … [see execution-results.json]" : s; }
-type WorkbookResult = Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "actualResult" | "remarks">;
-export function applyResults(prepared: PreparedWorkbook, results: readonly WorkbookResult[], statusLabel = (result: WorkbookResult) => excelStatus[result.status]): void {
+type WorkbookResult = Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "actualResult" | "remarks" | "passedAfterRetry">;
+export function formatWorkbookStatus(result: Pick<WorkbookResult, "status" | "passedAfterRetry">): string {
+    if (result.passedAfterRetry === true) return "Passed after retry";
+    return excelStatus[result.status];
+}
+export function applyResults(prepared: PreparedWorkbook, results: readonly WorkbookResult[], statusLabel: (result: WorkbookResult) => string = formatWorkbookStatus): void {
     const bySource = indexBySource(results);
     if (bySource.size !== prepared.cases.length || prepared.cases.some(c => !bySource.has(sourceKey(c))))
         throw new Error("Execution result rows do not exactly match the original workbook.");
@@ -143,7 +147,7 @@ export async function embedScreenshots(prepared: PreparedWorkbook, results: read
         const images: ScreenshotEvidence[] = [...(result.screenshots ?? [])].sort((a, b) => a.attempt - b.attempt);
         if (images.length > (keepAttempts || result.status === "FLAKY" ? MAX_RECORDED_ATTEMPTS : 1) || new Set(images.map(i => i.attempt)).size !== images.length || (result.disposition !== "EXECUTED" && images.length)) throw new Error("Invalid screenshot retention contract.");
         if ((result.status === "PASS" || result.status === "FAIL") && images.some(i => i.status !== result.status)) throw new Error("Screenshot status differs from case result.");
-        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === MAX_RECORDED_ATTEMPTS && new Set(images.map(i => i.status)).size !== 2))) throw new Error("Invalid flaky screenshot statuses.");
+        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === MAX_RECORDED_ATTEMPTS && new Set(images.map(i => i.status)).size !== 2) || (images.length === MAX_ATTEMPTS && new Set(images.map(i => i.status)).size < 2))) throw new Error("Invalid flaky screenshot statuses.");
         if (result.disposition === "ALREADY_PASSED") continue;
         const sheet = prepared.workbook.getWorksheet(original.sourceSheet)!;
         const col = prepared.columns.get(original.sourceSheet)!.screenshots;

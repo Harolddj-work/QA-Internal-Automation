@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui
 import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { nativeSelectClassName } from "@/shared/components/ui/select";
 import {
   Table,
   TableBody,
@@ -177,7 +178,7 @@ export function CertifiedProjectsWorkspace({
                 setSort(event.target.value as CertifiedSortOrder);
                 setPage(1);
               }}
-              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              className={`${nativeSelectClassName} text-xs`}
             >
               <option value="newest">Newest certified</option>
               <option value="oldest">Oldest certified</option>

@@ -278,6 +278,7 @@ export function AdminInvitationsTab() {
               <Input
                 id="admin-invite-email"
                 type="email"
+                spellCheck={false}
                 placeholder="employee@company.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}

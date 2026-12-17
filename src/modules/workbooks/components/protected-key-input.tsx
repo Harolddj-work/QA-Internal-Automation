@@ -17,6 +17,7 @@ export interface ProtectedKeyInputProps {
   placeholder?: string;
   autoFocus?: boolean;
   visiblePrefix?: number;
+  helperText?: string;
 }
 
 /**
@@ -32,6 +33,7 @@ export function ProtectedKeyInput({
   placeholder = "Paste Zendesk OAuth API key",
   autoFocus = false,
   visiblePrefix = PROTECTED_KEY_VISIBLE_PREFIX,
+  helperText,
 }: ProtectedKeyInputProps) {
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const maskedDisplay = maskSecretKeepPrefix(value, visiblePrefix);
@@ -173,9 +175,10 @@ export function ProtectedKeyInput({
         ) : null}
       </div>
       <p className="text-xs text-[var(--text-muted)]">
-        {value.length > 0
-          ? `Protected in memory · Only the first ${visiblePrefix} characters are shown (${value.length} characters entered). Never saved to disk or logs.`
-          : `When pasted, the key is automatically masked so only the first ${visiblePrefix} characters remain visible.`}
+        {helperText ??
+          (value.length > 0
+            ? `Masked for safety · Only the first ${visiblePrefix} characters are shown (${value.length} characters entered).`
+            : `Automatically hidden after the first ${visiblePrefix} characters when pasted.`)}
       </p>
     </div>
   );

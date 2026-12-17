@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from "@/shared/components/ui/dialog";
 import { EmptyState } from "@/shared/components/ui/empty-state";
+import { Textarea } from "@/shared/components/ui/textarea";
 import type { QaWorkflowStatus } from "@/shared/constants/constants";
 import { cn } from "@/shared/utils/utils";
 import {
@@ -55,10 +56,10 @@ function mapReviewStatusToBadge(status: string | undefined): QaWorkflowStatus | 
 
 function eventAccentClass(action: string): string {
   if (action === "qa.review_release" || action === "qa.review_approve") {
-    return "bg-emerald-500";
+    return "bg-[var(--status-pass-fg)]";
   }
   if (action.endsWith("_return")) {
-    return "bg-amber-500";
+    return "bg-[var(--status-flaky-fg)]";
   }
   if (action === "qa.review_submitted" || action === "qa.review_claim") {
     return "bg-[var(--primary)]";
@@ -597,9 +598,8 @@ export function QaProjectReview({
               >
                 Notes for QA Senior (optional)
               </label>
-              <textarea
+              <Textarea
                 id={`${fieldId}-notes`}
-                className="block w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] p-2.5 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                 value={note}
                 onChange={(event) => setNote(event.currentTarget.value)}
                 maxLength={2000}

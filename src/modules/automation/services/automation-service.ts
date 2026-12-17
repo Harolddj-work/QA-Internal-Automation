@@ -18,12 +18,21 @@ export interface WorkflowStepResult {
   evidence?: string;
 }
 
+export interface WorkflowAttemptFailureLog {
+  attempt: AttemptNumber;
+  status: "FAIL" | "ERROR";
+  reason: string;
+  transient: boolean;
+}
+
 export interface WorkflowAttemptResult {
   attempt: AttemptNumber;
   status: WorkflowStepStatus;
   actions: WorkflowStepResult[];
   assertions: WorkflowStepResult[];
   errors: string[];
+  failureReason?: string;
+  transientError?: boolean;
 }
 
 export interface WorkflowCaseResult {
@@ -32,6 +41,9 @@ export interface WorkflowCaseResult {
   sourceRow: number;
   status: WorkflowStatus;
   attempts: WorkflowAttemptResult[];
+  passedAfterRetry?: boolean;
+  retryCount?: number;
+  attemptFailureReasons?: WorkflowAttemptFailureLog[];
   disposition: WorkflowDisposition;
   actualResult: string;
   remarks: string;
@@ -101,6 +113,10 @@ function parseAttemptResult(value: unknown): WorkflowAttemptResult {
     actions: value.actions.map(parseStepResult),
     assertions: value.assertions.map(parseStepResult),
     errors: value.errors,
+    ...(typeof value.failureReason === "string" && value.failureReason.trim()
+      ? { failureReason: value.failureReason }
+      : {}),
+    ...(value.transientError === true ? { transientError: true } : {}),
   };
 }
 
@@ -109,6 +125,24 @@ function isScreenshotEvidence(value: unknown): value is ScreenshotEvidence {
     && (value.status === "PASS" || value.status === "FAIL" || value.status === "ERROR")
     && typeof value.filename === "string" && /^[a-zA-Z0-9_-]+\.png$/.test(value.filename)
     && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
+}
+
+function parseAttemptFailureLog(value: unknown): WorkflowAttemptFailureLog | null {
+  if (
+    !isRecord(value)
+    || !isAttemptNumber(value.attempt)
+    || (value.status !== "FAIL" && value.status !== "ERROR")
+    || typeof value.reason !== "string"
+    || !value.reason.trim()
+  ) {
+    return null;
+  }
+  return {
+    attempt: value.attempt,
+    status: value.status,
+    reason: value.reason,
+    transient: value.transient === true,
+  };
 }
 
 export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
@@ -132,12 +166,25 @@ export function parseWorkflowCaseResult(value: unknown): WorkflowCaseResult {
     || typeof value.remarks !== "string") {
     throw new Error("Automation returned an invalid test case result.");
   }
+  const parsedAttempts = value.attempts.map(parseAttemptResult);
+  const parsedFailureLogs = Array.isArray(value.attemptFailureReasons)
+    ? value.attemptFailureReasons
+        .map(parseAttemptFailureLog)
+        .filter((entry): entry is WorkflowAttemptFailureLog => entry !== null)
+    : undefined;
   return {
     testCaseId: value.testCaseId,
     sourceSheet: value.sourceSheet,
     sourceRow: value.sourceRow,
     status: value.status,
-    attempts: value.attempts.map(parseAttemptResult),
+    attempts: parsedAttempts,
+    ...(typeof value.passedAfterRetry === "boolean"
+      ? { passedAfterRetry: value.passedAfterRetry }
+      : {}),
+    ...(typeof value.retryCount === "number" ? { retryCount: value.retryCount } : {}),
+    ...(parsedFailureLogs && parsedFailureLogs.length > 0
+      ? { attemptFailureReasons: parsedFailureLogs }
+      : {}),
     disposition: value.disposition as WorkflowDisposition,
     actualResult: value.actualResult,
     remarks: value.remarks,
@@ -197,6 +244,11 @@ export interface AutomationProgressSnapshot {
   currentCaseIndex?: number;
   totalCases?: number;
   currentTestCaseId?: string;
+  currentAttempt?: number;
+  maxAttempts?: number;
+  retrying?: boolean;
+  retryReason?: string;
+  retryCount?: number;
   updatedAt: string;
 }
 
@@ -256,6 +308,11 @@ export async function fetchAutomationChallenge(
       ...(typeof rawProgress.currentCaseIndex === "number" ? { currentCaseIndex: rawProgress.currentCaseIndex } : {}),
       ...(typeof rawProgress.totalCases === "number" ? { totalCases: rawProgress.totalCases } : {}),
       ...(typeof rawProgress.currentTestCaseId === "string" ? { currentTestCaseId: rawProgress.currentTestCaseId } : {}),
+      ...(typeof rawProgress.currentAttempt === "number" ? { currentAttempt: rawProgress.currentAttempt } : {}),
+      ...(typeof rawProgress.maxAttempts === "number" ? { maxAttempts: rawProgress.maxAttempts } : {}),
+      ...(typeof rawProgress.retrying === "boolean" ? { retrying: rawProgress.retrying } : {}),
+      ...(typeof rawProgress.retryReason === "string" ? { retryReason: rawProgress.retryReason } : {}),
+      ...(typeof rawProgress.retryCount === "number" ? { retryCount: rawProgress.retryCount } : {}),
       updatedAt: rawProgress.updatedAt,
     };
   }

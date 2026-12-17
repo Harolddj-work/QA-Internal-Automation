@@ -98,12 +98,28 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         });
         controller.signal.throwIfAborted();
         stage = "save execution results and evidence";
-        const result = JSON.parse(await fs.readFile(output.executionResults, "utf8")) as { generatedAt: string; cases: CaseResult[] };
+        const result = JSON.parse(await fs.readFile(output.executionResults, "utf8")) as {
+            generatedAt: string;
+            environment?: unknown;
+            evidenceCoverage?: unknown;
+            cases: CaseResult[];
+        };
         const sourceByKey = new Map(job.selection.map(item => [item.key, item]));
         const cases = result.cases.map(row => {
             const item = sourceByKey.get(row.testCaseId);
             if (!item) throw new Error("Result has no case version.");
-            return { ...row, status: qaOutcome(row), caseId: item.caseId, key: item.key, version: item.version, title: item.content.title };
+            const failureEvidence = row.failureEvidence
+                ? { ...row.failureEvidence, runId: job.runId }
+                : undefined;
+            return {
+                ...row,
+                ...(failureEvidence ? { failureEvidence } : {}),
+                status: qaOutcome(row),
+                caseId: item.caseId,
+                key: item.key,
+                version: item.version,
+                title: item.content.title,
+            };
         });
         if (cases.length !== job.selection.length || new Set(cases.map(item => item.caseId)).size !== cases.length) throw new Error("Result rows do not match the case selection.");
         const counts = Object.fromEntries(outcomeStatuses.map(status => [status, cases.filter(item => item.status === status).length]));
@@ -120,7 +136,13 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
             }
         }
         const { error, data } = await db.rpc("qa_finish_job", { job: job.runId, token: job.lease,
-            outcome: { counts, cases, generatedAt: result.generatedAt }, artifact: artifactPrefix,
+            outcome: {
+                counts,
+                cases,
+                generatedAt: result.generatedAt,
+                ...(result.environment ? { environment: result.environment } : {}),
+                ...(result.evidenceCoverage ? { evidenceCoverage: result.evidenceCoverage } : {}),
+            }, artifact: artifactPrefix,
         });
         if (error || data !== true) throw new Error("Unable to commit QA results.");
         applied = true;
