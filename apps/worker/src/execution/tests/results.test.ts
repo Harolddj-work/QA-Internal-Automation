@@ -4,6 +4,12 @@ import { ATTEMPT_NUMBERS, type AttemptNumber } from "../attempt-policy.js";
 import { classify, sourceKey, indexBySource, summarize, type AttemptResult, type StepStatus } from "../results.js";
 import { matches } from "../browser.js";
 import { preflight, type InstructionCase, type RunnerOptions } from "../runner.js";
+import {
+    evaluateZendeskApiPayload,
+    resolveZendeskExternalAssertionUrl,
+    ZendeskApiAuthError,
+    type ZendeskExternalAssertion,
+} from "../zendesk-api.js";
 const id = { testCaseId: "T-1", sourceSheet: "QA", sourceRow: 4 };
 function attempt(status: StepStatus, n: AttemptNumber): AttemptResult { return { ...id, attempt: n, status, startedAt: "", finishedAt: "", actions: [], assertions: [], runtime: {}, errors: [] }; }
 for (const [statuses, expected] of [[['PASS'], 'PASS'], [['FAIL', 'FAIL', 'FAIL'], 'FAIL'], [['FAIL', 'FAIL'], 'CANNOT RUN'], [['FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'FAIL', 'PASS'], 'FLAKY'], [['FAIL', 'ERROR'], 'CANNOT RUN'], [['ERROR'], 'CANNOT RUN'], [[], 'CANNOT RUN']] as [
@@ -18,5 +24,128 @@ test("mixed attempt summary retains real observations", () => { const a = attemp
 const options: RunnerOptions = { origins: new Set(["https://example.test"]), timeout: 1000, assertionTimeout: 500, headless: true, allowRepeat: true, captureText: false };
 const good: InstructionCase = { ...id, channel: "Web", actorRole: null, scenario: "Test", preCondition: "Fresh context", sourceTestSteps: "Navigate to https://example.test/", executionProfile: { mode: "browser", conversationTransport: null }, status: "READY", actions: [{ type: "navigate", url: "https://example.test/", description: "Navigate", sourceStep: "Navigate to https://example.test/", mappingSource: "DETERMINISTIC" }], assertions: [{ type: "url", expected: "https://example.test/", match: "exact", description: "URL", mappingSource: "DETERMINISTIC" }], verificationRequirements: [], unmappableSteps: [], clarificationQuestions: [], notes: [], defaultAssertionApplied: false, requiredAdapters: ["playwright"] };
 test("preflight accepts grounded browser plan", () => assert.equal(preflight(good, options), null));
+test("preflight allows zendesk_api adapter and external zendesk_api assertions for UAT-INT02-005 style cases", () => {
+    const zendeskApiPlan: InstructionCase = {
+        ...good,
+        requiredAdapters: ["playwright", "zendesk_api"],
+        actions: [
+            {
+                type: "navigate",
+                url: "https://con-blinkcx1.zendesk.com/api/v2/slas/policies/18625341456655.json",
+                description: "Navigate to SLA policy API",
+                sourceStep: "1. Navigate to https://con-blinkcx1.zendesk.com/api/v2/slas/policies/18625341456655.json",
+                mappingSource: "DETERMINISTIC",
+            },
+            {
+                type: "navigate",
+                url: "https://con-blinkcx1.zendesk.com/api/v2/tickets.json?sort_by=id&sort_order=desc&per_page=1&include=slas",
+                description: "Navigate to latest ticket SLA API",
+                sourceStep: "3. Navigate to https://con-blinkcx1.zendesk.com/api/v2/tickets.json?sort_by=id&sort_order=desc&per_page=1&include=slas",
+                mappingSource: "DETERMINISTIC",
+            },
+        ],
+        assertions: [
+            {
+                type: "external",
+                target: "zendesk_api",
+                resource: "sla_policy",
+                operation: "equals",
+                field: "title",
+                expected: "Haraya_SLA_Fraud_24x7",
+                description: "Verify SLA policy title",
+                sourceStep: "2. Verify policy title is \"Haraya_SLA_Fraud_24x7\" and filter matches group_id \"18624973870735\"",
+                mappingSource: "AI",
+            },
+            {
+                type: "external",
+                target: "zendesk_api",
+                resource: "https://con-blinkcx1.zendesk.com/api/v2/slas/policies/18625341456655.json",
+                operation: "contains",
+                field: "filter",
+                expected: "18624973870735",
+                description: "Verify SLA policy filter matches group_id",
+                sourceStep: "2. Verify policy title is \"Haraya_SLA_Fraud_24x7\" and filter matches group_id \"18624973870735\"",
+                mappingSource: "AI",
+            },
+            {
+                type: "url",
+                expected: "https://con-blinkcx1.zendesk.com/api/v2/tickets.json?sort_by=id&sort_order=desc&per_page=1&include=slas",
+                match: "exact",
+                description: "URL matches ticket SLA endpoint",
+                mappingSource: "DETERMINISTIC",
+            },
+        ],
+    };
+    const zdOrigins = new Set(["https://con-blinkcx1.zendesk.com"]);
+    assert.equal(preflight(zendeskApiPlan, { ...options, origins: zdOrigins }), null);
+
+    // Symbolic resource "sla_policy" resolves to Action 1's SLA policy URL, not Action 2's tickets URL.
+    const firstExternal = zendeskApiPlan.assertions[0] as ZendeskExternalAssertion;
+    assert.equal(
+        resolveZendeskExternalAssertionUrl(firstExternal, zendeskApiPlan.actions, zdOrigins),
+        "https://con-blinkcx1.zendesk.com/api/v2/slas/policies/18625341456655.json",
+    );
+
+    // Unapproved external target origin is rejected.
+    assert.match(
+        preflight(
+            {
+                ...zendeskApiPlan,
+                assertions: [
+                    {
+                        ...firstExternal,
+                        resource: "https://other.zendesk.com/api/v2/slas/policies/18625341456655.json",
+                    },
+                ],
+            },
+            { ...options, origins: zdOrigins },
+        )!,
+        /unapproved Zendesk API assertion target/i,
+    );
+});
+test("evaluateZendeskApiPayload verifies SLA policy title, nested condition group_id, and auth failures", () => {
+    const payload = JSON.stringify({
+        sla_policy: {
+            id: 18625341456655,
+            title: "Haraya_SLA_Fraud_24x7",
+            filter: {
+                all: [{ field: "group_id", operator: "is", value: "18624973870735" }],
+                any: [],
+            },
+        },
+    });
+    const base: Omit<ZendeskExternalAssertion, "field" | "expected" | "operation"> = {
+        type: "external",
+        target: "zendesk_api",
+        resource: "sla_policy",
+        description: "SLA check",
+        mappingSource: "AI",
+    };
+
+    assert.equal(
+        evaluateZendeskApiPayload({ ...base, operation: "equals", field: "title", expected: "Haraya_SLA_Fraud_24x7" }, 200, payload).passed,
+        true,
+    );
+    assert.equal(
+        evaluateZendeskApiPayload({ ...base, operation: "equals", field: "title", expected: "Wrong_Policy" }, 200, payload).passed,
+        false,
+    );
+    assert.equal(
+        evaluateZendeskApiPayload({ ...base, operation: "contains", field: "filter", expected: "18624973870735" }, 200, payload).passed,
+        true,
+    );
+    assert.equal(
+        evaluateZendeskApiPayload({ ...base, operation: "equals", field: "group_id", expected: "18624973870735" }, 200, payload).passed,
+        true,
+    );
+    assert.throws(
+        () => evaluateZendeskApiPayload({ ...base, operation: "equals", field: "title", expected: "Haraya_SLA_Fraud_24x7" }, 401, '{"error":"Couldn\'t authenticate you"}'),
+        ZendeskApiAuthError,
+    );
+    assert.throws(
+        () => evaluateZendeskApiPayload({ ...base, operation: "equals", field: "title", expected: "Haraya_SLA_Fraud_24x7" }, 200, "<!DOCTYPE html><html><body>Sign in</body></html>"),
+        ZendeskApiAuthError,
+    );
+});
 test("preflight rejects unavailable adapter, missing assertion, and unapproved URL", () => { assert.match(preflight({ ...good, requiredAdapters: ["playwright", "conversation"] }, options)!, /unavailable/); assert.match(preflight({ ...good, assertions: [] }, options)!, /Missing/); assert.match(preflight(good, { ...options, origins: new Set(["https://different.test"]) })!, /unapproved/); });
 test("preflight refuses repeated side effects without explicit opt-in", () => assert.match(preflight(good, { ...options, allowRepeat: false })!, /QA_ALLOW_REPEAT/));

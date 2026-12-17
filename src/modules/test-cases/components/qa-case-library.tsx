@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Globe,
   History,
   KeyRound,
   Loader2,
@@ -72,6 +73,11 @@ import {
 } from "@/modules/workbooks/components/zendesk-oauth-connector";
 import { ZendeskOAuthModal } from "@/modules/workbooks/components/zendesk-oauth-modal";
 import {
+  ZendeskAccountConnector,
+  type SignedInZendeskAccount,
+} from "@/modules/workbooks/components/zendesk-account-connector";
+import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
+import {
   matchingMethods,
   outcomeLabels,
   outcomeStatuses,
@@ -98,8 +104,8 @@ import {
   WorkbookImportError,
 } from "@/modules/workbooks/services";
 import {
+  detectCaseListAuthRequirements,
   detectWorkbookAuthRequirements,
-  detectWorkbookAuthRequirementsFromTexts,
 } from "@/modules/workbooks/services/auth-requirements";
 import {
   fetchAutomationChallenge,
@@ -390,16 +396,40 @@ export function QaCaseLibrary({
   const [liveOutcomes, setLiveOutcomes] = useState<{ base: CaseOutcomeMap; outcomes: CaseOutcomeMap } | null>(null);
   const [inlineRun, setInlineRun] = useState<InlineRunResult | null>(null);
 
-  // Zendesk OAuth state (shared across inline card + modal)
+  // Zendesk OAuth + Zendesk Account (direct API call) session state
   const [connectedOAuth, setConnectedOAuth] = useState<ConnectedZendeskOAuth | null>(null);
   const [manualOAuthKey, setManualOAuthKey] = useState("");
+  const [zendeskAccountSession, setZendeskAccountSession] =
+    useState<SignedInZendeskAccount | null>(null);
   const [pendingRunPayload, setPendingRunPayload] = useState<{
     selected?: string[];
     previous?: string;
     label: string;
+    initiator?: "all" | "selected" | "single";
     matchedSignals: string[];
     detectedSubdomain: string | null;
+    requiresOAuth: boolean;
+    requiresAccountLogin: boolean;
+    apiCallSignals: string[];
+    apiSubdomain: string | null;
   } | null>(null);
+  const [pendingAccountModalOpen, setPendingAccountModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/zendesk-session", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: SignedInZendeskAccount | { signedIn: false } | null) => {
+        if (!active) return;
+        if (data && data.signedIn === true) {
+          setZendeskAccountSession(data);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Credential visibility guardrail state (masked with asterisks by default)
   const [revealedCaseIds, setRevealedCaseIds] = useState<Record<string, boolean>>({});
@@ -660,19 +690,19 @@ export function QaCaseLibrary({
 
   const projectAuthRequirements = useMemo(() => {
     const workbookAuth = detectWorkbookAuthRequirements(parsedWorkbook);
-    const caseTexts = active.flatMap((item) => [
-      item.content.title,
-      item.content.precondition,
-      item.content.testData,
-      item.content.steps,
-      item.content.expected,
-    ]);
-    const casesAuth = detectWorkbookAuthRequirementsFromTexts(caseTexts);
+    const casesAuth = detectCaseListAuthRequirements(active.map((item) => item.content));
     return {
       requiresZendeskOAuth: workbookAuth.requiresZendeskOAuth || casesAuth.requiresZendeskOAuth,
       zendeskSubdomain: workbookAuth.zendeskSubdomain ?? casesAuth.zendeskSubdomain,
       matchedSignals: Array.from(
         new Set([...workbookAuth.matchedSignals, ...casesAuth.matchedSignals]),
+      ),
+      requiresZendeskAccountLogin:
+        workbookAuth.requiresZendeskAccountLogin || casesAuth.requiresZendeskAccountLogin,
+      zendeskApiSubdomain:
+        casesAuth.zendeskApiSubdomain ?? workbookAuth.zendeskApiSubdomain ?? casesAuth.zendeskSubdomain,
+      apiCallSignals: Array.from(
+        new Set([...workbookAuth.apiCallSignals, ...casesAuth.apiCallSignals]),
       ),
     };
   }, [parsedWorkbook, active]);
@@ -985,20 +1015,21 @@ export function QaCaseLibrary({
     const targetCases = payload.selected
       ? cases.filter((item) => payload.selected!.includes(item.id))
       : active;
-    const texts = targetCases.flatMap((item) => [
-      item.content.title,
-      item.content.precondition,
-      item.content.testData,
-      item.content.steps,
-      item.content.expected,
-    ]);
-    const authReq = detectWorkbookAuthRequirementsFromTexts(texts);
-    if (authReq.requiresZendeskOAuth && !connectedOAuth && !manualOAuthKey.trim()) {
+    const authReq = detectCaseListAuthRequirements(targetCases.map((item) => item.content));
+    const needsAccountLogin = authReq.requiresZendeskAccountLogin && !zendeskAccountSession;
+    const needsOAuth =
+      authReq.requiresZendeskOAuth && !connectedOAuth && !manualOAuthKey.trim();
+    if (needsAccountLogin || needsOAuth) {
       setPendingRunPayload({
         ...payload,
         matchedSignals: authReq.matchedSignals,
         detectedSubdomain: authReq.zendeskSubdomain,
+        requiresOAuth: authReq.requiresZendeskOAuth,
+        requiresAccountLogin: authReq.requiresZendeskAccountLogin,
+        apiCallSignals: authReq.apiCallSignals,
+        apiSubdomain: authReq.zendeskApiSubdomain ?? authReq.zendeskSubdomain,
       });
+      setPendingAccountModalOpen(needsAccountLogin);
       return;
     }
     void executeRunDirect(payload);
@@ -2029,6 +2060,30 @@ export function QaCaseLibrary({
         />
       ) : null}
 
+      {/* Zendesk Account Sign-In Card (auto-detected for direct Zendesk API calls — does not use OAuth) */}
+      {canEdit && (projectAuthRequirements.requiresZendeskAccountLogin || zendeskAccountSession) ? (
+        <Card>
+          <CardContent className="space-y-3 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Globe className="h-4 w-4 text-[var(--gold-primary)]" aria-hidden="true" />
+                Zendesk Account Sign-In (API Test Cases)
+              </div>
+              <Badge variant={zendeskAccountSession ? "emerald" : "gold"}>
+                {zendeskAccountSession ? "Signed in" : "API calls detected — OAuth not used"}
+              </Badge>
+            </div>
+            <ZendeskAccountConnector
+              idPrefix="zendesk-account-inline"
+              detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain}
+              accountSession={zendeskAccountSession}
+              disabled={isRunning}
+              onSessionChange={setZendeskAccountSession}
+            />
+          </CardContent>
+        </Card>
+      ) : null}
+
       {/* Zendesk OAuth Configuration Card (auto-detected from uploaded workbook or project cases) */}
       {canEdit && (projectAuthRequirements.requiresZendeskOAuth || connectedOAuth || manualOAuthKey.trim()) ? (
         <Card>
@@ -2059,9 +2114,8 @@ export function QaCaseLibrary({
               }}
             />
             <p className="text-xs text-[var(--text-secondary)]">
-              Applied as <code>Authorization: Bearer</code> for <code>*.zendesk.com</code>{" "}
-              requests and runtime <code>{"{{ZENDESK_OAUTH_KEY}}"}</code> placeholders during
-              execution.
+              Used automatically for test cases that request Zendesk OAuth. Direct Zendesk API
+              cases automatically use Zendesk Account Sign-In instead of OAuth.
             </p>
           </CardContent>
         </Card>
@@ -2501,8 +2555,40 @@ export function QaCaseLibrary({
         />
       )}
 
+      <ZendeskAccountModal
+        open={pendingRunPayload !== null && pendingAccountModalOpen}
+        detectedSubdomain={pendingRunPayload?.apiSubdomain ?? null}
+        accountSession={zendeskAccountSession}
+        apiCallSignals={pendingRunPayload?.apiCallSignals ?? []}
+        onSessionChange={setZendeskAccountSession}
+        onCancel={() => {
+          setPendingAccountModalOpen(false);
+          setPendingRunPayload(null);
+        }}
+        onConfirm={() => {
+          if (!pendingRunPayload) return;
+          setPendingAccountModalOpen(false);
+          const stillNeedsOAuth =
+            pendingRunPayload.requiresOAuth && !connectedOAuth && !manualOAuthKey.trim();
+          if (stillNeedsOAuth) {
+            return;
+          }
+          const next = pendingRunPayload;
+          setPendingRunPayload(null);
+          void executeRunDirect(
+            {
+              selected: next.selected,
+              previous: next.previous,
+              label: next.label,
+              initiator: next.initiator,
+            },
+            { oauthKey: manualOAuthKey, oauthSessionId: connectedOAuth?.sessionId },
+          );
+        }}
+      />
+
       <ZendeskOAuthModal
-        open={pendingRunPayload !== null}
+        open={pendingRunPayload !== null && !pendingAccountModalOpen && pendingRunPayload.requiresOAuth}
         detectedSubdomain={pendingRunPayload?.detectedSubdomain ?? null}
         connectedSession={connectedOAuth}
         manualKey={manualOAuthKey}
@@ -2522,7 +2608,12 @@ export function QaCaseLibrary({
           const next = pendingRunPayload;
           setPendingRunPayload(null);
           void executeRunDirect(
-            { selected: next.selected, previous: next.previous, label: next.label },
+            {
+              selected: next.selected,
+              previous: next.previous,
+              label: next.label,
+              initiator: next.initiator,
+            },
             { oauthKey: manualOAuthKey, oauthSessionId: connectedOAuth?.sessionId },
           );
         }}
