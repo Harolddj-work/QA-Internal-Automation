@@ -12,7 +12,7 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
-import { isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
+import { hasOAuthPlaceholder, isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
 import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -24,6 +24,7 @@ import {
 import { writeWorkflowProgress } from "../workflow/progress.js";
 import type { QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
+import { environmentLoginField, type EnvironmentLogin } from "../qa/project-environment.ts";
 import {
     caseInvolvesLogin,
     DEFAULT_TWO_FACTOR_TIMEOUT_MS,
@@ -46,6 +47,8 @@ export interface RunnerOptions {
     screenshotDirectory?: string;
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
+    environmentLogin?: EnvironmentLogin;
+    managedEnvironment?: boolean;
     interactionDirectory?: string;
     twoFactorTimeoutMs?: number;
     retryDelayMs?: number;
@@ -109,6 +112,10 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
     if (item.actions[0]?.type !== "navigate")
         return "A fresh browser context requires an explicit initial Navigate action; no URL is inferred from preconditions.";
+    if (!options.environmentLogin && item.actions.some(action => action.type === "fill" && environmentLoginField(action.value)))
+        return "Configure a browser login for the selected project environment.";
+    if (options.managedEnvironment && item.actions.some(action => action.type === "navigate" && hasOAuthPlaceholder(action.url)))
+        return "Use the environment's Zendesk OAuth authorization instead of embedding access tokens in navigation URLs.";
     try {
         for (const action of item.actions)
             if (action.type === "navigate")
@@ -154,6 +161,8 @@ export async function executeAttempt(
     const validation = options.caseValidation?.get(item.testCaseId);
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
     if (options.zendeskOAuthToken) sensitiveValues.push(options.zendeskOAuthToken);
+    if (options.environmentLogin) sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
+    let usedEnvironmentLogin = false;
     for (const action of item.actions) {
         if (action.type === "fill" && typeof action.value === "string" && action.value.trim()) {
             const hint = `${action.description ?? ""} ${action.sourceStep ?? ""} ${JSON.stringify(action.locator ?? "")}`;
@@ -185,12 +194,24 @@ export async function executeAttempt(
                 }
             }
             if (options.zendeskOAuthToken && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
-                await route.continue({
-                    headers: {
-                        ...request.headers(),
-                        authorization: `Bearer ${options.zendeskOAuthToken}`,
-                    },
-                });
+                const headers = { ...request.headers(), authorization: `Bearer ${options.zendeskOAuthToken}` };
+                if (options.managedEnvironment) {
+                    // Keep the bearer header on the selected host's request, including when it redirects.
+                    const response = await route.fetch({ headers, maxRedirects: 0 });
+                    const location = response.headers().location;
+                    if (location && response.status() >= 300 && response.status() < 400) {
+                        try {
+                            assertApprovedUrl(new URL(location, request.url()).href, options.origins);
+                        } catch {
+                            blockedNavigation = true;
+                            await route.abort();
+                            return;
+                        }
+                    }
+                    await route.fulfill({ response });
+                } else {
+                    await route.continue({ headers });
+                }
                 return;
             }
             await route.fallback();
@@ -252,8 +273,15 @@ export async function executeAttempt(
                     continue;
                 }
 
+                const loginField = action.type === "fill" ? environmentLoginField(action.value) : undefined;
+                if (loginField) {
+                    checkPage();
+                    if (!options.environmentLogin) throw new Error("An environment login is required for this step.");
+                    usedEnvironmentLogin = true;
+                }
                 await runAction(page, action, options.origins, options.timeout, {
                     zendeskOAuthToken: options.zendeskOAuthToken,
+                    ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                 });
                 checkPage();
                 result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
@@ -376,10 +404,12 @@ export async function executeAttempt(
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
-                if (await detectLiveTwoFactorInput(page!)) {
-                    throw new ScreenshotWithheld("Screenshot withheld: the attempt ended on a verification challenge.");
-                }
-                screenshot = await capturePage(page!, options.timeout, sensitiveValues);
+                if (usedEnvironmentLogin) {
+                    result.screenshotIssue = "Screenshot withheld for an environment login.";
+                } else if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
+                    result.screenshotIssue = "Screenshot withheld for a verification challenge.";
+                    logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
+                } else screenshot = await capturePage(page!, options.timeout, sensitiveValues);
                 checkPage();
             } catch (error) {
                 screenshot = undefined;
