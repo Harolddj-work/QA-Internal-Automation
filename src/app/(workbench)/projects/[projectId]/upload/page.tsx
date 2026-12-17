@@ -8,6 +8,7 @@ import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
 import { indexCaseOutcomes } from "@/modules/test-cases/services/qa-case-certification";
 import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
+import { projectCaseEnvironmentOptions, projectEnvironmentColumns } from "@/modules/projects/services/project-environment-settings";
 
 export const metadata: Metadata = { title: "Workbook & Test Cases" };
 
@@ -23,8 +24,8 @@ export default async function ProjectUploadPage({
   if (!isValidUuid(projectId)) notFound();
 
   const supabase = await createSupabaseServerClient();
-  const [project, cases, membership, snapshot, latestReview, runCertification] = await Promise.all([
-    supabase.from("projects").select("name").eq("id", projectId).maybeSingle(),
+  const [project, cases, membership, snapshot, latestReview, runCertification, environments] = await Promise.all([
+    supabase.from("projects").select("name,qa_source_base_url").eq("id", projectId).maybeSingle(),
     supabase
       .from("qa_case_library")
       .select("id,case_key,current_version,retired,content")
@@ -42,8 +43,9 @@ export default async function ProjectUploadPage({
       .limit(1)
       .maybeSingle(),
     loadQaCaseCertifications(supabase, projectId),
+    supabase.from("qa_project_environments").select(projectEnvironmentColumns).eq("project_id", projectId).order("name"),
   ]);
-  if (project.error || cases.error || membership.error) {
+  if (project.error || cases.error || membership.error || environments.error) {
     throw new Error("Unable to load the project workbook and test cases.");
   }
   if (!project.data) notFound();
@@ -71,6 +73,8 @@ export default async function ProjectUploadPage({
         initialOutcomes={initialOutcomes}
         certifications={runCertification.certifications}
         certificationsUnavailable={Boolean(runCertification.error)}
+        {...projectCaseEnvironmentOptions(environments.data ?? [])}
+        requiresEnvironment={Boolean(project.data.qa_source_base_url)}
       />
     </PageContainer>
   );

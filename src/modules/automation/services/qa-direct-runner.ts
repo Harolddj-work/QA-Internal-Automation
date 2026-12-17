@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-core";
+import { getSupabaseServerConfig } from "@/config/env";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
 import { materializeZendeskStorageStateFile } from "@/modules/workbooks/services/zendesk-account-session";
@@ -23,6 +24,9 @@ import { createSemanticEvaluator } from "../../../../apps/worker/src/qa/semantic
 import { writeQaWorkbook } from "../../../../apps/worker/src/qa/workbook.ts";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
+import type { TargetEnvironmentMetadata } from "../../../../apps/worker/src/execution/evidence.ts";
+import { applyEnvironmentToSelection, projectEnvironmentRuntime, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
+import { readEnvironmentCredentials } from "../../../../apps/worker/src/qa/project-environment-credentials.ts";
 import { redactSecretValuesInText } from "../../../infrastructure/security/qa-credentials.ts";
 import { hydrateCaseContentsWithVault } from "../../../infrastructure/security/qa-credential-vault.ts";
 import type { QaResultCase } from "../../reviews/services/qa-workflow.ts";
@@ -125,14 +129,14 @@ export async function executeQaRunDirectly(input: {
   interactionId?: string | null;
   allowedOrigins?: string | null;
   zendeskOAuthKey?: string | null;
-}): Promise<DirectQaRunResult> {
+}): Promise<DirectQaRunResult | null> {
   const admin = createSupabaseAdminClient();
   const leaseToken = randomUUID();
   const leaseUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
   const { data: jobRow, error: jobError } = await admin
     .from("qa_jobs")
-    .select("selection")
+    .select("selection,environment,environment_credentials")
     .eq("run_id", input.runId)
     .maybeSingle();
 
@@ -141,17 +145,23 @@ export async function executeQaRunDirectly(input: {
   }
 
   const selection = jobRow.selection as QaCaseSnapshot[];
+  const environment = jobRow.environment as RunEnvironment | null;
 
   // Claim this exact job immediately so no external worker can race it.
-  const { error: claimJobError } = await admin
+  const { data: claim, error: claimJobError } = await admin
     .from("qa_jobs")
     .update({ lease: leaseToken, lease_until: leaseUntil })
     .eq("run_id", input.runId)
-    .is("lease", null);
+    .is("lease", null)
+    .is("result", null)
+    .is("error", null)
+    .select("run_id")
+    .maybeSingle();
 
   if (claimJobError) {
     throw new Error("Unable to start the test run lease.");
   }
+  if (!claim) return null;
 
   await admin
     .from("execution_runs")
@@ -185,10 +195,12 @@ export async function executeQaRunDirectly(input: {
 
     // Hydrate vaulted credentials strictly in memory right before running Playwright.
     // Plaintext secrets are never written back to qa_jobs.selection or qa_jobs.result.
-    const { items: hydratedSelection, secretValues } = await hydrateCaseContentsWithVault(
-      input.projectId,
-      selection,
-    );
+    const credentials = environment
+      ? readEnvironmentCredentials(jobRow.environment_credentials, getSupabaseServerConfig().secretKey, input.projectId, environment)
+      : {};
+    const { items: hydratedSelection, secretValues } = environment
+      ? { items: applyEnvironmentToSelection(selection, environment, credentials.login?.originalUsername), secretValues: [] }
+      : await hydrateCaseContentsWithVault(input.projectId, selection);
 
     const sourceWorkbookPath = path.join(tempDir, "qa-cases.xlsx");
     await writeQaWorkbook(sourceWorkbookPath, hydratedSelection);
@@ -209,11 +221,9 @@ export async function executeQaRunDirectly(input: {
       for (const origin of normalizeOrigins(process.env.QA_ALLOWED_ORIGINS ?? "")) {
         envOrigins.add(origin);
       }
-      for (const origin of normalizeOrigins(input.allowedOrigins ?? "")) {
-        envOrigins.add(origin);
-      }
-      for (const origin of extractOriginsFromSelection(hydratedSelection)) {
-        envOrigins.add(origin);
+      if (!environment) {
+        for (const origin of normalizeOrigins(input.allowedOrigins ?? "")) envOrigins.add(origin);
+        for (const origin of extractOriginsFromSelection(hydratedSelection)) envOrigins.add(origin);
       }
     }
 
@@ -222,7 +232,7 @@ export async function executeQaRunDirectly(input: {
       tempDir,
     );
 
-    const runtimeEnv: NodeJS.ProcessEnv = {
+    const baseRuntimeEnv: NodeJS.ProcessEnv = {
       ...workerEnvDefaults,
       ...process.env,
       QA_ALLOW_REPEAT: "1",
@@ -235,6 +245,7 @@ export async function executeQaRunDirectly(input: {
       ...(input.zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: input.zendeskOAuthKey } : {}),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
     };
+    const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;
 
     // Temporarily expose worker env vars for conversion/AI helpers that read process.env directly
     const restoreKeys: Array<[string, string | undefined]> = [];
@@ -265,6 +276,8 @@ export async function executeQaRunDirectly(input: {
         env: runtimeEnv,
         validation: {
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
+          ...(environment ? { managedEnvironment: true } : {}),
+          ...(credentials.login ? { environmentLogin: credentials.login } : {}),
           ...(semantic ? { semantic } : {}),
         },
       });
@@ -279,6 +292,7 @@ export async function executeQaRunDirectly(input: {
     const rawResults = JSON.parse(await readFile(output.executionResults, "utf8")) as {
       generatedAt: string;
       cases: CaseResult[];
+      environment?: TargetEnvironmentMetadata;
     };
 
     const scrub = (text: string) => redactSecretValuesInText(text, secretValues);
@@ -349,7 +363,7 @@ export async function executeQaRunDirectly(input: {
     const { error: finishError, data: finishOk } = await admin.rpc("qa_finish_job", {
       job: input.runId,
       token: leaseToken,
-      outcome: { counts, cases, generatedAt: rawResults.generatedAt },
+      outcome: { counts, cases, generatedAt: rawResults.generatedAt, ...(rawResults.environment ? { environment: rawResults.environment } : {}) },
       artifact: storedPrefix,
     });
 
