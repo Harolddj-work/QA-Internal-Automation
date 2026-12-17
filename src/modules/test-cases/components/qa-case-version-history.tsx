@@ -181,13 +181,13 @@ export function QaCaseVersionHistory({
             key={row.version}
           >
             <summary className="cursor-pointer font-medium">
-              Version {row.version} · {renderField(content.title)}
+              <span className="inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 align-middle">
+                <span>Version {row.version} · {renderField(content.title)}</span>
+                {certification && (
+                  <QaCaseCertificationLink projectId={projectId} certification={certification} />
+                )}
+              </span>
             </summary>
-            {certification && (
-              <div className="mt-3">
-                <QaCaseCertificationLink projectId={projectId} certification={certification} />
-              </div>
-            )}
             {row.template_source && (
               <p className="mt-2 text-sm text-muted-foreground">
                 Created from {row.template_source.scope === "personal" ? "a personal template" : (
