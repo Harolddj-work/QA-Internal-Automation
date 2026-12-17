@@ -8,6 +8,7 @@ import test from "node:test";
 import ExcelJS from "exceljs";
 import {
     isTransientError,
+    MAX_ATTEMPTS,
     retryBackoffMs,
     shouldRetryAttempt,
 } from "../attempt-policy.js";
@@ -62,7 +63,7 @@ test("EXE-03 classifies transient technical glitches vs non-transient errors acc
     assert.equal(shouldRetryAttempt({ status: "ERROR", transientError: true }, 1), true);
     assert.equal(shouldRetryAttempt({ status: "ERROR", transientError: false }, 1), false);
     assert.equal(shouldRetryAttempt({ status: "FAIL" }, 1), true);
-    assert.equal(shouldRetryAttempt({ status: "FAIL" }, 4), false);
+    assert.equal(shouldRetryAttempt({ status: "FAIL" }, MAX_ATTEMPTS as 3), false);
     assert.equal(shouldRetryAttempt({ status: "PASS" }, 1), false);
     assert.equal(shouldRetryAttempt({ status: "FAIL", runtime: { twoFactorFailed: true } }, 1), false);
     assert.equal(retryBackoffMs(1, 500), 500);
@@ -202,8 +203,8 @@ test("EXE-03 retries transient browser glitches visibly, isolates failures, and 
 
         const [failCase, flakyCase, passCase] = results;
         assert.equal(failCase?.status, "FAIL");
-        assert.equal(failCase?.attempts.length, 4);
-        assert.equal(failCase?.attemptFailureReasons?.length, 4);
+        assert.equal(failCase?.attempts.length, MAX_ATTEMPTS);
+        assert.equal(failCase?.attemptFailureReasons?.length, MAX_ATTEMPTS);
 
         // Transient network error on Attempt 1 visibly retried and passed on Attempt 2.
         assert.equal(flakyCase?.status, "FLAKY");
@@ -221,7 +222,7 @@ test("EXE-03 retries transient browser glitches visibly, isolates failures, and 
 
         // Retry was visibly emitted in the execution progress log.
         assert.ok(
-            progressLog.some((line) => /QA:3.*transient error.*scheduling visible retry 2\/4/i.test(line)),
+            progressLog.some((line) => new RegExp(`QA:3.*transient error.*scheduling visible retry 2/${MAX_ATTEMPTS}`, "i").test(line)),
             `Expected visible retry log entry, got: ${progressLog.join(" || ")}`,
         );
 

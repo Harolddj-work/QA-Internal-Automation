@@ -119,7 +119,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     });
     return { outputWorkbook: output, executionResults: resultPath, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length };
 }
-const AttemptFailureLogSchema = z.object({ attempt: z.literal(ATTEMPT_NUMBERS), status: z.enum(["FAIL", "ERROR"]), reason: z.string().min(1), transient: z.boolean() });
+const AttemptFailureLogSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["FAIL", "ERROR"]), reason: z.string().min(1), transient: z.boolean() });
 const ScreenshotSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), passedAfterRetry: z.boolean().optional(), retryCount: z.number().int().nonnegative().optional(), attemptFailureReasons: z.array(AttemptFailureLogSchema).optional(), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
 export async function writeback(original: string, resultFile: string, output: string): Promise<string> {

@@ -24,7 +24,7 @@ blob-report/
 
 # Worker-generated artifacts
 apps/worker/artifacts/
-
+.postman
 # Logs
 *.log
 npm-debug.log*
@@ -46,3 +46,4 @@ Thumbs.db
 *.key
 *.p12
 *.pfx
+/postman
