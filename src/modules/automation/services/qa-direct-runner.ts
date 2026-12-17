@@ -9,6 +9,7 @@ import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-
 import { getSupabaseServerConfig } from "@/config/env";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
+import { materializeZendeskStorageStateFile } from "@/modules/workbooks/services/zendesk-account-session";
 import {
   registerAutomationInteraction,
   unregisterAutomationInteraction,
@@ -226,6 +227,11 @@ export async function executeQaRunDirectly(input: {
       }
     }
 
+    const zendeskStorageStatePath = await materializeZendeskStorageStateFile(
+      input.userId,
+      tempDir,
+    );
+
     const baseRuntimeEnv: NodeJS.ProcessEnv = {
       ...workerEnvDefaults,
       ...process.env,
@@ -237,6 +243,7 @@ export async function executeQaRunDirectly(input: {
       ...(envOrigins.size ? { QA_ALLOWED_ORIGINS: Array.from(envOrigins).join(",") } : {}),
       ...(input.interactionId ? { QA_INTERACTION_DIR: interactionDir } : {}),
       ...(input.zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: input.zendeskOAuthKey } : {}),
+      ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
     };
     const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;
 

@@ -4,11 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  isDirectZendeskApiCase,
+  isZendeskAgentUrl,
   isZendeskApiUrl,
   isZendeskHost,
+  MissingZendeskAccountSessionError,
   MissingZendeskOAuthError,
+  requiresZendeskAccountSession,
   resolveOAuthPlaceholders,
 } from "../oauth.js";
+import { isTransientError } from "../attempt-policy.js";
 import { classify, type AttemptResult } from "../results.js";
 import {
   caseInvolvesLogin,
@@ -30,6 +35,61 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     assert.equal(isZendeskApiUrl("https://con-blinkcx1.zendesk.com/api/v2/tickets.json"), true);
     assert.equal(isZendeskApiUrl("https://harayabank.zendesk.com/hc/en-us/requests/new"), false);
     assert.equal(isZendeskApiUrl("https://evil-zendesk.com/api/v2/tickets.json"), false);
+    assert.equal(isZendeskAgentUrl("https://con-blinkcx1.zendesk.com/agent/tickets/123"), true);
+    assert.equal(isZendeskAgentUrl("https://harayabank.zendesk.com/hc/en-us/requests/new"), false);
+  });
+
+  it("identifies direct Zendesk API cases so they use logged-in account session instead of OAuth", () => {
+    const directApiCase = {
+      actions: [
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/api/v2/automations/18627462686479.json",
+          description: "Open automation endpoint",
+          sourceStep: "1. Navigate to the URL in Test Data",
+        },
+      ],
+      preCondition: "1. Automation exists\n2. Authenticate using Zendesk Oauth (Admin scope)",
+      sourceTestSteps: "1. Navigate to https://con-blinkcx1.zendesk.com/api/v2/automations/18627462686479.json",
+    };
+
+    assert.equal(isDirectZendeskApiCase(directApiCase), true);
+    assert.equal(requiresZendeskAccountSession(directApiCase), true);
+
+    const helpCenterWithApiVerify = {
+      actions: [
+        {
+          type: "navigate",
+          url: "https://harayabank.zendesk.com/hc/en-us/requests/new",
+          description: "Open Help Center form",
+          sourceStep: "1. Navigate to the URL in Test Data",
+        },
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/api/v2/tickets.json?per_page=1",
+          description: "Verify ticket",
+          sourceStep: "14. Navigate to API URL",
+        },
+      ],
+      preCondition: "Authenticate using Zendesk OAuth",
+    };
+
+    assert.equal(isDirectZendeskApiCase(helpCenterWithApiVerify), false);
+    assert.equal(requiresZendeskAccountSession(helpCenterWithApiVerify), false);
+
+    const agentCase = {
+      actions: [
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/agent/tickets/42",
+          description: "Open ticket in Agent workspace",
+        },
+      ],
+    };
+    assert.equal(isDirectZendeskApiCase(agentCase), false);
+    assert.equal(requiresZendeskAccountSession(agentCase), true);
+
+    assert.equal(isTransientError(new MissingZendeskAccountSessionError()), false);
   });
 
   it("substitutes Zendesk OAuth placeholders and throws cleanly when missing", () => {

@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   AlertCircle,
+  Globe,
   KeyRound,
   LoaderCircle,
   WandSparkles,
@@ -29,6 +30,11 @@ import {
   type ConnectedZendeskOAuth,
 } from "@/modules/workbooks/components/zendesk-oauth-connector";
 import { ZendeskOAuthModal } from "@/modules/workbooks/components/zendesk-oauth-modal";
+import {
+  ZendeskAccountConnector,
+  type SignedInZendeskAccount,
+} from "@/modules/workbooks/components/zendesk-account-connector";
+import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
 import {
   parseBrowserWorkbookFile,
   processParsedWorksheet,
@@ -118,6 +124,25 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
   const [connectedOAuth, setConnectedOAuth] =
     React.useState<ConnectedZendeskOAuth | null>(null);
   const [isOAuthModalOpen, setIsOAuthModalOpen] = React.useState(false);
+  const [zendeskAccountSession, setZendeskAccountSession] =
+    React.useState<SignedInZendeskAccount | null>(null);
+  const [isAccountModalOpen, setIsAccountModalOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    fetch("/api/zendesk-session", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: SignedInZendeskAccount | { signedIn: false } | null) => {
+        if (!active) return;
+        if (data && data.signedIn === true) {
+          setZendeskAccountSession(data);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
   const [activeInteractionId, setActiveInteractionId] = React.useState<string | null>(null);
   const [activeTwoFactorChallenge, setActiveTwoFactorChallenge] =
     React.useState<AutomationTwoFactorChallenge | null>(null);
@@ -289,6 +314,10 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
 
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
+    if (authRequirements.requiresZendeskAccountLogin && !zendeskAccountSession) {
+      setIsAccountModalOpen(true);
+      return;
+    }
     if (
       authRequirements.requiresZendeskOAuth
       && !connectedOAuth
@@ -302,7 +331,9 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     selectedFile,
     isAutomating,
     isConverting,
+    authRequirements.requiresZendeskAccountLogin,
     authRequirements.requiresZendeskOAuth,
+    zendeskAccountSession,
     connectedOAuth,
     zendeskOAuthKey,
     executeAutomation,
@@ -648,6 +679,29 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         </div>
       ) : null}
 
+      {authRequirements.requiresZendeskAccountLogin || zendeskAccountSession ? (
+        <Card>
+          <CardContent className="space-y-3 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Globe className="h-4 w-4 text-[var(--gold-primary)]" aria-hidden="true" />
+                Zendesk Account Sign-In (API Test Cases)
+              </div>
+              <Badge variant={zendeskAccountSession ? "emerald" : "gold"}>
+                {zendeskAccountSession ? "Signed in" : "API calls detected — OAuth not used"}
+              </Badge>
+            </div>
+            <ZendeskAccountConnector
+              idPrefix="zendesk-account-inline"
+              detectedSubdomain={authRequirements.zendeskApiSubdomain ?? authRequirements.zendeskSubdomain}
+              accountSession={zendeskAccountSession}
+              disabled={isAutomating}
+              onSessionChange={setZendeskAccountSession}
+            />
+          </CardContent>
+        </Card>
+      ) : null}
+
       {authRequirements.requiresZendeskOAuth ? (
         <Card>
           <CardContent className="space-y-3 p-5">
@@ -683,6 +737,27 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
           </CardContent>
         </Card>
       ) : null}
+
+      <ZendeskAccountModal
+        open={isAccountModalOpen}
+        detectedSubdomain={authRequirements.zendeskApiSubdomain ?? authRequirements.zendeskSubdomain}
+        accountSession={zendeskAccountSession}
+        apiCallSignals={authRequirements.apiCallSignals}
+        onSessionChange={setZendeskAccountSession}
+        onCancel={() => setIsAccountModalOpen(false)}
+        onConfirm={() => {
+          setIsAccountModalOpen(false);
+          if (
+            authRequirements.requiresZendeskOAuth
+            && !connectedOAuth
+            && !zendeskOAuthKey.trim()
+          ) {
+            setIsOAuthModalOpen(true);
+            return;
+          }
+          void executeAutomation();
+        }}
+      />
 
       <ZendeskOAuthModal
         open={isOAuthModalOpen}

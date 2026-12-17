@@ -16,6 +16,8 @@ export function isAttemptNumber(value: unknown): value is AttemptNumber {
 const NON_TRANSIENT_PATTERNS = [
     /2fa verification/i,
     /zendesk oauth/i,
+    /signed-in zendesk account/i,
+    /zendesk api returned http (?:401|403)|html login page instead of json/i,
     /approved-origin policy/i,
     /outside the configured|unapproved|unauthorized/i,
     /multiple (?:browser )?pages are not supported/i,
