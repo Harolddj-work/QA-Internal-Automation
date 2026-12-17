@@ -1,4 +1,4 @@
-import { capturePage, saveScreenshot, retainScreenshots } from "./screenshots.js";
+import { capturePage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import {
     ATTEMPT_NUMBERS,
     DEFAULT_RETRY_DELAY_MS,
@@ -44,6 +44,7 @@ export interface RunnerOptions {
     captureText: boolean;
     allowRepeat: boolean;
     screenshotDirectory?: string;
+    evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
     interactionDirectory?: string;
     twoFactorTimeoutMs?: number;
@@ -151,11 +152,12 @@ export async function executeAttempt(
     let blockedNavigation = false;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
-    const sensitiveValues: string[] = options.zendeskOAuthToken ? [options.zendeskOAuthToken] : [];
+    const sensitiveValues = [...(options.evidenceSecrets ?? [])];
+    if (options.zendeskOAuthToken) sensitiveValues.push(options.zendeskOAuthToken);
     for (const action of item.actions) {
         if (action.type === "fill" && typeof action.value === "string" && action.value.trim()) {
             const hint = `${action.description ?? ""} ${action.sourceStep ?? ""} ${JSON.stringify(action.locator ?? "")}`;
-            if (/(?:password|passwd|pwd|secret|token|otp|passcode|pin|api.?key)/i.test(hint)) {
+            if (/(?:password|passwd|pwd|secret|token|otp|passcode|\bpin\b|api.?key|username|e.?mail)/i.test(hint)) {
                 sensitiveValues.push(action.value);
             }
         }
@@ -365,7 +367,7 @@ export async function executeAttempt(
         }
     }
     finally {
-        let screenshot: Buffer | undefined;
+        let screenshot: Awaited<ReturnType<typeof capturePage>> | undefined;
         if (page && !page.isClosed() && !crashed) {
             const origin = sanitizeOrigin(page.url());
             if (origin) result.pageOrigin = origin;
@@ -374,14 +376,20 @@ export async function executeAttempt(
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
-                if (validation && (suppliedTwoFactor || await detectLiveTwoFactorInput(page!))) {
-                    result.screenshotIssue = "Screenshot withheld for a verification challenge.";
-                    logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
-                } else screenshot = await capturePage(page!, options.timeout);
+                if (await detectLiveTwoFactorInput(page!)) {
+                    throw new ScreenshotWithheld("Screenshot withheld: the attempt ended on a verification challenge.");
+                }
+                screenshot = await capturePage(page!, options.timeout, sensitiveValues);
                 checkPage();
-            } catch {
+            } catch (error) {
                 screenshot = undefined;
-                result.screenshotIssue = "Screenshot unavailable: page invalid, closed, or capture failed.";
+                result.screenshotIssue = error instanceof ScreenshotWithheld ? error.message
+                    : !page ? "Screenshot unavailable: the browser page was never opened."
+                        : page.isClosed() || crashed ? "Screenshot unavailable: the browser page closed or crashed."
+                            : blockedNavigation ? "Screenshot withheld: the page navigation was blocked."
+                                : options.signal?.aborted ? "Screenshot unavailable: execution was cancelled."
+                                    : errorKind(error).startsWith("Operation timed out") ? "Screenshot unavailable: capture timed out."
+                                        : "Screenshot unavailable: browser evidence could not be captured.";
                 logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
             }
         }
@@ -395,7 +403,7 @@ export async function executeAttempt(
                 logCollector.push("error", "runner", "Browser context cleanup failed.");
             }
         if (screenshot && options.screenshotDirectory) {
-            try { result.screenshot = await saveScreenshot(options.screenshotDirectory, result, screenshot); }
+            try { result.screenshot = await saveScreenshot(options.screenshotDirectory, result, screenshot.bytes, screenshot.maskedCategories); }
             catch {
                 result.screenshotIssue = "Screenshot could not be saved.";
                 logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
@@ -462,7 +470,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 targetOrigin: caseOrigin,
             };
             const caseExpected = options.caseValidation?.get(item.testCaseId)?.expected ?? null;
-            const evidenceContext = { expectedOutput: caseExpected, metadata: caseMetadata };
+            const evidenceContext = { expectedOutput: caseExpected, metadata: caseMetadata, sensitiveValues: options.evidenceSecrets ?? [] };
             const caseNumber = caseIdx + 1;
             const totalCases = items.length;
             const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
@@ -498,6 +506,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                             runtime: {},
                             errors: [launchError],
                             failureReason: launchError,
+                            screenshotIssue: "Screenshot unavailable: Chromium could not relaunch for the final attempt.",
                         });
                         break;
                     }
@@ -557,12 +566,13 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 const summary = summarize(item, attempts, evidenceContext);
                 if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
                 if (options.screenshotDirectory) {
-                    await retainScreenshots(options.screenshotDirectory, summary, Boolean(options.caseValidation));
+                    await retainScreenshots(options.screenshotDirectory, summary);
                     const refreshedEvidence = buildFailureEvidence({
                         item,
                         result: summary,
                         expectedOutput: evidenceContext.expectedOutput,
                         metadata: evidenceContext.metadata,
+                        sensitiveValues: evidenceContext.sensitiveValues,
                     });
                     if (refreshedEvidence) summary.failureEvidence = refreshedEvidence;
                 }
@@ -603,8 +613,10 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     runtime: { isolatedCaseError: true },
                     errors: [isolatedReason],
                     failureReason: isolatedReason,
+                    ...(options.screenshotDirectory ? { screenshotIssue: "Screenshot unavailable: " + isolatedReason } : {}),
                 };
                 const isolatedSummary = summarize(item, [isolatedAttempt], evidenceContext);
+                if (isolatedAttempt.screenshotIssue) isolatedSummary.screenshotWarnings = [isolatedAttempt.screenshotIssue];
                 results.push(isolatedSummary);
                 progress(`${item.sourceSheet}:${item.sourceRow} isolated unexpected failure (${isolatedReason}); continuing remaining test cases.`);
                 await writeWorkflowProgress(options.interactionDirectory, {

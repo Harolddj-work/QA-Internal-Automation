@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
+import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   prepareCaseWorkbook,
   prepareCaseWorkbookFromExcel,
@@ -197,6 +199,27 @@ describe("Test case templates", () => {
       }
     }
   });
+});
+
+it("imports Excel notes stored at absolute OOXML targets without dropping the notes", async () => {
+  const workbook = await readWorkbook(Buffer.from(await buildSampleWorkbookBuffer()));
+  workbook.worksheets[0]!.getCell("B2").note = "Keep this note.";
+  const zip = await JSZip.loadAsync(Buffer.from(await workbook.xlsx.writeBuffer()));
+  const relsPath = "xl/worksheets/_rels/sheet1.xml.rels";
+  const rels = await zip.file(relsPath)!.async("string");
+  zip.file("xl/comments/comment1.xml", await zip.file("xl/comments1.xml")!.async("nodebuffer"));
+  zip.file("xl/drawings/commentsDrawing1.vml", await zip.file("xl/drawings/vmlDrawing1.vml")!.async("nodebuffer"));
+  zip.remove("xl/comments1.xml");
+  zip.remove("xl/drawings/vmlDrawing1.vml");
+  zip.file(relsPath, rels
+    .replace("../comments1.xml", "/xl/comments/comment1.xml")
+    .replace("../drawings/vmlDrawing1.vml", "/xl/drawings/commentsDrawing1.vml"));
+  const bytes = await zip.generateAsync({ type: "nodebuffer" });
+
+  const imported = await prepareCaseWorkbookFromExcel(bytes, "Notes.xlsx", bytes.byteLength);
+  assert.ok(imported.cases.length > 0);
+  const reopened = await readWorkbook(bytes);
+  assert.equal(reopened.worksheets[0]!.getCell("B2").note, "Keep this note.");
 });
 
 async function buildSampleWorkbookBuffer(): Promise<Uint8Array> {

@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { readScreenshot } from "../screenshots.js";
+import { capturePage, readScreenshot, ScreenshotWithheld } from "../screenshots.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium, type Browser } from "playwright";
@@ -69,6 +69,37 @@ test("the runner stops after a pass and caps a persistent failure at three attem
     } finally {
         await new Promise<void>((resolve) => fixture.close(() => resolve()));
         await fs.rm(directory, { recursive: true, force: true });
+    }
+});
+
+test("masks visible credential values in the final image while leaving a blank login form visible", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage({ viewport: { width: 480, height: 300 } });
+        await page.setContent('<input type="email"><input type="password">');
+        assert.deepEqual((await capturePage(page, 10000)).maskedCategories, []);
+
+        const password = "fixture-screenshot-secret";
+        await page.setContent('<input id="password" type="password" style="position:absolute;left:20px;top:20px;width:100px;height:24px">' +
+            '<p id="echo" style="position:absolute;left:20px;top:70px;width:300px;height:24px"><span>fixture-screenshot-</span><span>secret</span></p>');
+        await page.locator("#password").fill(password);
+        const evidence = await capturePage(page, 10000, [password]);
+        assert.deepEqual(new Set(evidence.maskedCategories), new Set(["Password", "Credential"]));
+        const pixels = await page.evaluate(
+            "new Promise(resolve => {const img = new Image(); img.onload = () => {" +
+            "const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;" +
+            "const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);" +
+            "resolve(['#password','#echo'].map(selector => { const r = document.querySelector(selector).getBoundingClientRect();" +
+            "return Array.from(ctx.getImageData(Math.floor(r.left + 5), Math.floor(r.top + 5), 1, 1).data); }));" +
+            "}; img.src = 'data:image/png;base64," + evidence.bytes.toString("base64") + "';})",
+        );
+        assert.deepEqual(pixels, [[255, 0, 255, 255], [255, 0, 255, 255]]);
+        await page.setContent("<h1>Signed in</h1>");
+        assert.deepEqual((await capturePage(page, 10000, [password])).maskedCategories, []);
+        await page.setContent('<canvas width="100" height="100"></canvas>');
+        await assert.rejects(capturePage(page, 10000, [password]), ScreenshotWithheld);
+    } finally {
+        await browser.close();
     }
 });
 

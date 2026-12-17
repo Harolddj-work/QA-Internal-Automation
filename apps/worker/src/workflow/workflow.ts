@@ -1,14 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../conversion/schemas/instruction.schema.js";
 import { processWorkbook } from "../pipeline/processWorkbook.js";
-import { applyResults, embedScreenshots, prepareWorkbook, saveWorkbook, type PreparedWorkbook } from "../excel-update/update.js";
+import { applyResults, embedScreenshots, maskWorkbookEvidence, prepareWorkbook, saveWorkbook, workbookEvidenceSecrets, type PreparedWorkbook } from "../excel-update/update.js";
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
 import { MAX_RECORDED_ATTEMPTS, RECORDED_ATTEMPT_NUMBERS } from "../execution/attempt-policy.js";
 import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } from "../execution/results.js";
-import { evaluateEvidenceCoverage, resolveTargetMetadata } from "../execution/evidence.ts";
+import { evaluateEvidenceCoverage, redactEvidenceValue, resolveTargetMetadata } from "../execution/evidence.ts";
+import { screenshotMaskCategories } from "../execution/screenshots.js";
 import { writeWorkflowProgress } from "./progress.js";
 import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -49,12 +51,12 @@ function validateHandoff(prepared: PreparedWorkbook, pipeline: Pipeline, plans: 
             throw new Error("Instruction source context differs from pipeline; reconversion is required.");
     }
 }
-async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv, validation: WorkflowInput["validation"]) {
+async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv, validation: WorkflowInput["validation"], evidenceSecrets: readonly string[]) {
     validateHandoff(prepared, pipeline, plans, report); // No browser actions before all row checks pass.
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ...validation };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ...validation, evidenceSecrets };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -108,7 +110,8 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
             ? row => (row.passedAfterRetry === true ? "Passed after retry" : outcomeLabels[qaOutcome(row)])
             : undefined,
     );
-    await embedScreenshots(prepared, results, screenshotDirectory, Boolean(validation));
+    await embedScreenshots(prepared, results, screenshotDirectory);
+    maskWorkbookEvidence(prepared, evidenceSecrets);
     await saveWorkbook(prepared, output);
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "completed",
@@ -120,7 +123,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     return { outputWorkbook: output, executionResults: resultPath, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length };
 }
 const AttemptFailureLogSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["FAIL", "ERROR"]), reason: z.string().min(1), transient: z.boolean() });
-const ScreenshotSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+const ScreenshotSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/), maskedCategories: z.array(z.enum(screenshotMaskCategories)).optional() });
 const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), passedAfterRetry: z.boolean().optional(), retryCount: z.number().int().nonnegative().optional(), attemptFailureReasons: z.array(AttemptFailureLogSchema).optional(), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
 export async function writeback(original: string, resultFile: string, output: string): Promise<string> {
     if (path.extname(original).toLowerCase() !== ".xlsx" || path.extname(output).toLowerCase() !== ".xlsx")
@@ -132,6 +135,7 @@ export async function writeback(original: string, resultFile: string, output: st
     const prepared = await prepareWorkbook(source);
     applyResults(prepared, result.cases);
     await embedScreenshots(prepared, result.cases, path.join(path.dirname(path.resolve(resultFile)), "screenshots"));
+    maskWorkbookEvidence(prepared, workbookEvidenceSecrets(prepared));
     await saveWorkbook(prepared, path.resolve(output));
     return path.resolve(output);
 }
@@ -146,6 +150,7 @@ export interface WorkflowInput {
     };
 
     progress?: (message: string) => void;
+    evidenceSecrets?: readonly string[];
     env?: NodeJS.ProcessEnv;
     validation?: {
         caseValidation: ReadonlyMap<string, QaCaseContent>;
@@ -155,16 +160,36 @@ export interface WorkflowInput {
 }
 
 export async function runWorkflow(input: WorkflowInput) {
-    const { original, existing, env = process.env } = input;
-    const progress = input.progress ?? (() => { });
+    const { original, env = process.env } = input;
     if (path.extname(original).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");
     const root = path.resolve(input.outputDir ?? "artifacts/workflow");
     await fs.mkdir(root, { recursive: true });
     const dir = await fs.mkdtemp(path.join(root, "run-"));
     const base = path.basename(original, path.extname(original));
-    const snapshot = path.join(dir, `${base}.original.xlsx`);
-    await fs.copyFile(path.resolve(original), snapshot, fs.constants.COPYFILE_EXCL);
+    const staging = await fs.mkdtemp(path.join(os.tmpdir(), "qa-workflow-input-"));
+    try {
+        const stagedSnapshot = path.join(staging, `${base}.original.xlsx`);
+        await fs.copyFile(path.resolve(original), stagedSnapshot, fs.constants.COPYFILE_EXCL);
+        const prepared = await prepareWorkbook(stagedSnapshot);
+        const evidenceSecrets = [...new Set([
+            ...(input.evidenceSecrets ?? []), ...workbookEvidenceSecrets(prepared), env.QA_ZENDESK_OAUTH_TOKEN?.trim() ?? "",
+        ].filter(value => value.length > 0))];
+        const workDir = evidenceSecrets.length ? staging : dir;
+        const snapshot = path.join(workDir, path.basename(stagedSnapshot));
+        if (workDir === dir) await fs.copyFile(stagedSnapshot, snapshot, fs.constants.COPYFILE_EXCL);
+        return await runPreparedWorkflow(input, prepared, env, dir, workDir, snapshot, base, evidenceSecrets);
+    } finally {
+        await fs.rm(staging, { recursive: true, force: true });
+    }
+}
+
+async function runPreparedWorkflow(
+    input: WorkflowInput, prepared: PreparedWorkbook, env: NodeJS.ProcessEnv, dir: string, workDir: string,
+    snapshot: string, base: string, evidenceSecrets: readonly string[],
+) {
+    const { existing } = input;
+    const progress = (message: string) => input.progress?.(redactEvidenceValue(message, evidenceSecrets));
     const sourceSha256 = await hash(snapshot);
     progress(`Run directory: ${dir}`);
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
@@ -174,13 +199,12 @@ export async function runWorkflow(input: WorkflowInput) {
         detail: "Reading and normalizing Excel workbook...",
         percent: 8,
     });
-    const prepared = await prepareWorkbook(snapshot);
     let pipeline: Pipeline;
     let plans: InstructionCase[] = [];
     let report: Report;
     if (!existing) {
-        const summary = await processWorkbook(snapshot, path.join(dir, `${base}.pipeline.xlsx`));
-        await writeJson(path.join(dir, `${base}.pipeline.json`), summary);
+        const summary = await processWorkbook(snapshot, path.join(workDir, `${base}.pipeline.xlsx`));
+        await writeJson(path.join(workDir, `${base}.pipeline.json`), summary);
         pipeline = PipelineInputSchema.parse(summary);
         const conversionInput = input.validation ? { ...summary, cases: summary.cases.filter(item => !input.validation?.caseValidation.get(item.testCaseId)?.skipReason) } : summary;
         const readyCount = conversionInput.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
@@ -204,15 +228,15 @@ export async function runWorkflow(input: WorkflowInput) {
                     void writeWorkflowProgress(interactionDirectory, {
                         phase: "conversion",
                         phaseLabel: "Instruction Conversion",
-                        detail: message,
+                        detail: redactEvidenceValue(message, evidenceSecrets),
                         percent: pct,
                         currentCaseIndex: current,
                         totalCases: total,
-                        currentTestCaseId: match[3],
+                        currentTestCaseId: redactEvidenceValue(match[3] ?? "", evidenceSecrets),
                     });
                 }
             });
-            const outputs = await writeConversionOutputs(dir, base, converted.instructions, converted.report);
+            const outputs = await writeConversionOutputs(workDir, base, converted.instructions, converted.report);
             plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
             report = ReportSchema.parse(await readJson(outputs.reportFile));
         }
@@ -225,5 +249,5 @@ export async function runWorkflow(input: WorkflowInput) {
         plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
-    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation);
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation, evidenceSecrets);
 }

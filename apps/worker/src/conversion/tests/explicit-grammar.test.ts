@@ -50,6 +50,24 @@ test("selector parser accepts real selectors and rejects prose", () => {
   assert.equal(parseSelector("the Login button"), null);
   assert.equal(parseSelector("account reference field"), null);
   assert.equal(parseSelector("button"), null);
+  assert.deepEqual(parseSelector("#start button"), { strategy: "css", value: "#start button" });
+  assert.deepEqual(parseSelector(".example > h3"), { strategy: "css", value: ".example > h3" });
+  assert.equal(parseSelector("#start button text"), null);
+});
+
+test("legacy conversion keeps a CSS descendant click instead of interpreting it as a button name", async () => {
+  const result = await convertPipelineData({
+    cases: [webCase("DESCENDANT-CLICK", {
+      testData: "",
+      testSteps: ["1. Navigate to https://example.test/loading", "2. Click #start button"].join("\n"),
+      expectedOutput: "#finish is visible",
+    })],
+  }, undefined, undefined, undefined, { deterministicOnly: true, browserMode: "legacy" });
+  const plan = result.instructions[0];
+  assert.equal(plan?.status, "READY");
+  const click = plan?.actions[1];
+  assert.ok(click?.type === "click");
+  assert.deepEqual(click.locator, { strategy: "css", value: "#start button" });
 });
 
 test("explicit-selector browser cases are READY with zero AI calls", async () => {

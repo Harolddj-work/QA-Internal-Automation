@@ -40,7 +40,7 @@ export function WorkflowScreenshotGallery({
           : "grid max-w-3xl gap-3 sm:grid-cols-2"
       }
     >
-      {screenshots.map(({ url, attempt, status }) => {
+      {screenshots.map(({ url, attempt, status, maskedCategories }) => {
         const isUnavailable = failedUrls.has(url);
 
         if (isUnavailable) {
@@ -94,6 +94,7 @@ export function WorkflowScreenshotGallery({
                   </span>
                   <span className="block border-t border-[var(--border-subtle)]/70 px-2.5 py-1.5 text-xs text-[var(--text-secondary)]">
                     Attempt {attempt} · {status}
+                    {maskedCategories?.length ? ` · Masked ${maskedCategories.join(", ")}` : ""}
                   </span>
                 </button>
               </DialogTrigger>

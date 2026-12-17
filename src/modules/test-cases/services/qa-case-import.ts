@@ -1,4 +1,4 @@
-import ExcelJS from "exceljs";
+import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   extractWorksheetCases,
   findHeaderMap,
@@ -319,8 +319,7 @@ export async function prepareCaseWorkbookFromExcel(
       ? options.sheetName.trim()
       : null;
 
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer as unknown as Parameters<ExcelJS.Xlsx["load"]>[0]);
+  const workbook = await readWorkbook(buffer);
 
   const availableSheets = workbook.worksheets
     .map((sheet) => sheet.name)

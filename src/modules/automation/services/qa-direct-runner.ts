@@ -253,6 +253,7 @@ export async function executeQaRunDirectly(input: {
       output = await runWorkflow({
         original: sourceWorkbookPath,
         outputDir: artifactRoot,
+        evidenceSecrets: secretValues,
         progress: console.log,
         env: runtimeEnv,
         validation: {

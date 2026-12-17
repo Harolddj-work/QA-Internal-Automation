@@ -1,5 +1,4 @@
 import type { AttemptNumber } from "./attempt-policy.ts";
-import { safeObservation } from "../qa/matching.ts";
 import type { AttemptResult, CaseResult, SourceIdentity } from "./results.ts";
 
 export type LogLevel = "info" | "warn" | "error";
@@ -75,7 +74,7 @@ export const MAX_LOG_MESSAGE_LENGTH = 400;
 export const MAX_EXCERPT_LENGTH = 800;
 
 const SENSITIVE_KEY_VALUE_REGEX =
-    /((?:["']?(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|api_key|apikey|token|otp|passcode|pin|authorization)["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+    /((?:["']?(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|api_key|apikey|token|otp|passcode|pin|authorization)["']?)\s*[:=]\s*)(?:\[redacted\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
 
 const BASIC_AUTH_REGEX = /\bBasic\s+[A-Za-z0-9+/=]{6,}/gi;
 const URL_CREDENTIALS_REGEX = /(https?:\/\/)([^:@\s/]+:[^@\s/]+)@/gi;
@@ -83,25 +82,42 @@ const QUERY_SECRET_REGEX =
     /([?&](?:token|access_token|id_token|refresh_token|code|otp|password|passwd|secret|client_secret|api_key|apikey|auth|session)=)[^&#\s]*/gi;
 const VAULT_TOKEN_REGEX = /\bVAULT_CRED_[A-Za-z0-9_-]+\b/g;
 
+export function collectEvidenceSecrets(value: string): string[] {
+    const matches = [
+        ...value.matchAll(/\b(?:password|passcode|secret|(?:api|access|refresh|auth)[ _-]?(?:key|token)|otp|pin)\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\r\n,;}]+))/gi),
+        ...value.matchAll(/\bfill\s+[^:\r\n]*?(?:password|passcode|secret|token|otp|pin)[^\r\n]*?\s+with\s+(?:"([^"]+)"|'([^']+)'|([^\r\n]+))/gi),
+        ...value.matchAll(/\b(?:Bearer|Basic)\s+([\w.+/~=-]{6,})/gi),
+        ...value.matchAll(/https?:\/\/[^:@\s/]+:([^@\s/]+)@/gi),
+        ...value.matchAll(/[?&](?:token|access_token|id_token|refresh_token|otp|password|secret|client_secret|api_key|session)=([^&#\s]+)/gi),
+    ];
+    return matches.flatMap(match => {
+        const candidate = match.slice(1).find(part => part !== undefined)?.trim();
+        return candidate && !candidate.startsWith("{{") && candidate !== "[redacted]"
+            && !/from Test Data[.]?$/i.test(candidate) ? [candidate] : [];
+    });
+}
+
+export function redactEvidenceValue(value: string, sensitiveValues: readonly string[] = []): string {
+    let text = value;
+    for (const secret of [...sensitiveValues].sort((a, b) => b.length - a.length)) {
+        if (secret) text = text.split(secret).join("[redacted]");
+    }
+    return text
+        .replace(URL_CREDENTIALS_REGEX, "$1[redacted]@")
+        .replace(/\bBearer\s+[\w.+/~=-]{6,}/gi, "Bearer [redacted]")
+        .replace(BASIC_AUTH_REGEX, "Basic [redacted]")
+        .replace(QUERY_SECRET_REGEX, "$1[redacted]")
+        .replace(SENSITIVE_KEY_VALUE_REGEX, "$1[redacted]")
+        .replace(VAULT_TOKEN_REGEX, "[redacted]");
+}
+
 export function redactEvidenceText(
     value: string,
     sensitiveValues: readonly string[] = [],
     maxLength: number = MAX_LOG_MESSAGE_LENGTH,
 ): string {
     if (!value) return "";
-    // Apply existing matching.ts redaction first, then layer structured log/URL/KV redaction.
-    let text = safeObservation(value.slice(0, Math.max(maxLength * 2, 1000)), sensitiveValues);
-    for (const secret of sensitiveValues) {
-        if (secret && secret.length >= 2) {
-            text = text.split(secret).join("[redacted]");
-        }
-    }
-    text = text
-        .replace(URL_CREDENTIALS_REGEX, "$1[redacted]@")
-        .replace(BASIC_AUTH_REGEX, "Basic [redacted]")
-        .replace(QUERY_SECRET_REGEX, "$1[redacted]")
-        .replace(SENSITIVE_KEY_VALUE_REGEX, "$1[redacted]")
-        .replace(VAULT_TOKEN_REGEX, "[redacted]");
+    const text = redactEvidenceValue(value, sensitiveValues);
     if (text.length > maxLength) {
         return `${text.slice(0, Math.max(0, maxLength - 3))}...`;
     }
@@ -264,7 +280,7 @@ export function buildFailureEvidence(input: BuildFailureEvidenceInput): FailureE
 
     const screenshotFilenames = (result.screenshots ?? []).map((s) => s.filename);
     const captureErrors: string[] = [];
-    if (primaryAttempt?.screenshotIssue) {
+    if (!result.screenshotWarnings?.length && primaryAttempt?.screenshotIssue) {
         captureErrors.push(redactEvidenceText(primaryAttempt.screenshotIssue, sensitiveValues));
     }
     for (const warning of result.screenshotWarnings ?? []) {

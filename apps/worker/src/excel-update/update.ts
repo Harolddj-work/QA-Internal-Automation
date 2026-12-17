@@ -1,4 +1,6 @@
 import { pngDimensions, readScreenshot, type ScreenshotEvidence } from "../execution/screenshots.js";
+import { readWorkbook } from "../pipeline/readWorkbook.js";
+import { collectEvidenceSecrets, redactEvidenceValue } from "../execution/evidence.js";
 import { MAX_RECORDED_ATTEMPTS } from "../execution/attempt-policy.js";
 import ExcelJS from "exceljs";
 import fs from "node:fs/promises";
@@ -51,8 +53,7 @@ export interface PreparedWorkbook {
     columns: Map<string, OutputColumns>;
 }
 export async function prepareWorkbook(input: string): Promise<PreparedWorkbook> {
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.readFile(input);
+    const workbook = await readWorkbook(await fs.readFile(input));
     const columns = new Map<string, OutputColumns>();
     const cases: NormalizedTestCase[] = [];
     for (const sheet of workbook.worksheets) {
@@ -125,6 +126,32 @@ export function applyResults(prepared: PreparedWorkbook, results: readonly Workb
         put(cols.remarks, [result.remarks ? `QA automation: ${result.remarks}` : "", previous].filter(Boolean).join("\n"));
     }
 }
+export function workbookEvidenceSecrets(prepared: PreparedWorkbook): string[] {
+    const secrets = new Set<string>();
+    prepared.workbook.eachSheet(sheet => sheet.eachRow(row => row.eachCell(cell => {
+        for (const value of collectEvidenceSecrets(cell.text)) secrets.add(value);
+    })));
+    return [...secrets];
+}
+
+export function maskWorkbookEvidence(prepared: PreparedWorkbook, sensitiveValues: readonly string[]): void {
+    function containsSensitiveText(value: unknown): boolean {
+        if (typeof value === "string" || typeof value === "number") {
+            return redactEvidenceValue(String(value), sensitiveValues) !== String(value);
+        }
+        return value !== null && typeof value === "object" && !(value instanceof Date)
+            && Object.values(value).some(containsSensitiveText);
+    }
+
+    prepared.workbook.eachSheet(sheet => sheet.eachRow(row => row.eachCell(cell => {
+        if (cell.master !== cell) return;
+        const text = cell.text;
+        const masked = redactEvidenceValue(text, sensitiveValues);
+        if (masked !== text || containsSensitiveText(cell.value)) cell.value = masked;
+        if (cell.note && containsSensitiveText(cell.note)) cell.note = "[redacted]";
+    })));
+}
+
 export async function saveWorkbook(prepared: PreparedWorkbook, output: string): Promise<void> {
     // Stage beside destination and publish with exclusive copy; never overwrite the source or previous result.
     const temporary = `${output}.${randomUUID()}.tmp`;
@@ -139,7 +166,7 @@ export async function saveWorkbook(prepared: PreparedWorkbook, output: string): 
 
 // Images are embedded in the workbook, not external Excel hyperlinks. Existing result
 // mutation stays synchronous; both workflow entry points call this before publishing.
-export async function embedScreenshots(prepared: PreparedWorkbook, results: readonly Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "screenshots" | "screenshotWarnings">[], directory: string, keepAttempts = false): Promise<void> {
+export async function embedScreenshots(prepared: PreparedWorkbook, results: readonly Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "screenshots" | "screenshotWarnings" | "remarks">[], directory: string, keepAttempts = false): Promise<void> {
     const bySource = indexBySource(results);
     if (bySource.size !== prepared.cases.length || prepared.cases.some(c => !bySource.has(sourceKey(c)))) throw new Error("Screenshot rows do not match workbook.");
     for (const original of prepared.cases) {
@@ -153,15 +180,17 @@ export async function embedScreenshots(prepared: PreparedWorkbook, results: read
         const col = prepared.columns.get(original.sourceSheet)!.screenshots;
         const row = sheet.getRow(original.sourceRow), cell = row.getCell(col);
         if (result.disposition !== "EXECUTED" || !images.length) {
-            cell.value = result.disposition !== "EXECUTED" ? "Not executed — no new screenshot." : "Screenshot unavailable — see remarks / execution results.";
+            cell.value = result.disposition !== "EXECUTED"
+                ? `Not executed — no new screenshot. ${result.remarks}`.trim()
+                : result.screenshotWarnings?.join("\n") || "Screenshot unavailable — see remarks / execution results.";
             cell.alignment = { ...cell.alignment, wrapText: true, vertical: "top" };
             continue;
         }
         // A wide column and vertically stacked thumbnails keep each test on its own row.
         sheet.getColumn(col).width = Math.max(sheet.getColumn(col).width ?? 0, 64);
         sheet.getColumn(col).hidden = false;
-        const labels = images.map(i => `Attempt ${i.attempt}: ${i.status}`).join(" | ");
-        cell.value = `${original.testCaseId.slice(0, 80)}\n${labels}${result.screenshotWarnings?.length ? " | See remarks" : ""}`;
+        const labels = images.map(i => `Attempt ${i.attempt}: ${i.status}${i.maskedCategories?.length ? ` (masked: ${i.maskedCategories.join(", ")})` : ""}`).join(" | ");
+        cell.value = [original.testCaseId.slice(0, 80), labels, ...(result.screenshotWarnings ?? [])].join("\n");
         cell.alignment = { ...cell.alignment, wrapText: true, vertical: "top", horizontal: "left", shrinkToFit: false };
         cell.font = { name: "Calibri", size: 10 };
         // Use shorter thumbnails for four attempts to stay within Excel's row height limit.

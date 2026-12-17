@@ -14,6 +14,34 @@ import { runWorkflow } from "../../workflow/workflow.ts";
 import { runBrowserCases, type InstructionCase } from "../runner.ts";
 import type { CaseResult } from "../results.ts";
 
+test("results workbooks redact credentials while the source workbook keeps its input", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "qa-export-redaction-"));
+    try {
+        const marker = "synthetic-workbook-password";
+        const content: QaCaseContent = {
+            title: "Verify login", precondition: "Open a browser", testData: "Password: " + marker,
+            steps: "Navigate to https://example.test/login", expected: "Page loads",
+            method: "exact", assertionMethods: {}, draft: false, skipReason: "Offline evidence test",
+        };
+        const original = path.join(directory, "source.xlsx");
+        await writeQaWorkbook(original, [{ caseId: "QA-1", key: "QA-1", version: 1, content }]);
+        const workflow = await runWorkflow({
+            original, outputDir: directory, env: {},
+            validation: { caseValidation: new Map([["QA-1", content]]) },
+        });
+        const exported = new ExcelJS.Workbook();
+        const input = new ExcelJS.Workbook();
+        await exported.xlsx.readFile(workflow.outputWorkbook);
+        await input.xlsx.readFile(original);
+        assert.equal(input.worksheets[0]?.getCell("D2").text, "Password: " + marker);
+        assert.equal(exported.worksheets[0]?.getCell("D2").text, "Password: [redacted]");
+        const files = await fs.readdir(path.dirname(workflow.outputWorkbook));
+        assert.ok(!files.some(file => file.includes(".original.") || file.includes(".pipeline.")));
+    } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+});
+
 test("configured matching and credential redaction",
     () => {
         assert.equal(evaluateMatch("Order Accepted", "Order Accepted", "exact"), true);
@@ -60,11 +88,15 @@ test("a managed verification timeout blocks its login group while independent ca
         }]));
         const results = await runBrowserCases(plans, {
             origins: new Set([origin]), timeout: 10000, assertionTimeout: 300, headless: true, captureText: false,
-            allowRepeat: true, interactionDirectory: directory, twoFactorTimeoutMs: 160, caseValidation: validation,
+            allowRepeat: true, interactionDirectory: directory, screenshotDirectory: directory,
+            twoFactorTimeoutMs: 160, caseValidation: validation,
         });
         assert.deepEqual(results.map(qaOutcome), ["ERROR", "BLOCKED", "PASS"]);
         assert.match(results[0]?.attempts[0]?.errors[0] ?? "", /2FA verification timed out/);
         assert.match(results[1]?.remarks ?? "", /depends on a login/);
+        assert.deepEqual(results[0]?.screenshots, []);
+        assert.match(results[0]?.screenshotWarnings?.[0] ?? "", /ended on a verification challenge/);
+        assert.equal(results[2]?.screenshots?.length, 1);
     } finally {
         await new Promise<void>(resolve => fixture.close(() => resolve()));
         await fs.rm(directory, { recursive: true, force: true });
@@ -107,7 +139,7 @@ test("a managed 50-case workbook runs in Chromium and exports the correct status
         assert.equal(manifest.cases.length, 50);
         assert.deepEqual(manifest.cases.map(qaOutcome), [...Array.from({ length: 48 }, () => "PASS"), "FAIL", "SKIPPED"]);
         assert.deepEqual(manifest.cases[48]?.attempts.map((attempt) => attempt.attempt), [1, 2, 3]);
-        assert.equal(manifest.cases[48]?.screenshots?.length, 3);
+        assert.deepEqual(manifest.cases[48]?.screenshots?.map(shot => shot.attempt), [3]);
         assert.equal(manifest.cases[0]?.attempts[0]?.assertions[0]?.validation?.observed, `${origin}/ready`);
         assert.match(manifest.cases[49]?.remarks ?? "", /Outside the pilot scope/);
         const updated = new ExcelJS.Workbook();

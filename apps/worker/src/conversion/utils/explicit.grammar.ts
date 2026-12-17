@@ -69,6 +69,7 @@ function topLevelTokens(value: string): string[] {
 }
 
 const COMPOUND_SELECTOR = /^(?:[a-z][\w-]*|\*)?(?:(?:[#.][A-Za-z_-][\w-]*)|(?:\[[^\]]+\])|(?::{1,2}[\w-]+(?:\([^)]*\))?))+$/;
+const TAG_SELECTOR = /^(?:a|button|input|select|option|textarea|form|div|span|p|label|ul|ol|li|table|thead|tbody|tr|td|th|main|section|article|header|footer|nav|h[1-6]|img|svg|path|fieldset|legend|details|summary|dialog|\*)$/i;
 const COMBINATORS = new Set([">", "+", "~"]);
 
 function unwrap(value: string): string {
@@ -99,18 +100,18 @@ export function parseSelector(raw: string): ParsedSelector | null {
   const tokens = topLevelTokens(value);
   if (tokens.length === 0) return null;
   let expectCompound = true;
-  let compounds = 0;
+  let hasQualifiedSelector = false;
   for (const token of tokens) {
     if (COMBINATORS.has(token)) {
       if (expectCompound) return null;
       expectCompound = true;
       continue;
     }
-    if (!COMPOUND_SELECTOR.test(token)) return null;
-    compounds += 1;
+    if (COMPOUND_SELECTOR.test(token)) hasQualifiedSelector = true;
+    else if (!TAG_SELECTOR.test(token)) return null;
     expectCompound = false;
   }
-  if (expectCompound || compounds === 0) return null;
+  if (expectCompound || !hasQualifiedSelector) return null;
   return { strategy: "css", value };
 }
 

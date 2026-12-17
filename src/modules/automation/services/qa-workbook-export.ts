@@ -1,4 +1,5 @@
-import ExcelJS from "exceljs";
+import type ExcelJS from "exceljs";
+import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   isClassifiableFailureStatus,
   normalizeFailureCategory,
@@ -53,13 +54,11 @@ export async function enrichWorkbookWithClassifications(
   cases: readonly ExportableRunCase[],
   classifications: Readonly<Record<string, string>>,
 ): Promise<Uint8Array> {
-  const workbook = new ExcelJS.Workbook();
   const inputBytes =
     sourceBuffer instanceof Uint8Array
       ? Buffer.from(sourceBuffer.buffer, sourceBuffer.byteOffset, sourceBuffer.byteLength)
       : Buffer.from(sourceBuffer);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await workbook.xlsx.load(inputBytes as any);
+  const workbook = await readWorkbook(inputBytes);
 
   const summary = summarizeFailureClassifications(cases, classifications, "caseId");
 

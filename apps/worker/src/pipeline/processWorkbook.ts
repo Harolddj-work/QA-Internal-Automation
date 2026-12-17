@@ -1,5 +1,7 @@
 import ExcelJS from "exceljs";
 import path from "node:path";
+import fs from "node:fs/promises";
+import { readWorkbook } from "./readWorkbook.js";
 import { findHeaderMap, extractWorksheetCases, flagWorksheetDuplicates } from "./normalize.js";
 import type { NormalizedTestCase, PipelineSummary } from "./types.js";
 
@@ -98,8 +100,7 @@ function addManualReviewSheet(workbook: ExcelJS.Workbook, cases: NormalizedTestC
 }
 
 export async function processWorkbook(inputPath: string, outputPath: string): Promise<PipelineSummary> {
-  const sourceWorkbook = new ExcelJS.Workbook();
-  await sourceWorkbook.xlsx.readFile(inputPath);
+  const sourceWorkbook = await readWorkbook(await fs.readFile(inputPath));
 
   const allCases: NormalizedTestCase[] = [];
   const excludedSheets: string[] = [];

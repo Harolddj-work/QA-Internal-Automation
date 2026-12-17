@@ -64,11 +64,12 @@ export interface WorkflowScreenshotPreview {
   attempt: AttemptNumber;
   status: WorkflowStepStatus;
   url: string;
+  maskedCategories?: ScreenshotEvidence["maskedCategories"];
 }
 
 export function workflowScreenshotPreviews(runId: string, screenshots: readonly ScreenshotEvidence[] = []): WorkflowScreenshotPreview[] {
-  return screenshots.map(({ attempt, status, filename }) => ({
-    attempt, status, url: `/api/automation/${encodeURIComponent(runId)}/screenshots/${encodeURIComponent(filename)}`,
+  return screenshots.map(({ attempt, status, filename, maskedCategories }) => ({
+    attempt, status, maskedCategories, url: `/api/automation/${encodeURIComponent(runId)}/screenshots/${encodeURIComponent(filename)}`,
   }));
 }
 
