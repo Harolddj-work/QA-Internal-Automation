@@ -7,6 +7,7 @@ export const APP_ROUTES = {
   history: "/history",
   projects: "/projects",
   oauthLibrary: "/oauth-library",
+  myTemplates: "/my-templates",
   certified: "/certified",
   settings: "/settings",
   admin: "/admin",

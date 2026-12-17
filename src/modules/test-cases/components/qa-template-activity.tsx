@@ -80,7 +80,7 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
     <Card>
       <CardHeader>
         <CardTitle>Template Activity</CardTitle>
-        <CardDescription>{projectId ? "Template changes and cases created in this project." : "Template changes and template use across the Workbench."}</CardDescription>
+        <CardDescription>{projectId ? "Template changes and template use in this project." : "Template changes and template use across the Workbench."}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <form onSubmit={applyFilters} className="flex flex-wrap items-end gap-3">

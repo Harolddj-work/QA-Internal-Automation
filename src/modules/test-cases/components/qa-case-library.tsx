@@ -2978,15 +2978,25 @@ function CaseEditor({
         </DialogDescription>
       </DialogHeader>
 
-      {!item && (
-        <div>
-          <CaseTemplateDialog projectId={projectId} onApply={(template, sourceId) => {
+      <div>
+        <CaseTemplateDialog
+          projectId={projectId}
+          disabled={busy || isRevealing}
+          editContext={item ? {
+            content: { ...content, assertionMethods: Object.fromEntries(overrides) },
+            knownSecrets: Object.values(decryptedByToken),
+          } : undefined}
+          onApply={(changes, sourceId) => {
             setTemplateId(sourceId);
-            setContent(current => ({ ...current, ...template }));
-            setOverrides([]);
-          }} />
-        </div>
-      )}
+            setContent(current => ({ ...current, ...changes }));
+            if (!item || changes.expected !== undefined) setOverrides([]);
+            setTokenMaps(current => ({
+              ...current,
+              ...Object.fromEntries(Object.keys(changes).filter(field => field !== "method").map(field => [field, []])),
+            }));
+          }}
+        />
+      </div>
 
       {/* Security Guardrail Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3.5 py-2.5 text-xs">

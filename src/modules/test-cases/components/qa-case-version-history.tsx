@@ -190,7 +190,7 @@ export function QaCaseVersionHistory({
             </summary>
             {row.template_source && (
               <p className="mt-2 text-sm text-muted-foreground">
-                Created from {row.template_source.scope === "personal" ? "a personal template" : (
+                {row.version === 1 ? "Created from" : "Applied"} {row.template_source.scope === "personal" ? "a personal template" : (
                   <>{row.template_source.templateName ?? "a template"} · {templateScopeLabels[row.template_source.scope]}</>
                 )}
               </p>

@@ -23,7 +23,7 @@ import {
 } from "../../../infrastructure/security/qa-credential-crypto.ts";
 import { parseCaseContent, type LibraryCase } from "../../reviews/services/qa-workflow.ts";
 import { currentCaseOutcome, indexCaseOutcomes, indexCaseRunCertifications } from "../services/qa-case-certification.ts";
-import { fillCaseTemplate, parseTemplateDefinition } from "../services/qa-case-templates.ts";
+import { fillCaseTemplate, getTemplateCaseChanges, parseTemplateDefinition, prefillCaseTemplateInputs } from "../services/qa-case-templates.ts";
 import { mapStrictBrowserCase } from "../../../../apps/worker/src/conversion/utils/strict-browser.registry.ts";
 
 describe("Case version certification", () => {
@@ -83,6 +83,52 @@ describe("Test case templates", () => {
       .map(template => parseTemplateDefinition({ ...template, scope: "team" }));
   }
   const templates = readEveryoneTemplates("20261216000003_everyone_case_templates.sql");
+
+  it("prefills clear inputs from the selected case and leaves ambiguous and sensitive inputs for review", () => {
+    const login = templates.find(item => item.name === "Log in");
+    assert.ok(login);
+    const current = {
+      ...login.content,
+      testData: [
+        "Login URL: https://example.test/help?a=1;b=2",
+        "Email: tester@example.test",
+        "Email: other@example.test",
+        "Password: {{VAULT_CRED_abcdef012345}}",
+        "Email selector: #email",
+        "Password selector: #password",
+        "Submit selector: {{CREDENTIAL_REVIEW_REQUIRED}}",
+        "Application: example-test-secret",
+      ].join("\n"),
+    };
+
+    assert.deepEqual(prefillCaseTemplateInputs(login.content, current, ["example-test-secret"]), {
+      login_url: "https://example.test/help?a=1;b=2",
+      email_selector: "#email",
+      password_selector: "#password",
+    });
+  });
+
+  it("previews changes to an imported case without clearing data that the template leaves blank", () => {
+    const template = templates.find(item => item.name === "Open a URL");
+    assert.ok(template);
+    const proposed = fillCaseTemplate(template.content, {
+      page_url: "https://example.test/help",
+      expected_heading: "Help Center",
+    });
+    const current = {
+      ...proposed,
+      testData: "Region: East",
+      expected: "The help page opens.",
+      sourceFile: "cases.xlsx",
+      sourceSheet: "Help Center",
+    };
+
+    assert.deepEqual(getTemplateCaseChanges(current, proposed), [{
+      key: "expected", label: "Expected result", before: "The help page opens.", after: proposed.expected,
+    }]);
+    assert.equal(current.testData, "Region: East");
+    assert.equal(current.sourceFile, "cases.xlsx");
+  });
 
   it("applies Open a URL to separate cases without modifying the template", () => {
     const template = templates.find(item => item.name === "Open a URL");

@@ -58,6 +58,7 @@ function getRouteContextLabel(pathname: string, qaRole: QaRole | null): string {
   if (pathname === APP_ROUTES.admin || pathname.startsWith(`${APP_ROUTES.admin}/`)) {
     return "Administration";
   }
+  if (pathname === APP_ROUTES.myTemplates) return "My Templates";
   if (pathname === APP_ROUTES.settings) return "Settings";
   if (pathname === APP_ROUTES.upload) return "Upload Workbook";
   if (pathname.startsWith(APP_ROUTES.history)) return "Run Details";

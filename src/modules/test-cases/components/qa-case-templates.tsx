@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
 import type { AdminAuditLogItem } from "@/app/api/admin/audit-logs/route";
@@ -15,9 +15,10 @@ import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/components/ui/tabs";
 import { paginateItems } from "@/shared/utils/pagination";
-import { matchingMethods, qaRequest } from "@/modules/reviews/services/qa-workflow";
+import { formatCredentialsForDisplay, redactSecretValuesInText } from "@/infrastructure/security/qa-credentials";
+import { matchingMethods, qaRequest, type QaCaseContent } from "@/modules/reviews/services/qa-workflow";
 import {
-  emptyTemplate, fillCaseTemplate, isSensitiveTemplateInput, parseTemplateDefinition,
+  emptyTemplate, fillCaseTemplate, getTemplateCaseChanges, isSensitiveTemplateInput, parseTemplateDefinition, prefillCaseTemplateInputs,
   templateFields, templatePlaceholderLabel, templatePlaceholders, templateScopeLabels, templateScopes,
   type CaseTemplate, type CaseTemplateLibrary, type TemplateContent, type TemplateDefinition, type TemplateScope,
 } from "../services/qa-case-templates";
@@ -81,15 +82,20 @@ function TemplateBrowser({ templates, browser, renderList }: {
   );
 }
 
-export function CaseTemplateDialog({ projectId, onApply }: {
+type TemplateEditContext = { content: QaCaseContent; knownSecrets: readonly string[] };
+type ApplyTemplateChanges = (changes: Partial<TemplateContent>, templateId: string) => void;
+
+export function CaseTemplateDialog({ projectId, onApply, editContext, disabled }: {
   projectId: string;
-  onApply?: (content: TemplateContent, templateId: string) => void;
+  onApply?: ApplyTemplateChanges;
+  editContext?: TemplateEditContext | undefined;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline" size="sm">
+        <Button type="button" variant="outline" size="sm" disabled={disabled}>
           {onApply ? "Use a template" : "Manage templates"}
         </Button>
       </DialogTrigger>
@@ -108,6 +114,7 @@ export function CaseTemplateDialog({ projectId, onApply }: {
         {open && (
           <TemplatePanel
             path={`/api/projects/${projectId}/qa/templates`}
+            editContext={editContext}
             onApply={onApply ? (content, templateId) => { onApply(content, templateId); setOpen(false); } : undefined}
           />
         )}
@@ -127,7 +134,7 @@ export function TeamCaseTemplates() {
         <CardDescription>Manage templates available to everyone who can create test cases.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <TemplatePanel path="/api/admin/templates" teamOnly onSaved={() => setActivityRevision(current => current + 1)} />
+        <TemplatePanel path="/api/admin/templates" fixedScope="team" onSaved={() => setActivityRevision(current => current + 1)} />
         <details className="rounded-md border px-3 py-2" onToggle={event => setActivityOpen(event.currentTarget.open)}>
           <summary className="cursor-pointer text-sm font-medium">Recent activity</summary>
           {activityOpen && <RecentTemplateActivity revision={activityRevision} />}
@@ -135,6 +142,16 @@ export function TeamCaseTemplates() {
         <Link className="block w-fit text-sm underline underline-offset-4" href="/admin?tab=audit-logs&view=templates">
           View template activity
         </Link>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function PersonalCaseTemplates() {
+  return (
+    <Card>
+      <CardContent className="pt-6">
+        <TemplatePanel path="/api/my-templates" fixedScope="personal" />
       </CardContent>
     </Card>
   );
@@ -172,10 +189,11 @@ function RecentTemplateActivity({ revision }: { revision: number }) {
   );
 }
 
-function TemplatePanel({ path, onApply, teamOnly = false, onSaved }: {
+function TemplatePanel({ path, onApply, editContext, fixedScope, onSaved }: {
   path: string;
-  onApply?: ((content: TemplateContent, templateId: string) => void) | undefined;
-  teamOnly?: boolean;
+  onApply?: ApplyTemplateChanges | undefined;
+  editContext?: TemplateEditContext | undefined;
+  fixedScope?: "personal" | "team" | undefined;
   onSaved?: (() => void) | undefined;
 }) {
   const [library, setLibrary] = useState<CaseTemplateLibrary>();
@@ -207,16 +225,17 @@ function TemplatePanel({ path, onApply, teamOnly = false, onSaved }: {
       )}
       {library
         ? onApply
-          ? <ApplyTemplate templates={library.templates} onApply={onApply} />
-          : <ManageTemplates path={path} library={library} onChange={setLibrary} teamOnly={teamOnly} onSaved={onSaved} />
+          ? <ApplyTemplate templates={library.templates} onApply={onApply} editContext={editContext} />
+          : <ManageTemplates path={path} library={library} onChange={setLibrary} fixedScope={fixedScope} onSaved={onSaved} />
         : !loadError && <p role="status" className="text-sm text-muted-foreground">Loading templates…</p>}
     </>
   );
 }
 
-function ApplyTemplate({ templates, onApply }: {
+function ApplyTemplate({ templates, onApply, editContext }: {
   templates: CaseTemplate[];
-  onApply: (content: TemplateContent, templateId: string) => void;
+  onApply: ApplyTemplateChanges;
+  editContext?: TemplateEditContext | undefined;
 }) {
   const [selected, setSelected] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
@@ -225,15 +244,43 @@ function ApplyTemplate({ templates, onApply }: {
   const browser = useTemplateBrowser(templates.some(item => item.scope === "team") ? "team" : templates[0]?.scope ?? "personal");
   const template = templates.find(item => item.id === selected);
   const previewId = useId();
+  const [review, setReview] = useState<ReturnType<typeof getTemplateCaseChanges>>();
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!template) return;
     try {
-      onApply(fillCaseTemplate(template.content, values), template.id);
+      const filled = fillCaseTemplate(template.content, values);
+      if (!editContext) {
+        onApply(filled, template.id);
+        return;
+      }
+
+      const changes = getTemplateCaseChanges(editContext.content, filled);
+      if (!changes.length) {
+        setError("This template has no changes to apply.");
+        return;
+      }
+      setError("");
+      setReview(changes);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to apply the template.");
     }
+  }
+
+  if (review && template && editContext) {
+    const sensitiveValues = templatePlaceholders(template.content)
+      .filter(isSensitiveTemplateInput)
+      .map(name => values[name] ?? "");
+    return (
+      <TemplateChangeReview
+        changes={review}
+        knownSecrets={[...editContext.knownSecrets, ...sensitiveValues]}
+        hasAssertionOverrides={Object.keys(editContext.content.assertionMethods).length > 0}
+        onBack={() => setReview(undefined)}
+        onConfirm={changes => onApply(changes, template.id)}
+      />
+    );
   }
 
   if (!templates.length) return <p className="text-sm text-muted-foreground">No templates are available yet.</p>;
@@ -248,7 +295,7 @@ function ApplyTemplate({ templates, onApply }: {
               <input type="radio" name={`${previewId}-template`} value={item.id} checked={selected === item.id}
                 className="accent-primary" onChange={() => {
                   setSelected(item.id);
-                  setValues({});
+                  setValues(editContext ? prefillCaseTemplateInputs(item.content, editContext.content, editContext.knownSecrets) : {});
                   setRevealedFields([]);
                   setError("");
                 }} />
@@ -306,19 +353,85 @@ function ApplyTemplate({ templates, onApply }: {
           </>
         )}
         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        <DialogFooter><Button type="submit" disabled={!template}>Apply template</Button></DialogFooter>
+        <DialogFooter><Button type="submit" disabled={!template}>{editContext ? "Review changes" : "Apply template"}</Button></DialogFooter>
       </form>
     </>
   );
 }
 
-function ManageTemplates({ path, library, onChange, teamOnly, onSaved }: {
+function TemplateChangeReview({ changes, knownSecrets, hasAssertionOverrides, onBack, onConfirm }: {
+  changes: ReturnType<typeof getTemplateCaseChanges>;
+  knownSecrets: readonly string[];
+  hasAssertionOverrides: boolean;
+  onBack: () => void;
+  onConfirm: (changes: Partial<TemplateContent>) => void;
+}) {
+  const [selected, setSelected] = useState(() => new Set(changes.map(change => change.key)));
+  const replacing = changes.filter(change => selected.has(change.key) && change.before.trim());
+  const heading = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { headingRef.current?.focus(); }, []);
+
+  function display(value: string) {
+    return formatCredentialsForDisplay(redactSecretValuesInText(value, knownSecrets));
+  }
+
+  return (
+    <section aria-labelledby={heading} className="space-y-3">
+      <h3 id={heading} ref={headingRef} tabIndex={-1} className="font-medium">Review template changes</h3>
+      <p className="text-sm text-muted-foreground">Choose which fields to apply to this case.</p>
+      {changes.map(({ key, label, before, after }) => (
+        <div key={key} className="space-y-2 rounded-md border p-3 text-sm">
+          <label className="flex items-center gap-2 font-medium">
+            <input type="checkbox" checked={selected.has(key)} className="accent-primary" onChange={event => {
+              const checked = event.target.checked;
+              setSelected(current => {
+                const next = new Set(current);
+                if (checked) next.add(key);
+                else next.delete(key);
+                return next;
+              });
+            }} />
+            {label}
+          </label>
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <dt className="text-xs text-muted-foreground">Current</dt>
+              <dd className="whitespace-pre-wrap break-words">{before.trim() ? display(before) : "Empty"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">From template</dt>
+              <dd className="whitespace-pre-wrap break-words">{display(after)}</dd>
+            </div>
+          </dl>
+        </div>
+      ))}
+      {hasAssertionOverrides && selected.has("expected") && (
+        <p className="text-sm text-muted-foreground">Replacing the expected result clears its per-assertion matching overrides. Review the matching settings before saving.</p>
+      )}
+      {replacing.length > 0 && (
+        <p role="status" className="text-sm">Replace the current values for {replacing.map(change => change.label).join(", ")}?</p>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onBack}>Back</Button>
+        <Button type="button" disabled={!selected.size} onClick={() => onConfirm(Object.fromEntries(
+          changes.filter(change => selected.has(change.key)).map(change => [change.key, change.after]),
+        ))}>
+          {replacing.length ? "Replace selected fields" : "Apply template"}
+        </Button>
+      </DialogFooter>
+    </section>
+  );
+}
+
+function ManageTemplates({ path, library, onChange, fixedScope, onSaved }: {
   path: string;
   library: CaseTemplateLibrary;
   onChange: (library: CaseTemplateLibrary) => void;
-  teamOnly: boolean;
+  fixedScope?: "personal" | "team" | undefined;
   onSaved?: (() => void) | undefined;
 }) {
+  const teamOnly = fixedScope === "team";
   const [editor, setEditor] = useState<{ id?: string; definition: TemplateDefinition }>();
   const [retiring, setRetiring] = useState<CaseTemplate>();
   const [busy, setBusy] = useState(false);
@@ -330,14 +443,14 @@ function ManageTemplates({ path, library, onChange, teamOnly, onSaved }: {
     scope === "personal" || (scope === "project" ? library.canShareProject : library.canShareTeam),
   );
   const query = browser.search.trim().toLowerCase();
-  const adminFiltersActive = Boolean(query || matchingMethodFilter || inputFilter);
-  const adminTemplates = teamOnly ? library.templates.filter(template =>
-    template.name.toLowerCase().includes(query)
+  const filtersActive = Boolean(query || matchingMethodFilter || inputFilter);
+  const fixedScopeTemplates = fixedScope ? library.templates.filter(template =>
+    template.scope === fixedScope && template.name.toLowerCase().includes(query)
     && (!matchingMethodFilter || template.content.method === matchingMethodFilter)
     && (!inputFilter || (templatePlaceholders(template.content).length > 0) === (inputFilter === "required")),
   ) : [];
 
-  function clearAdminFilters() {
+  function clearFilters() {
     browser.changeSearch("");
     setMatchingMethodFilter("");
     setInputFilter("");
@@ -395,7 +508,7 @@ function ManageTemplates({ path, library, onChange, teamOnly, onSaved }: {
       ))}
     </ul>
   ) : (
-    <p className="text-sm text-muted-foreground">No templates available to everyone yet.</p>
+    <p className="text-sm text-muted-foreground">{teamOnly ? "No templates available to everyone yet." : "You have no personal templates yet."}</p>
   );
 
   return (
@@ -403,13 +516,13 @@ function ManageTemplates({ path, library, onChange, teamOnly, onSaved }: {
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       {editor ? (
         <form className="space-y-3" onSubmit={save}>
-          <div className={teamOnly ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
+          <div className={fixedScope ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
             <label className={labelClass}>
               Template name
               <Input required maxLength={100} disabled={busy} value={editor.definition.name}
                 onChange={event => update({ ...editor.definition, name: event.target.value })} />
             </label>
-            {!teamOnly && (
+            {!fixedScope && (
               <label className={labelClass}>
                 Available to
                 <select className={fieldClass} disabled={busy} value={editor.definition.scope}
@@ -458,7 +571,7 @@ function ManageTemplates({ path, library, onChange, teamOnly, onSaved }: {
         </>
       ) : (
         <>
-          {teamOnly ? (
+          {fixedScope ? (
             <>
               <div className="flex flex-wrap items-end gap-3">
                 <label className={`${labelClass} min-w-48 flex-1`}>
@@ -466,43 +579,47 @@ function ManageTemplates({ path, library, onChange, teamOnly, onSaved }: {
                   <Input type="search" placeholder="Search template names" value={browser.search}
                     onChange={event => browser.changeSearch(event.target.value)} />
                 </label>
-                <label className={labelClass}>
-                  Matching method
-                  <select className={`${fieldClass} h-10`} value={matchingMethodFilter} onChange={event => {
-                    setMatchingMethodFilter(event.target.value);
-                    browser.setPage(1);
-                  }}>
-                    <option value="">All methods</option>
-                    {matchingMethods.map(method => (
-                      <option key={method} value={method}>{method.charAt(0).toUpperCase() + method.slice(1)}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className={labelClass}>
-                  Template inputs
-                  <select className={`${fieldClass} h-10`} value={inputFilter} onChange={event => {
-                    setInputFilter(event.target.value);
-                    browser.setPage(1);
-                  }}>
-                    <option value="">All templates</option>
-                    <option value="required">Requires inputs</option>
-                    <option value="none">No inputs</option>
-                  </select>
-                </label>
-                {adminFiltersActive && <Button type="button" variant="ghost" onClick={clearAdminFilters}>Clear filters</Button>}
+                {teamOnly && (
+                  <>
+                    <label className={labelClass}>
+                      Matching method
+                      <select className={`${fieldClass} h-10`} value={matchingMethodFilter} onChange={event => {
+                        setMatchingMethodFilter(event.target.value);
+                        browser.setPage(1);
+                      }}>
+                        <option value="">All methods</option>
+                        {matchingMethods.map(method => (
+                          <option key={method} value={method}>{method.charAt(0).toUpperCase() + method.slice(1)}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={labelClass}>
+                      Template inputs
+                      <select className={`${fieldClass} h-10`} value={inputFilter} onChange={event => {
+                        setInputFilter(event.target.value);
+                        browser.setPage(1);
+                      }}>
+                        <option value="">All templates</option>
+                        <option value="required">Requires inputs</option>
+                        <option value="none">No inputs</option>
+                      </select>
+                    </label>
+                  </>
+                )}
+                {filtersActive && <Button type="button" variant="ghost" onClick={clearFilters}>Clear filters</Button>}
               </div>
-              {adminFiltersActive && adminTemplates.length === 0
+              {filtersActive && fixedScopeTemplates.length === 0
                 ? <p className="text-sm text-muted-foreground">No templates match your search or filters.</p>
-                : renderList(paginateItems(adminTemplates, browser.page, browser.pageSize))}
-              {adminTemplates.length > Math.min(templatePageSize, browser.pageSize) && (
-                <Pagination currentPage={browser.page} pageSize={browser.pageSize} totalItems={adminTemplates.length}
+                : renderList(paginateItems(fixedScopeTemplates, browser.page, browser.pageSize))}
+              {fixedScopeTemplates.length > Math.min(templatePageSize, browser.pageSize) && (
+                <Pagination currentPage={browser.page} pageSize={browser.pageSize} totalItems={fixedScopeTemplates.length}
                   itemLabel="templates" ariaLabel="Template pages" onPageChange={browser.setPage}
                   onPageSizeChange={browser.changePageSize} />
               )}
             </>
           )
             : <TemplateBrowser templates={library.templates} browser={browser} renderList={renderList} />}
-          {(teamOnly || browser.scope !== "team" || library.canShareTeam) && (
+          {(fixedScope || browser.scope !== "team" || library.canShareTeam) && (
             <DialogFooter>
               <Button disabled={busy} onClick={() => {
                 setEditor({ definition: teamOnly ? { ...emptyTemplate, scope: "team" } : emptyTemplate });

@@ -2,6 +2,7 @@ import { templateScopeLabels, templateScopes, type TemplateScope } from "./qa-ca
 
 export const templateActivityActions = {
   "qa.case_created_from_template": "Case created from template",
+  "qa.template_applied_to_case": "Template applied to case",
   "qa.template_created": "Template created",
   "qa.template_edited": "Template edited",
   "qa.template_retired": "Template retired",

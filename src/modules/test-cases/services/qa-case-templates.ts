@@ -1,4 +1,4 @@
-import { collectVaultTokenIdsFromText, extractCredentialsFromText, reviewCredentialText } from "../../../infrastructure/security/qa-credentials.ts";
+import { collectVaultTokenIdsFromText, extractCredentialsFromText, MASKED_CREDENTIAL_DISPLAY, reviewCredentialText } from "../../../infrastructure/security/qa-credentials.ts";
 import { isRecord, matchingMethods, type QaCaseContent } from "../../reviews/services/qa-workflow.ts";
 
 export const templateScopes = ["personal", "project", "team"] as const;
@@ -44,6 +44,45 @@ export function templatePlaceholderLabel(name: string): string {
 
 export function isSensitiveTemplateInput(name: string): boolean {
   return /(?:^|_)(?:password|passcode|pin|secret|api_key|access_token|refresh_token|otp_code)$/.test(name);
+}
+
+export function prefillCaseTemplateInputs(template: TemplateContent, current: TemplateContent, knownSecrets: readonly string[] = []): Record<string, string> {
+  const candidates = new Map<string, Set<string>>();
+  function add(label: string, value: string) {
+    const key = label.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const values = candidates.get(key) ?? new Set<string>();
+    values.add(value.trim());
+    candidates.set(key, values);
+  }
+
+  for (const line of current.testData.split(/\r\n?|\n/)) {
+    const match = /^\s*([\w -]+?)\s*[:=]\s*(.+)$/.exec(line);
+    if (match?.[1] && match[2]) add(match[1], match[2]);
+  }
+  add("case_title", current.title);
+  add("preconditions", current.precondition);
+  add("expected_result", current.expected);
+
+  const inputs: Array<[string, string]> = [];
+  for (const name of templatePlaceholders(template)) {
+    const matches = candidates.get(name);
+    if (isSensitiveTemplateInput(name) || matches?.size !== 1) continue;
+    const [value] = matches;
+    if (!value || /\r|\n|\{\{|\}\}|\*{4,}/.test(value) || value.includes(MASKED_CREDENTIAL_DISPLAY)
+      || reviewCredentialText(value).needsReview || /\bhttps?:\/\/[^/\s]+:[^/\s]+@/i.test(value)
+      || knownSecrets.some(secret => secret && value.includes(secret))) continue;
+    inputs.push([name, value]);
+  }
+  return Object.fromEntries(inputs);
+}
+
+export function getTemplateCaseChanges(current: TemplateContent, proposed: TemplateContent) {
+  const fields = [...templateFields, { key: "method", label: "Matching method" } as const];
+  return fields.flatMap(({ key, label }) => {
+    const before = current[key];
+    const after = proposed[key];
+    return after.trim() && before !== after ? [{ key, label, before, after }] : [];
+  });
 }
 
 export function parseTemplateDefinition(value: unknown): TemplateDefinition {

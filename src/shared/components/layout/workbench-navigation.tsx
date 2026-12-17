@@ -7,6 +7,7 @@ import {
   Award,
   ChevronRight,
   ClipboardCheck,
+  FileStack,
   FolderGit2,
   FolderOpen,
   KeyRound,
@@ -52,6 +53,12 @@ export const WORKBENCH_NAV_ITEMS: readonly NavItem[] = [
     href: APP_ROUTES.oauthLibrary,
     label: "OAuth Library",
     icon: KeyRound,
+    matchPrefix: true,
+  },
+  {
+    href: APP_ROUTES.myTemplates,
+    label: "My Templates",
+    icon: FileStack,
     matchPrefix: true,
   },
   {
