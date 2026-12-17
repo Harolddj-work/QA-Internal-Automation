@@ -971,7 +971,6 @@ export function QaRunDetails({
           ) : null}
         </Card>
       )}
-      )}
 
       {/* Case Results Section with Status Filters & Expand/Collapse All */}
       {run.result && (

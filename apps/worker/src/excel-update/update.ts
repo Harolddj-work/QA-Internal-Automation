@@ -147,7 +147,7 @@ export async function embedScreenshots(prepared: PreparedWorkbook, results: read
         const images: ScreenshotEvidence[] = [...(result.screenshots ?? [])].sort((a, b) => a.attempt - b.attempt);
         if (images.length > (keepAttempts || result.status === "FLAKY" ? MAX_RECORDED_ATTEMPTS : 1) || new Set(images.map(i => i.attempt)).size !== images.length || (result.disposition !== "EXECUTED" && images.length)) throw new Error("Invalid screenshot retention contract.");
         if ((result.status === "PASS" || result.status === "FAIL") && images.some(i => i.status !== result.status)) throw new Error("Screenshot status differs from case result.");
-        if (result.status === "FLAKY" && (images.some(i => i.status === "ERROR") || (images.length === MAX_RECORDED_ATTEMPTS && new Set(images.map(i => i.status)).size !== 2) || (images.length === MAX_ATTEMPTS && new Set(images.map(i => i.status)).size < 2))) throw new Error("Invalid flaky screenshot statuses.");
+        if (result.status === "FLAKY" && images.length === MAX_RECORDED_ATTEMPTS && new Set(images.map(i => i.status)).size < 2) throw new Error("Invalid flaky screenshot statuses.");
         if (result.disposition === "ALREADY_PASSED") continue;
         const sheet = prepared.workbook.getWorksheet(original.sourceSheet)!;
         const col = prepared.columns.get(original.sourceSheet)!.screenshots;
