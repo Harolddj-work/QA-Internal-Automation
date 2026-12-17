@@ -41,7 +41,7 @@ function ProjectWorkspaceTabsInner({
     {
       href: basePath,
       label: "Overview",
-      active: activeKey === "overview",
+      active: isBaseRoute && activeKey === "overview",
     },
     {
       href: `${basePath}/upload`,
@@ -62,6 +62,11 @@ function ProjectWorkspaceTabsInner({
       href: `${basePath}?tab=access`,
       label: "Members & Access",
       active: activeKey === "access",
+    },
+    {
+      href: `${basePath}/environments`,
+      label: "Environments",
+      active: pathname === `${basePath}/environments`,
     },
   ];
 
