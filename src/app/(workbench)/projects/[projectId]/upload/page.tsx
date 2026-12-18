@@ -62,7 +62,7 @@ export default async function ProjectUploadPage({
   );
 
   return (
-    <PageContainer className="space-y-6 pt-6">
+    <PageContainer className="space-y-4 pt-3">
       <QaCaseLibrary
         key={projectId}
         projectId={projectId}

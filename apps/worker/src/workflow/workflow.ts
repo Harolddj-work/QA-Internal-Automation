@@ -253,3 +253,4 @@ async function runPreparedWorkflow(
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
     return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation, evidenceSecrets);
+}

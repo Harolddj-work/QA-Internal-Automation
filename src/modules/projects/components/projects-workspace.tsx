@@ -21,7 +21,7 @@ import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Label } from "@/shared/components/ui/label";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   Table,
   TableBody,
@@ -328,17 +328,18 @@ export function ProjectsWorkspace({
               <Label htmlFor="projects-sort" className="text-xs">
                 Sort by
               </Label>
-              <select
+              <SelectField
                 id="projects-sort"
                 name="sort"
+                aria-label="Sort projects"
                 defaultValue={initialSort}
-                className={cn(nativeSelectClassName, "w-full")}
-              >
-                <option value="newest">Newest first</option>
-                <option value="oldest">Oldest first</option>
-                <option value="name_asc">Name (A–Z)</option>
-                <option value="name_desc">Name (Z–A)</option>
-              </select>
+                options={[
+                  { value: "newest", label: "Newest first" },
+                  { value: "oldest", label: "Oldest first" },
+                  { value: "name_asc", label: "Name (A–Z)" },
+                  { value: "name_desc", label: "Name (Z–A)" },
+                ]}
+              />
             </div>
 
             {isShared ? (
@@ -346,24 +347,25 @@ export function ProjectsWorkspace({
                 <Label htmlFor="projects-owner" className="text-xs">
                   Owner
                 </Label>
-                <select
+                <SelectField
                   id="projects-owner"
                   name="owner"
+                  aria-label="Filter by owner"
                   defaultValue={initialOwner}
                   disabled={ownerFilterError}
-                  className={cn(nativeSelectClassName, "w-full")}
-                >
-                  <option value="">
-                    {ownerFilterError
-                      ? "Owner filter unavailable"
-                      : "All owners"}
-                  </option>
-                  {owners.map((owner) => (
-                    <option key={owner.id} value={owner.id}>
-                      {owner.label}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    {
+                      value: "",
+                      label: ownerFilterError
+                        ? "Owner filter unavailable"
+                        : "All owners",
+                    },
+                    ...owners.map((owner) => ({
+                      value: owner.id,
+                      label: owner.label,
+                    })),
+                  ]}
+                />
               </div>
             ) : null}
 

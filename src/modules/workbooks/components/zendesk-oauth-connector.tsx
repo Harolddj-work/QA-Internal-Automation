@@ -17,6 +17,7 @@ import {
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
+import { Combobox } from "@/shared/components/ui/combobox";
 import { Label } from "@/shared/components/ui/label";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { ProtectedKeyInput } from "@/modules/workbooks/components/protected-key-input";
@@ -272,23 +273,27 @@ export function ZendeskOAuthConnector({
                 ) : null}
               </div>
 
-              <select
+              <Combobox
                 id={`${idPrefix}-library-select`}
+                aria-label="Saved Zendesk Connection"
+                placeholder="Select a Zendesk connection..."
+                searchPlaceholder="Search by name, subdomain, or owner..."
+                emptyText="No matching Zendesk connections."
                 value={selectedConfigId}
                 disabled={disabled || isConnecting}
-                onChange={(event) => {
-                  setSelectedConfigId(event.target.value);
+                onValueChange={(next) => {
+                  setSelectedConfigId(next);
                   setConnectError(null);
                 }}
-                className="flex h-9 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 text-sm text-[var(--text-primary)] shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {libraryConfigs.map((cfg) => (
-                  <option key={cfg.id} value={cfg.id}>
-                    {cfg.name} — {cfg.subdomain}.zendesk.com
-                    {cfg.isOwner ? " (Personal)" : ` (Shared by ${cfg.owner?.displayName || cfg.owner?.email || "Owner"})`}
-                  </option>
-                ))}
-              </select>
+                options={libraryConfigs.map((cfg) => ({
+                  value: cfg.id,
+                  label: `${cfg.name} — ${cfg.subdomain}.zendesk.com`,
+                  description: cfg.isOwner
+                    ? "Personal connection"
+                    : `Shared by ${cfg.owner?.displayName || cfg.owner?.email || "Owner"}`,
+                  keywords: `${cfg.name} ${cfg.subdomain} ${cfg.owner?.displayName ?? ""} ${cfg.owner?.email ?? ""}`,
+                }))}
+              />
             </div>
 
             <div className="flex items-center gap-2">

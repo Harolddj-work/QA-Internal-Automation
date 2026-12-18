@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Eye } from "lucide-react";
 import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Button } from "@/shared/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/shared/components/ui/dialog";
-import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/shared/components/ui/table";
+import { Table, TableBody, TableCell, TableContainer, TableEmptyRow, TableHead, TableHeader, TableRow, TableSkeletonRows } from "@/shared/components/ui/table";
 import { isRecord } from "@/modules/reviews/services/qa-workflow";
 import { templateActivityActions, templateChangeLabels, templateChangeValue, type TemplateActivityAction } from "@/modules/test-cases/services/qa-template-activity";
 
@@ -24,7 +24,22 @@ export function formatAuditAction(action: string): string {
   return action.replace(/^qa\./, "QA ").replace(/^admin\./, "Admin ").replace(/[._]/g, " ").replace(/\b\w/g, ch => ch.toUpperCase());
 }
 
-export function AuditLogTable({ entries, label }: { entries: AuditTableEntry[]; label: string }) {
+export function AuditLogTable({
+  entries,
+  label,
+  loading = false,
+  emptyState,
+}: {
+  entries: AuditTableEntry[];
+  label: string;
+  loading?: boolean;
+  emptyState?: {
+    icon?: ReactNode;
+    title: string;
+    description?: string;
+    action?: ReactNode;
+  };
+}) {
   const [selected, setSelected] = useState<AuditTableEntry | null>(null);
   const metadata = Object.fromEntries(Object.entries(selected?.metadata ?? {}).filter(
     ([key]) => !/(password|secret|token|api[_-]?key|session|cookie|credential|authorization)/i.test(key),
@@ -45,19 +60,31 @@ export function AuditLogTable({ entries, label }: { entries: AuditTableEntry[]; 
             </TableRow>
           </TableHeader>
           <TableBody>
-            {entries.map(entry => (
-              <TableRow key={entry.id}>
-                <TableCell className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{historyTimestamp(entry.createdAt)}</TableCell>
-                <TableCell className="max-w-[200px] truncate text-xs" title={entry.actor}>{entry.actor}</TableCell>
-                <TableCell className="whitespace-nowrap font-medium">{formatAuditAction(entry.action)}</TableCell>
-                <TableCell className="max-w-[240px] truncate text-xs" title={entry.target}>{entry.target}</TableCell>
-                <TableCell className="text-right">
-                  <Button variant="ghost" size="sm" onClick={() => setSelected(entry)} aria-label={`View details for ${entry.target}`}>
-                    <Eye className="h-3.5 w-3.5" aria-hidden="true" /> View
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
+            {loading ? (
+              <TableSkeletonRows columns={5} rows={6} />
+            ) : entries.length === 0 ? (
+              <TableEmptyRow
+                colSpan={5}
+                icon={emptyState?.icon}
+                title={emptyState?.title ?? "No audit logs available"}
+                description={emptyState?.description ?? "Recorded events will appear here automatically."}
+                action={emptyState?.action}
+              />
+            ) : (
+              entries.map(entry => (
+                <TableRow key={entry.id}>
+                  <TableCell className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{historyTimestamp(entry.createdAt)}</TableCell>
+                  <TableCell className="max-w-[200px] truncate text-xs" title={entry.actor}>{entry.actor}</TableCell>
+                  <TableCell className="whitespace-nowrap font-medium">{formatAuditAction(entry.action)}</TableCell>
+                  <TableCell className="max-w-[240px] truncate text-xs" title={entry.target}>{entry.target}</TableCell>
+                  <TableCell className="text-right">
+                    <Button variant="ghost" size="sm" onClick={() => setSelected(entry)} aria-label={`View details for ${entry.target}`}>
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" /> View
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
           </TableBody>
         </Table>
       </TableContainer>

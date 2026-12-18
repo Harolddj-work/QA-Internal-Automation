@@ -1,19 +1,25 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, FileText, Plus, Search } from "lucide-react";
 import Link from "next/link";
 import type { AdminAuditLogItem } from "@/app/api/admin/audit-logs/route";
 import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
+import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/components/ui/card";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/shared/components/ui/dialog";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
+import { SelectField } from "@/shared/components/ui/select-field";
+import { TableSkeleton } from "@/shared/components/ui/skeletons";
+import {
+  DataSurface, DataToolbar, Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableRow,
+} from "@/shared/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/components/ui/tabs";
+import { Textarea } from "@/shared/components/ui/textarea";
 import { paginateItems } from "@/shared/utils/pagination";
 import { formatCredentialsForDisplay, redactSecretValuesInText } from "@/infrastructure/security/qa-credentials";
 import { matchingMethods, qaRequest, type QaCaseContent } from "@/modules/reviews/services/qa-workflow";
@@ -24,7 +30,6 @@ import {
 } from "../services/qa-case-templates";
 import { templateActivityActions, type TemplateActivityAction } from "../services/qa-template-activity";
 
-const fieldClass = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm";
 const labelClass = "grid gap-1.5 text-sm font-medium";
 const templatePageSize = 10;
 
@@ -99,11 +104,14 @@ export function CaseTemplateDialog({ projectId, onApply, editContext, disabled }
           {onApply ? "Use a template" : "Manage templates"}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
+      <DialogContent
+        size={onApply ? "2xl" : "lg"}
+        className={onApply ? "max-h-[90dvh] max-w-5xl" : "max-h-[90dvh]"}
+      >
         <DialogHeader>
           <DialogTitle>{onApply ? "Use a template" : "Manage templates"}</DialogTitle>
           <DialogDescription>
-            {onApply ? "Fill in a starting point, then review the case before saving." : "Create reusable starting points for test cases."}
+            {onApply ? "Choose a template on the left, configure its inputs, and preview steps before applying." : "Create reusable starting points for test cases."}
           </DialogDescription>
           {!onApply && (
             <Link className="w-fit text-sm underline underline-offset-4" href={`/projects/${projectId}?tab=runs&view=templates`}>
@@ -115,6 +123,7 @@ export function CaseTemplateDialog({ projectId, onApply, editContext, disabled }
           <TemplatePanel
             path={`/api/projects/${projectId}/qa/templates`}
             editContext={editContext}
+            onClose={() => setOpen(false)}
             onApply={onApply ? (content, templateId) => { onApply(content, templateId); setOpen(false); } : undefined}
           />
         )}
@@ -128,33 +137,29 @@ export function TeamCaseTemplates() {
   const [activityRevision, setActivityRevision] = useState(0);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Manage templates</CardTitle>
-        <CardDescription>Manage templates available to everyone who can create test cases.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <TemplatePanel path="/api/admin/templates" fixedScope="team" onSaved={() => setActivityRevision(current => current + 1)} />
-        <details className="rounded-md border px-3 py-2" onToggle={event => setActivityOpen(event.currentTarget.open)}>
-          <summary className="cursor-pointer text-sm font-medium">Recent activity</summary>
+    <div className="space-y-4">
+      <div className="space-y-0.5">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">Manage templates</h2>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Manage templates available to everyone who can create test cases.
+        </p>
+      </div>
+      <TemplatePanel path="/api/admin/templates" fixedScope="team" onSaved={() => setActivityRevision(current => current + 1)} />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
+        <details className="min-w-0 flex-1" onToggle={event => setActivityOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer text-sm font-medium text-[var(--text-primary)]">Recent activity</summary>
           {activityOpen && <RecentTemplateActivity revision={activityRevision} />}
         </details>
-        <Link className="block w-fit text-sm underline underline-offset-4" href="/admin?tab=audit-logs&view=templates">
+        <Link className="shrink-0 text-xs font-medium text-[var(--primary)] underline underline-offset-4" href="/admin?tab=audit-logs&view=templates">
           View template activity
         </Link>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
 export function PersonalCaseTemplates() {
-  return (
-    <Card>
-      <CardContent className="pt-6">
-        <TemplatePanel path="/api/my-templates" fixedScope="personal" />
-      </CardContent>
-    </Card>
-  );
+  return <TemplatePanel path="/api/my-templates" fixedScope="personal" />;
 }
 
 function RecentTemplateActivity({ revision }: { revision: number }) {
@@ -189,9 +194,10 @@ function RecentTemplateActivity({ revision }: { revision: number }) {
   );
 }
 
-function TemplatePanel({ path, onApply, editContext, fixedScope, onSaved }: {
+function TemplatePanel({ path, onApply, onClose, editContext, fixedScope, onSaved }: {
   path: string;
   onApply?: ApplyTemplateChanges | undefined;
+  onClose?: (() => void) | undefined;
   editContext?: TemplateEditContext | undefined;
   fixedScope?: "personal" | "team" | undefined;
   onSaved?: (() => void) | undefined;
@@ -225,16 +231,21 @@ function TemplatePanel({ path, onApply, editContext, fixedScope, onSaved }: {
       )}
       {library
         ? onApply
-          ? <ApplyTemplate templates={library.templates} onApply={onApply} editContext={editContext} />
+          ? <ApplyTemplate templates={library.templates} onApply={onApply} onClose={onClose} editContext={editContext} />
           : <ManageTemplates path={path} library={library} onChange={setLibrary} fixedScope={fixedScope} onSaved={onSaved} />
-        : !loadError && <p role="status" className="text-sm text-muted-foreground">Loading templates…</p>}
+        : !loadError && (
+          fixedScope
+            ? <TableSkeleton showHeader={false} columns={4} rows={5} />
+            : <TableSkeleton showHeader={false} columns={3} rows={4} />
+        )}
     </>
   );
 }
 
-function ApplyTemplate({ templates, onApply, editContext }: {
+function ApplyTemplate({ templates, onApply, onClose, editContext }: {
   templates: CaseTemplate[];
   onApply: ApplyTemplateChanges;
+  onClose?: (() => void) | undefined;
   editContext?: TemplateEditContext | undefined;
 }) {
   const [selected, setSelected] = useState("");
@@ -286,76 +297,137 @@ function ApplyTemplate({ templates, onApply, editContext }: {
   if (!templates.length) return <p className="text-sm text-muted-foreground">No templates are available yet.</p>;
 
   return (
-    <>
-      <TemplateBrowser templates={templates} browser={browser} renderList={items => (
-        <fieldset className="divide-y rounded-md border">
-          <legend className="sr-only">Choose a template</legend>
-          {items.map(item => (
-            <label key={item.id} className="flex cursor-pointer items-center gap-3 px-3 py-2 text-sm">
-              <input type="radio" name={`${previewId}-template`} value={item.id} checked={selected === item.id}
-                className="accent-primary" onChange={() => {
-                  setSelected(item.id);
-                  setValues(editContext ? prefillCaseTemplateInputs(item.content, editContext.content, editContext.knownSecrets) : {});
-                  setRevealedFields([]);
-                  setError("");
-                }} />
-              <span className="min-w-0 break-words">{item.name}</span>
-            </label>
-          ))}
-        </fieldset>
-      )} />
-      <form className="space-y-4" onSubmit={apply}>
-        {template && (
-          <>
-            <h3 className="font-medium">{template.name}</h3>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {templatePlaceholders(template.content).map(name => {
-                const label = templatePlaceholderLabel(name);
-                const id = `${previewId}-input-${name}`;
-                const sensitive = isSensitiveTemplateInput(name);
-                const revealed = revealedFields.includes(name);
+    <form className="space-y-4" onSubmit={apply}>
+      <div className="grid gap-5 lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)]">
+        {/* Left column: visibility tabs, search, template list, pagination */}
+        <div className="min-w-0 space-y-3 lg:border-r lg:border-[var(--border-subtle)] lg:pr-5">
+          <TemplateBrowser templates={templates} browser={browser} renderList={items => (
+            <fieldset className="divide-y divide-[var(--border-subtle)]/70 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)]">
+              <legend className="sr-only">Choose a template</legend>
+              {items.map(item => {
+                const isSelected = selected === item.id;
                 return (
-                  <div key={name} className={labelClass}>
-                    <label htmlFor={id}>{label}</label>
-                    <div className="flex items-center gap-1">
-                      <Input
-                        id={id}
-                        type={sensitive && !revealed ? "password" : "text"}
-                        autoComplete={sensitive ? "new-password" : "off"}
-                        placeholder={name.endsWith("_selector") ? "e.g. #sign-in" : undefined}
-                        required
-                        value={values[name] ?? ""}
-                        onChange={event => setValues(current => ({ ...current, [name]: event.target.value }))}
-                      />
-                      {sensitive && (
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          aria-label={`${revealed ? "Hide" : "Show"} ${label.toLowerCase()}`}
-                          aria-controls={id}
-                          onClick={() => setRevealedFields(current =>
-                            current.includes(name) ? current.filter(field => field !== name) : [...current, name],
-                          )}
-                        >
-                          {revealed ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+                  <label
+                    key={item.id}
+                    className={`flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm transition-colors ${
+                      isSelected
+                        ? "bg-[var(--primary)]/12 font-medium text-[var(--text-primary)]"
+                        : "text-[var(--text-primary)] hover:bg-[var(--surface-secondary)]/50"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name={`${previewId}-template`}
+                      value={item.id}
+                      checked={isSelected}
+                      className="accent-[var(--primary)]"
+                      onChange={() => {
+                        setSelected(item.id);
+                        setValues(editContext ? prefillCaseTemplateInputs(item.content, editContext.content, editContext.knownSecrets) : {});
+                        setRevealedFields([]);
+                        setError("");
+                      }}
+                    />
+                    <span className="min-w-0 flex-1 break-words">{item.name}</span>
+                  </label>
                 );
               })}
+            </fieldset>
+          )} />
+        </div>
+
+        {/* Right column: configuration, dynamic placeholder fields, and step preview */}
+        <div className="min-w-0 space-y-4">
+          {template ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">{template.name}</h3>
+                <span className="text-xs text-[var(--text-muted)]">
+                  Method: <strong className="font-medium text-[var(--text-secondary)]">{template.content.method}</strong>
+                </span>
+              </div>
+
+              {templatePlaceholders(template.content).length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {templatePlaceholders(template.content).map(name => {
+                    const label = templatePlaceholderLabel(name);
+                    const id = `${previewId}-input-${name}`;
+                    const sensitive = isSensitiveTemplateInput(name);
+                    const revealed = revealedFields.includes(name);
+                    return (
+                      <div key={name} className={labelClass}>
+                        <label htmlFor={id} className="text-xs font-medium text-[var(--text-secondary)]">{label}</label>
+                        <div className="flex items-center gap-1">
+                          <Input
+                            id={id}
+                            type={sensitive && !revealed ? "password" : "text"}
+                            autoComplete={sensitive ? "new-password" : "off"}
+                            placeholder={name.endsWith("_selector") ? "e.g. #sign-in" : undefined}
+                            required
+                            value={values[name] ?? ""}
+                            onChange={event => setValues(current => ({ ...current, [name]: event.target.value }))}
+                          />
+                          {sensitive && (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={`${revealed ? "Hide" : "Show"} ${label.toLowerCase()}`}
+                              aria-controls={id}
+                              onClick={() => setRevealedFields(current =>
+                                current.includes(name) ? current.filter(field => field !== name) : [...current, name],
+                              )}
+                            >
+                              {revealed ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                  This template requires no custom inputs and is ready to apply immediately.
+                </p>
+              )}
+
+              <section aria-labelledby={previewId} className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3 text-xs">
+                <div>
+                  <h4 id={previewId} className="font-semibold uppercase tracking-wide text-[var(--text-secondary)]">Template steps</h4>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{template.content.steps}</p>
+                </div>
+                {template.content.expected ? (
+                  <div className="border-t border-[var(--border-subtle)]/70 pt-2">
+                    <h4 className="font-semibold uppercase tracking-wide text-[var(--text-secondary)]">Expected output</h4>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-sm text-[var(--text-secondary)]">{template.content.expected}</p>
+                  </div>
+                ) : null}
+              </section>
+            </>
+          ) : (
+            <div className="flex min-h-[220px] flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--surface-secondary)]/15 p-6 text-center">
+              <p className="text-sm font-medium text-[var(--text-primary)]">Select a template</p>
+              <p className="mt-1 max-w-xs text-xs text-[var(--text-muted)]">
+                Choose a template from the list to configure its inputs and preview its test steps.
+              </p>
             </div>
-            <section aria-labelledby={previewId} className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm">
-              <h3 id={previewId} className="font-medium">Template steps</h3>
-              <p className="whitespace-pre-wrap break-words text-muted-foreground">{template.content.steps}</p>
-            </section>
-          </>
-        )}
-        {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        <DialogFooter><Button type="submit" disabled={!template}>{editContext ? "Review changes" : "Apply template"}</Button></DialogFooter>
-      </form>
-    </>
+          )}
+          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+        </div>
+      </div>
+
+      <DialogFooter className="border-t border-[var(--border-subtle)] pt-3">
+        {onClose ? (
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+        ) : null}
+        <Button type="submit" disabled={!template}>
+          {editContext ? "Review changes" : "Apply template"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
@@ -523,13 +595,19 @@ function ManageTemplates({ path, library, onChange, fixedScope, onSaved }: {
                 onChange={event => update({ ...editor.definition, name: event.target.value })} />
             </label>
             {!fixedScope && (
-              <label className={labelClass}>
-                Available to
-                <select className={fieldClass} disabled={busy} value={editor.definition.scope}
-                  onChange={event => update({ ...editor.definition, scope: event.target.value as TemplateScope })}>
-                  {scopeOptions.map(scope => <option key={scope} value={scope}>{templateScopeLabels[scope]}</option>)}
-                </select>
-              </label>
+              <div className={labelClass}>
+                <span>Available to</span>
+                <SelectField
+                  aria-label="Template visibility"
+                  disabled={busy}
+                  value={editor.definition.scope}
+                  onValueChange={(next) => update({ ...editor.definition, scope: next as TemplateScope })}
+                  options={scopeOptions.map((scope) => ({
+                    value: scope,
+                    label: templateScopeLabels[scope],
+                  }))}
+                />
+              </div>
             )}
           </div>
           {editor.definition.scope === "team" && (
@@ -539,21 +617,27 @@ function ManageTemplates({ path, library, onChange, fixedScope, onSaved }: {
           {templateFields.map(({ key, label, rows, limit }) => (
             <label key={key} className={labelClass}>
               {label}
-              <textarea className={fieldClass} rows={rows} maxLength={limit} required={key !== "testData"}
+              <Textarea rows={rows} maxLength={limit} required={key !== "testData"}
                 disabled={busy} value={editor.definition.content[key]} onChange={event => update({
                   ...editor.definition, content: { ...editor.definition.content, [key]: event.target.value },
                 })} />
             </label>
           ))}
-          <label className={labelClass}>
-            Matching method
-            <select className={fieldClass} disabled={busy} value={editor.definition.content.method}
-              onChange={event => update({
-                ...editor.definition, content: { ...editor.definition.content, method: event.target.value as TemplateContent["method"] },
-              })}>
-              {matchingMethods.map(method => <option key={method} value={method}>{method}</option>)}
-            </select>
-          </label>
+          <div className={labelClass}>
+            <span>Matching method</span>
+            <SelectField
+              aria-label="Matching method"
+              disabled={busy}
+              value={editor.definition.content.method}
+              onValueChange={(next) => update({
+                ...editor.definition, content: { ...editor.definition.content, method: next as TemplateContent["method"] },
+              })}
+              options={matchingMethods.map((method) => ({
+                value: method,
+                label: method,
+              }))}
+            />
+          </div>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={() => { setEditor(undefined); setError(""); }}>Cancel</Button>
             <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save template"}</Button>
@@ -572,61 +656,211 @@ function ManageTemplates({ path, library, onChange, fixedScope, onSaved }: {
       ) : (
         <>
           {fixedScope ? (
-            <>
-              <div className="flex flex-wrap items-end gap-3">
-                <label className={`${labelClass} min-w-48 flex-1`}>
-                  Search
-                  <Input type="search" placeholder="Search template names" value={browser.search}
-                    onChange={event => browser.changeSearch(event.target.value)} />
-                </label>
-                {teamOnly && (
-                  <>
-                    <label className={labelClass}>
-                      Matching method
-                      <select className={`${fieldClass} h-10`} value={matchingMethodFilter} onChange={event => {
-                        setMatchingMethodFilter(event.target.value);
-                        browser.setPage(1);
-                      }}>
-                        <option value="">All methods</option>
-                        {matchingMethods.map(method => (
-                          <option key={method} value={method}>{method.charAt(0).toUpperCase() + method.slice(1)}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className={labelClass}>
-                      Template inputs
-                      <select className={`${fieldClass} h-10`} value={inputFilter} onChange={event => {
-                        setInputFilter(event.target.value);
-                        browser.setPage(1);
-                      }}>
-                        <option value="">All templates</option>
-                        <option value="required">Requires inputs</option>
-                        <option value="none">No inputs</option>
-                      </select>
-                    </label>
-                  </>
-                )}
-                {filtersActive && <Button type="button" variant="ghost" onClick={clearFilters}>Clear filters</Button>}
+            <DataSurface>
+              <DataToolbar>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-64">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      type="search"
+                      aria-label="Search template names"
+                      placeholder="Search template names…"
+                      className="h-9 pl-9 text-xs"
+                      value={browser.search}
+                      onChange={event => browser.changeSearch(event.target.value)}
+                    />
+                  </div>
+                  {teamOnly && (
+                    <>
+                      <SelectField
+                        aria-label="Filter by matching method"
+                        className="h-9 w-36 text-xs"
+                        value={matchingMethodFilter}
+                        onValueChange={(next) => {
+                          setMatchingMethodFilter(next);
+                          browser.setPage(1);
+                        }}
+                        options={[
+                          { value: "", label: "All methods" },
+                          ...matchingMethods.map((method) => ({
+                            value: method,
+                            label: method.charAt(0).toUpperCase() + method.slice(1),
+                          })),
+                        ]}
+                      />
+                      <SelectField
+                        aria-label="Filter by template inputs"
+                        className="h-9 w-40 text-xs"
+                        value={inputFilter}
+                        onValueChange={(next) => {
+                          setInputFilter(next);
+                          browser.setPage(1);
+                        }}
+                        options={[
+                          { value: "", label: "All inputs" },
+                          { value: "required", label: "Requires inputs" },
+                          { value: "none", label: "No inputs" },
+                        ]}
+                      />
+                    </>
+                  )}
+                  {filtersActive && (
+                    <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditor({ definition: teamOnly ? { ...emptyTemplate, scope: "team" } : emptyTemplate });
+                    setError("");
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  New template
+                </Button>
+              </DataToolbar>
+
+              <div className="w-full overflow-x-auto qa-scrollbar">
+                <Table aria-label={teamOnly ? "Team templates" : "Personal templates"}>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Template Name</TableHead>
+                      <TableHead>Matching Method</TableHead>
+                      <TableHead>Inputs</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {fixedScopeTemplates.length === 0 ? (
+                      <TableEmptyRow
+                        colSpan={4}
+                        icon={<FileText className="h-5 w-5" aria-hidden="true" />}
+                        title={
+                          filtersActive
+                            ? "No results match your filters"
+                            : teamOnly
+                              ? "No team templates yet"
+                              : "No templates yet"
+                        }
+                        description={
+                          filtersActive
+                            ? "Try adjusting your search query or filters to view templates."
+                            : teamOnly
+                              ? "Create reusable test case templates available across all workspace projects."
+                              : "Create reusable personal templates to speed up authoring test cases across your projects."
+                        }
+                        action={
+                          filtersActive ? (
+                            <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+                              Clear filters
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditor({ definition: teamOnly ? { ...emptyTemplate, scope: "team" } : emptyTemplate });
+                                setError("");
+                              }}
+                            >
+                              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                              New template
+                            </Button>
+                          )
+                        }
+                      />
+                    ) : (
+                      paginateItems(fixedScopeTemplates, browser.page, browser.pageSize).map((template) => {
+                        const placeholders = templatePlaceholders(template.content);
+                        return (
+                          <TableRow key={template.id}>
+                            <TableCell className="min-w-[200px] font-medium text-[var(--text-primary)]">
+                              {template.name}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap">
+                              <Badge variant="muted" className="text-[11px] capitalize">
+                                {template.content.method}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs text-[var(--text-secondary)]">
+                              {placeholders.length === 0
+                                ? "None"
+                                : `${placeholders.length} ${placeholders.length === 1 ? "input" : "inputs"}`}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-right">
+                              {template.canManage ? (
+                                <div className="inline-flex items-center justify-end gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    aria-label={`Edit ${template.name}`}
+                                    onClick={() => { setEditor({ id: template.id, definition: template }); setError(""); }}
+                                  >
+                                    Edit
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    aria-label={`Retire ${template.name}`}
+                                    onClick={() => { setRetiring(template); setError(""); }}
+                                  >
+                                    Retire
+                                  </Button>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-[var(--text-muted)]">Read-only</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
               </div>
-              {filtersActive && fixedScopeTemplates.length === 0
-                ? <p className="text-sm text-muted-foreground">No templates match your search or filters.</p>
-                : renderList(paginateItems(fixedScopeTemplates, browser.page, browser.pageSize))}
-              {fixedScopeTemplates.length > Math.min(templatePageSize, browser.pageSize) && (
-                <Pagination currentPage={browser.page} pageSize={browser.pageSize} totalItems={fixedScopeTemplates.length}
-                  itemLabel="templates" ariaLabel="Template pages" onPageChange={browser.setPage}
-                  onPageSizeChange={browser.changePageSize} />
-              )}
-            </>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
+                <span className="tabular-nums">
+                  {fixedScopeTemplates.length}{" "}
+                  {fixedScopeTemplates.length === 1 ? "template" : "templates"}
+                </span>
+                {fixedScopeTemplates.length > Math.min(templatePageSize, browser.pageSize) ? (
+                  <Pagination
+                    currentPage={browser.page}
+                    pageSize={browser.pageSize}
+                    totalItems={fixedScopeTemplates.length}
+                    itemLabel="templates"
+                    ariaLabel="Template pages"
+                    onPageChange={browser.setPage}
+                    onPageSizeChange={browser.changePageSize}
+                  />
+                ) : null}
+              </div>
+            </DataSurface>
           )
-            : <TemplateBrowser templates={library.templates} browser={browser} renderList={renderList} />}
-          {(fixedScope || browser.scope !== "team" || library.canShareTeam) && (
-            <DialogFooter>
-              <Button disabled={busy} onClick={() => {
-                setEditor({ definition: teamOnly ? { ...emptyTemplate, scope: "team" } : emptyTemplate });
-                setError("");
-              }}>New template</Button>
-            </DialogFooter>
-          )}
+            : (
+              <>
+                <TemplateBrowser templates={library.templates} browser={browser} renderList={renderList} />
+                {(browser.scope !== "team" || library.canShareTeam) && (
+                  <DialogFooter>
+                    <Button disabled={busy} onClick={() => {
+                      setEditor({ definition: emptyTemplate });
+                      setError("");
+                    }}>New template</Button>
+                  </DialogFooter>
+                )}
+              </>
+            )}
         </>
       )}
     </>

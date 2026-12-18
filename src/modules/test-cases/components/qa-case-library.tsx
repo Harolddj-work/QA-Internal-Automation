@@ -42,7 +42,7 @@ import {
 import { Input } from "@/shared/components/ui/input";
 import { Label } from "@/shared/components/ui/label";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   Table,
   TableBody,
@@ -132,9 +132,6 @@ const blank: QaCaseContent = {
   assertionMethods: {},
   draft: false,
 };
-
-const fieldClass = `${nativeSelectClassName} w-full`;
-const selectClass = `${nativeSelectClassName} h-10`;
 
 const textFields = [
   ["precondition", "Preconditions", 4000],
@@ -1308,13 +1305,16 @@ export function QaCaseLibrary({
         </Alert>
       )}
 
-      {/* Section A: Minimalist Workbook Summary */}
-      <section aria-label="Workbook summary" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
+      {/* Section A: Compact Enterprise Workbook Summary Strip */}
+      <section
+        aria-label="Workbook summary"
+        className="grid grid-cols-2 divide-y divide-[var(--border-subtle)]/70 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] sm:grid-cols-4 sm:divide-x sm:divide-y-0"
+      >
+        <div className="px-3.5 py-2.5">
           <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             Workbook
           </p>
-          <p className="mt-1 truncate text-sm font-semibold text-[var(--text-primary)]">
+          <p className="mt-0.5 truncate text-sm font-semibold text-[var(--text-primary)]">
             {fileFilter !== "all" && fileFilter !== MANUAL_FILE_FILTER
               ? fileFilter
               : availableSourceFiles.files.length === 1
@@ -1323,40 +1323,40 @@ export function QaCaseLibrary({
                   ? `${availableSourceFiles.files.length} workbooks`
                   : "No workbook"}
           </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+          <p className="text-[11px] text-[var(--text-muted)]">
             {active.length} active · {retiredCount} retired
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
+        <div className="px-3.5 py-2.5">
           <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             Total Cases
           </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-[var(--text-primary)]">
+          <p className="mt-0.5 text-lg font-bold tabular-nums text-[var(--text-primary)]">
             {cases.length}
           </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+          <p className="text-[11px] text-[var(--text-muted)]">
             {visible.length} shown in table
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
+        <div className="px-3.5 py-2.5">
           <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             Ready
           </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-[var(--status-pass-fg)]">
+          <p className="mt-0.5 text-lg font-bold tabular-nums text-[var(--status-pass-fg)]">
             {ready.length}
           </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+          <p className="text-[11px] text-[var(--text-muted)]">
             Eligible for execution
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
+        <div className="px-3.5 py-2.5">
           <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             Needs Attention
           </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-[var(--status-flaky-fg)]">
+          <p className="mt-0.5 text-lg font-bold tabular-nums text-[var(--status-flaky-fg)]">
             {active.filter((item) => {
               const prep = prepFor(item);
               return (
@@ -1365,7 +1365,7 @@ export function QaCaseLibrary({
               );
             }).length}
           </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+          <p className="text-[11px] text-[var(--text-muted)]">
             Drafts or invalid steps
           </p>
         </div>
@@ -1373,23 +1373,31 @@ export function QaCaseLibrary({
 
       {/* Section B: Dedicated Main Workflow Actions */}
       {canEdit && requiresEnvironment && (
-        <div className="space-y-2 rounded-lg border p-4">
-          <Label htmlFor="project-run-environment">Run environment</Label>
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
+          <Label htmlFor="project-run-environment" className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
+            Run environment
+          </Label>
           {environments.length ? (
-            <select
+            <SelectField
               id="project-run-environment"
-              className={`${nativeSelectClassName} block max-w-xl`}
+              aria-label="Run environment"
+              placeholder="Select an environment"
+              className="max-w-md flex-1"
               value={environmentId}
               disabled={isBusy}
-              onChange={(event) => {
-                setSelectedEnvironment(event.target.value);
+              onValueChange={(next) => {
+                setSelectedEnvironment(next);
                 setPrepared({});
                 setError("");
               }}
-            >
-              <option value="">Select an environment</option>
-              {environments.map((environment) => <option key={environment.id} value={environment.id}>{environment.name} ({environment.base_url})</option>)}
-            </select>
+              options={[
+                { value: "", label: "Select an environment" },
+                ...environments.map((environment) => ({
+                  value: environment.id,
+                  label: `${environment.name} (${environment.base_url})`,
+                })),
+              ]}
+            />
           ) : (
             <p className="text-sm text-[var(--text-secondary)]">
               <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> before running cases.
@@ -1658,7 +1666,7 @@ export function QaCaseLibrary({
       )}
 
       {/* Filter Bar: Search, Worksheet, Outcome/Failed, Show Retired Only */}
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/15 p-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2.5">
         <Input
           className="min-w-[200px] max-w-xs flex-1"
           aria-label="Search test cases"
@@ -1668,35 +1676,36 @@ export function QaCaseLibrary({
         />
 
         {availableWorksheets.length > 0 && (
-          <select
+          <SelectField
             aria-label="Filter by worksheet"
-            className={selectClass}
+            className="w-44 text-xs"
             value={effectiveSheetFilter}
-            onChange={(event) => setSheetFilter(event.target.value)}
-          >
-            <option value="all">All worksheets</option>
-            {availableWorksheets.map((sheetName) => (
-              <option key={sheetName} value={sheetName}>
-                {sheetName}
-              </option>
-            ))}
-          </select>
+            onValueChange={(next) => setSheetFilter(next)}
+            options={[
+              { value: "all", label: "All worksheets" },
+              ...availableWorksheets.map((sheetName) => ({
+                value: sheetName,
+                label: sheetName,
+              })),
+            ]}
+          />
         )}
 
-        <select
+        <SelectField
           aria-label="Filter by status or outcome"
-          className={selectClass}
+          className="w-52 text-xs"
           value={outcomeFilter}
-          onChange={(event) => setOutcomeFilter(event.target.value as OutcomeFilterValue)}
-        >
-          <option value="all">All statuses</option>
-          <option value="failed">Failed only</option>
-          <option value="failed_any">Failed / Error / Blocked / Flaky</option>
-          <option value="passed">Passed</option>
-          <option value="flaky">Flaky</option>
-          <option value="not_run">Not run yet</option>
-          <option value="needs_attention">Draft / Needs attention</option>
-        </select>
+          onValueChange={(next) => setOutcomeFilter(next as OutcomeFilterValue)}
+          options={[
+            { value: "all", label: "All statuses" },
+            { value: "failed", label: "Failed only" },
+            { value: "failed_any", label: "Failed / Error / Blocked / Flaky" },
+            { value: "passed", label: "Passed" },
+            { value: "flaky", label: "Flaky" },
+            { value: "not_run", label: "Not run yet" },
+            { value: "needs_attention", label: "Draft / Needs attention" },
+          ]}
+        />
 
         <label className="flex cursor-pointer items-center gap-2 text-sm">
           <input
@@ -3230,25 +3239,25 @@ function CaseEditor({
           />
         ))}
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            Default matching method
-            <select
-              className={fieldClass}
+          <div className="space-y-1 text-sm">
+            <span className="block text-xs font-medium text-[var(--text-secondary)]">
+              Default matching method
+            </span>
+            <SelectField
+              aria-label="Default matching method"
               value={content.method}
-              onChange={(event) =>
+              onValueChange={(next) =>
                 setContent((current) => ({
                   ...current,
-                  method: event.target.value as QaCaseContent["method"],
+                  method: next as QaCaseContent["method"],
                 }))
               }
-            >
-              {matchingMethods.map((method) => (
-                <option key={method} value={method}>
-                  {method}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={matchingMethods.map((method) => ({
+                value: method,
+                label: method,
+              }))}
+            />
+          </div>
           <label className="space-y-1 text-sm">
             Login dependency group (optional)
             <Input
@@ -3293,26 +3302,24 @@ function CaseEditor({
                   )
                 }
               />
-              <select
-                className="rounded border bg-background px-3 py-2 text-sm"
+              <SelectField
+                className="w-36"
                 aria-label="Assertion matching method"
                 value={method}
-                onChange={(event) =>
+                onValueChange={(next) =>
                   setOverrides((current) =>
                     current.map((entry, i) =>
                       i === row
-                        ? [entry[0], event.target.value as QaCaseContent["method"]]
+                        ? [entry[0], next as QaCaseContent["method"]]
                         : entry,
                     ),
                   )
                 }
-              >
-                {matchingMethods.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
+                options={matchingMethods.map((option) => ({
+                  value: option,
+                  label: option,
+                }))}
+              />
               <Button
                 type="button"
                 size="sm"

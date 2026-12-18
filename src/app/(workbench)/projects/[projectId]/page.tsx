@@ -226,7 +226,7 @@ export default async function ProjectPage({
   );
 
   return (
-    <PageContainer className="space-y-6 pt-6">
+    <PageContainer className="space-y-4 pt-3">
       {/* Tab 1: Overview */}
       {activeTab === "overview" ? (
         <>

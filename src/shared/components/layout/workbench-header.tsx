@@ -153,8 +153,8 @@ export function WorkbenchHeader({
   const routeContext = getRouteContextLabel(pathname, qaRole);
 
   return (
-    <header className="sticky top-2.5 z-40 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-header-panel)] shadow-[var(--shell-panel-shadow)] backdrop-blur-md sm:top-3 print:hidden">
-      <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6">
+    <header className="relative z-40 shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-header-panel)] shadow-[var(--shell-panel-shadow)] print:hidden">
+      <div className="flex h-12 items-center justify-between gap-3 px-3 sm:px-4">
         {/* Left: Mobile drawer trigger + brand (mobile/tablet) OR page context (desktop) */}
         <div className="flex min-w-0 items-center gap-2.5">
           {onOpenMobileMenu ? (

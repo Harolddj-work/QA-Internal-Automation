@@ -317,10 +317,10 @@ export function QaReviewDetails({
       {/* =====================================================================
           ON-SCREEN APPLICATION INTERFACE (Hidden in Print / PDF)
          ===================================================================== */}
-      <div className="space-y-6 print:hidden">
+      <div className="space-y-4 print:hidden">
         {/* A. Review Header */}
         <Card>
-          <CardHeader className="flex-row flex-wrap items-start justify-between gap-4">
+          <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2.5">
                 <CardTitle className="text-lg font-semibold">
@@ -343,6 +343,14 @@ export function QaReviewDetails({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {(canClaim || canReview || canCertify) ? (
+                <Button size="sm" asChild title="Jump to review decision actions">
+                  <a href="#review-actions">
+                    <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    {canCertify ? "Certify / Decide" : canClaim ? "Claim Review" : "Review Decision"}
+                  </a>
+                </Button>
+              ) : null}
               {review.root_run_id ? (
                 <Button variant="outline" size="sm" asChild title="Open source test run report">
                   <Link href={`/projects/${review.project_id}/runs/${review.root_run_id}`}>
@@ -377,7 +385,7 @@ export function QaReviewDetails({
         ) : null}
 
         {/* B. Submission Information & C. Review Decisions */}
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base font-semibold">
@@ -780,7 +788,7 @@ export function QaReviewDetails({
 
         {/* F. Review Actions (Preserved Workflow & Rules) */}
         {(canClaim || canReview || canCertify) && (
-          <Card>
+          <Card id="review-actions" className="scroll-mt-4 border-[var(--primary)]/35">
             <CardHeader>
               <CardTitle className="text-base font-semibold">
                 Review Actions

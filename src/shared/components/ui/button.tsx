@@ -22,10 +22,10 @@ const buttonVariants = cva(
           "bg-[var(--destructive)] text-[var(--destructive-foreground)] hover:opacity-90",
       },
       size: {
-        default: "h-10 px-4 py-2",
+        default: "h-9 px-3.5 py-2",
         sm: "h-8 rounded-md px-3 text-xs",
-        lg: "h-11 rounded-lg px-6 text-base",
-        icon: "h-10 w-10",
+        lg: "h-10 rounded-lg px-5 text-sm",
+        icon: "h-9 w-9",
         "icon-sm": "h-8 w-8 rounded-md",
       },
     },

@@ -49,8 +49,8 @@ export default async function ProjectWorkspaceLayout({
 
   return (
     <div className="min-w-0">
-      <div className="mx-auto w-full max-w-[1400px] px-4 pt-6 sm:px-6 lg:px-8 lg:pt-8 print:hidden">
-        <div className="space-y-4">
+      <div className="w-full min-w-0 px-3 pt-3 sm:px-4 lg:px-5 lg:pt-4 print:hidden">
+        <div className="space-y-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 space-y-1.5">
               <Breadcrumbs
@@ -59,7 +59,7 @@ export default async function ProjectWorkspaceLayout({
                   { label: project.name },
                 ]}
               />
-              <h1 className="truncate text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+              <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
                 {project.name}
               </h1>
             </div>
