@@ -17,6 +17,17 @@ export class MissingZendeskAccountSessionError extends Error {
   }
 }
 
+export class ZendeskOAuthAccessError extends Error {
+  constructor(status: 401 | 403) {
+    super(status === 401
+      ? "Zendesk rejected the environment's OAuth token (HTTP 401). Check that the token is current and was issued for this Zendesk site."
+      : "Zendesk denied access (HTTP 403). Check the OAuth token's scopes and the Zendesk test account's permissions.");
+    this.name = "ZendeskOAuthAccessError";
+  }
+}
+  }
+}
+
 export function isZendeskHost(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);

@@ -15,7 +15,7 @@ import type { EnvironmentAuthMode, ProjectEnvironment } from "../../../../apps/w
 const authLabels: Record<EnvironmentAuthMode, string> = {
   none: "None",
   login: "Browser login",
-  zendesk_oauth: "Zendesk OAuth access token",
+  zendesk_oauth: "Zendesk OAuth access token (API)",
 };
 
 function EnvironmentForm({ projectId, environment, sourceBaseUrl, onSaved, onCancel }: {
@@ -79,7 +79,11 @@ function EnvironmentForm({ projectId, environment, sourceBaseUrl, onSaved, onCan
           </div>
         )}
         {mode === "zendesk_oauth" && (
-          <div className="space-y-2"><Label htmlFor="environment-oauth">Zendesk OAuth access token</Label><Input id="environment-oauth" name="oauthToken" type="password" autoComplete="new-password" maxLength={4096} required={environment?.auth_mode !== "zendesk_oauth"} /></div>
+          <div className="space-y-2">
+            <Label htmlFor="environment-oauth">Zendesk OAuth access token</Label>
+            <Input id="environment-oauth" name="oauthToken" type="password" autoComplete="new-password" maxLength={4096} required={environment?.auth_mode !== "zendesk_oauth"} aria-describedby="environment-oauth-help" />
+            <p id="environment-oauth-help" className="text-sm text-[var(--text-secondary)]">Paste an OAuth access token issued for this Zendesk site. When a test opens a Zendesk URL under <code>/api/</code>, the workbench sends the token with the request. For tests that sign in on a web page, choose Browser login.</p>
+          </div>
         )}
         <div className="space-y-2">
           <Label htmlFor="environment-forms">Ticket forms (optional)</Label>

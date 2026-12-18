@@ -20,6 +20,7 @@ import {
     MissingZendeskOAuthError,
     normalizeZendeskOAuthToken,
     requiresZendeskAccountSession,
+    ZendeskOAuthAccessError,
 } from "./oauth.js";
 import {
     isSupportedZendeskExternalAssertion,
@@ -170,6 +171,7 @@ export function errorKind(error: unknown): string {
         || error instanceof MissingZendeskOAuthError
         || error instanceof MissingZendeskAccountSessionError
         || error instanceof ZendeskApiAuthError
+        || error instanceof ZendeskOAuthAccessError
     ) {
         return error.message;
     }
@@ -207,6 +209,7 @@ export async function executeAttempt(
     // the QA user's logged-in Zendesk browser session (storageState) instead.
     const effectiveOAuthToken = isDirectApiCase ? undefined : options.zendeskOAuthToken;
     const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
     if (effectiveOAuthToken) sensitiveValues.push(effectiveOAuthToken);
     if (options.environmentLogin) sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
@@ -309,7 +312,7 @@ export async function executeAttempt(
                     sensitiveValues.push(code);
                     if (action.type === "fill" || action.type === "select") {
                         await runAction(page, action, options.origins, options.timeout, {
-                            zendeskOAuthToken: effectiveOAuthToken,
+                            ...runtimeSecrets,
                             overrideValue: code,
                         });
                     } else {
@@ -317,9 +320,7 @@ export async function executeAttempt(
                         if (detected) {
                             await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
                         } else {
-                            await runAction(page, action, options.origins, options.timeout, {
-                                zendeskOAuthToken: effectiveOAuthToken,
-                            });
+                            await runAction(page, action, options.origins, options.timeout, runtimeSecrets);
                         }
                     }
                     handledLiveTwoFactorSignature = `${page.url()}::explicit`;
@@ -335,7 +336,7 @@ export async function executeAttempt(
                     usedEnvironmentLogin = true;
                 }
                 await runAction(page, action, options.origins, options.timeout, {
-                    zendeskOAuthToken: effectiveOAuthToken,
+                    ...runtimeSecrets,
                     ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                 });
                 checkPage();
