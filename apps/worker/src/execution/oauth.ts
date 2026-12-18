@@ -8,6 +8,26 @@ export class MissingZendeskOAuthError extends Error {
   }
 }
 
+export class MissingZendeskAccountSessionError extends Error {
+  constructor() {
+    super(
+      "This test case calls a Zendesk API directly and requires a signed-in Zendesk account (not OAuth). Sign in to Zendesk in the workbench and run again.",
+    );
+    this.name = "MissingZendeskAccountSessionError";
+  }
+}
+
+export class ZendeskOAuthAccessError extends Error {
+  constructor(status: 401 | 403) {
+    super(status === 401
+      ? "Zendesk rejected the environment's OAuth token (HTTP 401). Check that the token is current and was issued for this Zendesk site."
+      : "Zendesk denied access (HTTP 403). Check the OAuth token's scopes and the Zendesk test account's permissions.");
+    this.name = "ZendeskOAuthAccessError";
+  }
+}
+  }
+}
+
 export function isZendeskHost(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -33,6 +53,20 @@ export function isZendeskApiUrl(rawUrl: string): boolean {
   }
 }
 
+/**
+ * Returns true for Zendesk Agent workspace URLs (`https://*.zendesk.com/agent/...`).
+ */
+export function isZendeskAgentUrl(rawUrl: string): boolean {
+  if (!isZendeskHost(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname.toLocaleLowerCase();
+    return pathname === "/agent" || pathname.startsWith("/agent/");
+  } catch {
+    return false;
+  }
+}
+
 export function hasOAuthPlaceholder(value: string): boolean {
   ZENDESK_OAUTH_PLACEHOLDER_PATTERN.lastIndex = 0;
   return ZENDESK_OAUTH_PLACEHOLDER_PATTERN.test(value);
@@ -51,4 +85,59 @@ export function resolveOAuthPlaceholders(value: string, token?: string): string 
   }
   ZENDESK_OAUTH_PLACEHOLDER_PATTERN.lastIndex = 0;
   return value.replace(ZENDESK_OAUTH_PLACEHOLDER_PATTERN, trimmed);
+}
+
+export interface ApiCaseClassificationInput {
+  actions: ReadonlyArray<{ type: string; url?: string; value?: string; description?: string; sourceStep?: string }>;
+  preCondition?: string | null;
+  sourceTestSteps?: string;
+}
+
+/**
+ * Identifies whether a planned test case is a direct Zendesk API-call test case
+ * (starts by navigating directly to `https://*.zendesk.com/api/...` without an
+ * explicit `{{ZENDESK_OAUTH_KEY}}` placeholder). Even if a legacy precondition
+ * mentions "Zendesk OAuth", direct Zendesk API calls bypass OAuth and instead
+ * authenticate via the QA user's logged-in Zendesk account browser session.
+ */
+export function isDirectZendeskApiCase(item: ApiCaseClassificationInput): boolean {
+  const firstAction = item.actions[0];
+  if (!firstAction || firstAction.type !== "navigate" || typeof firstAction.url !== "string") {
+    return false;
+  }
+  if (!isZendeskApiUrl(firstAction.url)) {
+    return false;
+  }
+
+  const combinedText = [
+    item.preCondition ?? "",
+    item.sourceTestSteps ?? "",
+    ...item.actions.flatMap((action) => [
+      action.url ?? "",
+      action.value ?? "",
+      action.description ?? "",
+      action.sourceStep ?? "",
+    ]),
+  ].join("\n");
+
+  if (hasOAuthPlaceholder(combinedText)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Returns true if the test case should load the QA user's logged-in Zendesk
+ * account browser session (`storageState`): either a direct Zendesk API call
+ * or an Agent workspace (`/agent/...`) case. Public Help Center forms (`/hc/...`)
+ * stay in a fresh anonymous context so end-user fields remain visible.
+ */
+export function requiresZendeskAccountSession(item: ApiCaseClassificationInput): boolean {
+  if (isDirectZendeskApiCase(item)) {
+    return true;
+  }
+  return item.actions.some(
+    (action) => action.type === "navigate" && typeof action.url === "string" && isZendeskAgentUrl(action.url),
+  );
 }

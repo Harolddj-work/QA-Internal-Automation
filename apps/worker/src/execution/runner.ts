@@ -12,7 +12,24 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
-import { hasOAuthPlaceholder, isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
+import {
+    hasOAuthPlaceholder,
+    isDirectZendeskApiCase,
+    isZendeskApiUrl,
+    MissingZendeskAccountSessionError,
+    MissingZendeskOAuthError,
+    normalizeZendeskOAuthToken,
+    requiresZendeskAccountSession,
+    ZendeskOAuthAccessError,
+} from "./oauth.js";
+import {
+    isSupportedZendeskExternalAssertion,
+    isZendeskExternalAssertion,
+    resolveZendeskExternalAssertionUrl,
+    runZendeskExternalAssertion,
+    ZendeskApiAuthError,
+    type CachedApiResponse,
+} from "./zendesk-api.js";
 import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -101,10 +118,23 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         return "Missing executable actions, assertions or source provenance.";
     if (item.executionProfile.mode !== "browser" || item.executionProfile.conversationTransport !== null)
         return "Conversation/hybrid adapter is not implemented.";
-    const unavailable = item.requiredAdapters.filter(a => a !== "playwright");
+    const usesBrowserZendeskApi = item.actions.some(
+        (action) => action.type === "navigate" && isZendeskApiUrl(action.url),
+    );
+    const hasZendeskExternalAssertion = item.assertions.some(
+        (assertion) => assertion.type === "external" && assertion.target === "zendesk_api",
+    );
+    const unavailable = item.requiredAdapters.filter((adapter) => {
+        if (adapter === "playwright") return false;
+        if (adapter === "zendesk_api" && (usesBrowserZendeskApi || hasZendeskExternalAssertion)) return false;
+        return true;
+    });
     if (unavailable.length)
         return `Required adapter(s) unavailable: ${unavailable.join(", ")}.`;
-    if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !BROWSER_ASSERTIONS.has(a.type)))
+    const isSupportedAssertion = (assertion: InstructionCase["assertions"][number]): boolean =>
+        BROWSER_ASSERTIONS.has(assertion.type)
+        || (assertion.type === "external" && assertion.target === "zendesk_api");
+    if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !isSupportedAssertion(a)))
         return "Plan requires an unavailable or undeclared execution capability.";
     if (!options.allowRepeat)
         return `Set QA_ALLOW_REPEAT=1 only after authorizing up to ${MAX_ATTEMPTS} total attempts in a test environment.`;
@@ -124,11 +154,25 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     catch {
         return "Invalid or unapproved navigation URL.";
     }
+    for (const assertion of item.assertions) {
+        if (isZendeskExternalAssertion(assertion)) {
+            if (!resolveZendeskExternalAssertionUrl(assertion, item.actions, options.origins)) {
+                return "Invalid or unapproved Zendesk API assertion target.";
+            }
+        }
+    }
     return null;
 }
 // Error output is deliberately limited; raw Playwright logs may contain secrets and input values.
 export function errorKind(error: unknown): string {
-    if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError || error instanceof MissingZendeskOAuthError) {
+    if (
+        error instanceof TwoFactorTimeoutError
+        || error instanceof TwoFactorCancelledError
+        || error instanceof MissingZendeskOAuthError
+        || error instanceof MissingZendeskAccountSessionError
+        || error instanceof ZendeskApiAuthError
+        || error instanceof ZendeskOAuthAccessError
+    ) {
         return error.message;
     }
     const message = error instanceof Error ? error.message : "";
@@ -159,8 +203,15 @@ export async function executeAttempt(
     let blockedNavigation = false;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const isDirectApiCase = isDirectZendeskApiCase(item);
+    const usesZendeskAccountSession = requiresZendeskAccountSession(item);
+    // Direct Zendesk API-call cases must NOT use OAuth; they authenticate using
+    // the QA user's logged-in Zendesk browser session (storageState) instead.
+    const effectiveOAuthToken = isDirectApiCase ? undefined : options.zendeskOAuthToken;
+    const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
-    if (options.zendeskOAuthToken) sensitiveValues.push(options.zendeskOAuthToken);
+    if (effectiveOAuthToken) sensitiveValues.push(effectiveOAuthToken);
     if (options.environmentLogin) sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
     let usedEnvironmentLogin = false;
     for (const action of item.actions) {
@@ -180,7 +231,13 @@ export async function executeAttempt(
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), options.origins); };
     try {
-        context = await browser.newContext({ serviceWorkers: "block", ...(options.storageState ? { storageState: options.storageState } : {}) });
+        if (isDirectApiCase && !effectiveStorageState) {
+            throw new MissingZendeskAccountSessionError();
+        }
+        if (isDirectApiCase) {
+            result.runtime.authMode = "zendesk_account_session";
+        }
+        context = await browser.newContext({ serviceWorkers: "block", ...(effectiveStorageState ? { storageState: effectiveStorageState } : {}) });
         await context.route("**/*", async (route) => {
             const request = route.request();
             if (request.isNavigationRequest()) {
@@ -193,8 +250,8 @@ export async function executeAttempt(
                     return;
                 }
             }
-            if (options.zendeskOAuthToken && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
-                const headers = { ...request.headers(), authorization: `Bearer ${options.zendeskOAuthToken}` };
+            if (effectiveOAuthToken && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
+                const headers = { ...request.headers(), authorization: `Bearer ${effectiveOAuthToken}` };
                 if (options.managedEnvironment) {
                     // Keep the bearer header on the selected host's request, including when it redirects.
                     const response = await route.fetch({ headers, maxRedirects: 0 });
@@ -234,6 +291,7 @@ export async function executeAttempt(
         page.setDefaultNavigationTimeout(options.timeout);
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
+        const apiResponseCache = new Map<string, CachedApiResponse>();
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
@@ -254,7 +312,7 @@ export async function executeAttempt(
                     sensitiveValues.push(code);
                     if (action.type === "fill" || action.type === "select") {
                         await runAction(page, action, options.origins, options.timeout, {
-                            zendeskOAuthToken: options.zendeskOAuthToken,
+                            ...runtimeSecrets,
                             overrideValue: code,
                         });
                     } else {
@@ -262,9 +320,7 @@ export async function executeAttempt(
                         if (detected) {
                             await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
                         } else {
-                            await runAction(page, action, options.origins, options.timeout, {
-                                zendeskOAuthToken: options.zendeskOAuthToken,
-                            });
+                            await runAction(page, action, options.origins, options.timeout, runtimeSecrets);
                         }
                     }
                     handledLiveTwoFactorSignature = `${page.url()}::explicit`;
@@ -280,10 +336,30 @@ export async function executeAttempt(
                     usedEnvironmentLogin = true;
                 }
                 await runAction(page, action, options.origins, options.timeout, {
-                    zendeskOAuthToken: options.zendeskOAuthToken,
+                    ...runtimeSecrets,
                     ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                 });
                 checkPage();
+                if (action.type === "navigate" && isZendeskApiUrl(action.url)) {
+                    const preText = await page.locator("pre").first().textContent({ timeout: 2000 }).catch(() => null);
+                    if (preText) {
+                        const trimmed = preText.trim();
+                        try {
+                            JSON.parse(trimmed);
+                            const entry: CachedApiResponse = {
+                                url: action.url,
+                                status: 200,
+                                bodyText: trimmed,
+                            };
+                            apiResponseCache.set(action.url, entry);
+                            if (page.url() !== action.url) {
+                                apiResponseCache.set(page.url(), entry);
+                            }
+                        } catch {
+                            // Not valid JSON; let external assertions fetch live status/body via page.request.
+                        }
+                    }
+                }
                 result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
 
                 const nextAction = item.actions[index + 1];
@@ -348,11 +424,22 @@ export async function executeAttempt(
             activeStepIndex = index;
             try {
                 checkPage();
-                const outcome = await runAssertion(page, assertion, options.assertionTimeout, options.captureText, validation ? {
-                    method: validation.assertionMethods[String(index + 1)] ?? validation.method,
-                    sensitiveValues,
-                    semantic: options.semantic,
-                } : undefined);
+                const outcome = isSupportedZendeskExternalAssertion(assertion, item.actions, options.origins)
+                    ? await runZendeskExternalAssertion({
+                        page,
+                        assertion,
+                        actions: item.actions,
+                        origins: options.origins,
+                        timeout: options.assertionTimeout,
+                        responseCache: apiResponseCache,
+                        oauthToken: effectiveOAuthToken,
+                        sensitiveValues,
+                    })
+                    : await runAssertion(page, assertion, options.assertionTimeout, options.captureText, validation ? {
+                        method: validation.assertionMethods[String(index + 1)] ?? validation.method,
+                        sensitiveValues,
+                        semantic: options.semantic,
+                    } : undefined);
                 checkPage();
                 if (!outcome.passed || outcome.reviewRequired) {
                     logCollector.push(outcome.reviewRequired ? "warn" : "error", "runner", `Assertion ${index + 1} (${assertion.type}): ${outcome.detail}`, index);

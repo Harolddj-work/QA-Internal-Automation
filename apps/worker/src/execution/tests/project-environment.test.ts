@@ -138,6 +138,41 @@ test("Zendesk environment authorization stays on the selected origin when an API
     assert.match(result.errors.join(), /approved-origin policy/);
 });
 
+test("reports rejected managed Zendesk OAuth navigation before a URL assertion can pass", async () => {
+    const origin = "https://sandbox.zendesk.com";
+    const attempts = [
+        { status: 200, path: "/api/v2/tickets.json", managedEnvironment: true },
+        { status: 401, path: "/api/v2/tickets.json", managedEnvironment: true, error: /rejected.*HTTP 401/ },
+        { status: 403, path: "/api/v2/tickets.json", managedEnvironment: true, error: /denied access.*HTTP 403/ },
+        { status: 401, path: "/hc/en-us/requests/new", managedEnvironment: true },
+        { status: 401, path: "/api/v2/tickets.json", managedEnvironment: false },
+    ];
+    const options = optionsFromEnv({ QA_ALLOWED_ORIGINS: origin, QA_ZENDESK_OAUTH_TOKEN: "synthetic-access-token" });
+    for (const { status, path, managedEnvironment, error } of attempts) {
+        const url = `${origin}${path}`;
+        const mapping = mapStrictBrowserCase({ testSteps: `1. Navigate to ${url}`, expectedOutput: `URL is ${url}` });
+        const instruction = {
+            testCaseId: "INT04", sourceSheet: "QA", sourceRow: 2, actions: mapping.actions, assertions: mapping.assertions,
+        } as InstructionCase;
+        const page = {
+            goto: async () => ({ url: () => url, status: () => status }),
+            url: () => url, on() {}, setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, isClosed: () => false,
+        };
+        const browser = {
+            newContext: async () => ({ route: async () => {}, newPage: async () => page, pages: () => [page], close: async () => {} }),
+        } as unknown as Browser;
+        const result = await executeAttempt(browser, instruction, 1, { ...options, managedEnvironment });
+        if (error) {
+            assert.equal(result.status, "ERROR");
+            assert.match(result.errors.join(), error);
+            assert.equal(result.assertions.length, 0);
+        } else {
+            assert.equal(result.status, "PASS", JSON.stringify(result.errors));
+        }
+        assert.doesNotMatch(JSON.stringify(result), /synthetic-access-token/);
+    }
+});
+
 test("the same workbook case runs against two environments in Chromium", async () => {
     const targets = [
         { name: "Sandbox", form: "123", username: "sandbox-agent", password: "sandbox-fixture-password" },
