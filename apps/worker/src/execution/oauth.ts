@@ -25,8 +25,7 @@ export class ZendeskOAuthAccessError extends Error {
     this.name = "ZendeskOAuthAccessError";
   }
 }
-  }
-}
+  
 
 export function isZendeskHost(rawUrl: string): boolean {
   try {
