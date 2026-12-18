@@ -12,7 +12,7 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
-import { hasOAuthPlaceholder, isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken } from "./oauth.js";
+import { hasOAuthPlaceholder, isZendeskApiUrl, MissingZendeskOAuthError, normalizeZendeskOAuthToken, ZendeskOAuthAccessError } from "./oauth.js";
 import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -127,7 +127,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
 }
 // Error output is deliberately limited; raw Playwright logs may contain secrets and input values.
 export function errorKind(error: unknown): string {
-    if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError || error instanceof MissingZendeskOAuthError) {
+    if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError || error instanceof MissingZendeskOAuthError || error instanceof ZendeskOAuthAccessError) {
         return error.message;
     }
     const message = error instanceof Error ? error.message : "";
@@ -158,6 +158,7 @@ export async function executeAttempt(
     let blockedNavigation = false;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const runtimeSecrets = { zendeskOAuthToken: options.zendeskOAuthToken, managedEnvironment: options.managedEnvironment };
     const sensitiveValues: string[] = options.zendeskOAuthToken ? [options.zendeskOAuthToken] : [];
     if (options.environmentLogin) sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
     let usedEnvironmentLogin = false;
@@ -252,7 +253,7 @@ export async function executeAttempt(
                     sensitiveValues.push(code);
                     if (action.type === "fill" || action.type === "select") {
                         await runAction(page, action, options.origins, options.timeout, {
-                            zendeskOAuthToken: options.zendeskOAuthToken,
+                            ...runtimeSecrets,
                             overrideValue: code,
                         });
                     } else {
@@ -260,9 +261,7 @@ export async function executeAttempt(
                         if (detected) {
                             await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
                         } else {
-                            await runAction(page, action, options.origins, options.timeout, {
-                                zendeskOAuthToken: options.zendeskOAuthToken,
-                            });
+                            await runAction(page, action, options.origins, options.timeout, runtimeSecrets);
                         }
                     }
                     handledLiveTwoFactorSignature = `${page.url()}::explicit`;
@@ -278,7 +277,7 @@ export async function executeAttempt(
                     usedEnvironmentLogin = true;
                 }
                 await runAction(page, action, options.origins, options.timeout, {
-                    zendeskOAuthToken: options.zendeskOAuthToken,
+                    ...runtimeSecrets,
                     ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                 });
                 checkPage();
