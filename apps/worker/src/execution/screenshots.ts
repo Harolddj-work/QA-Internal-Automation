@@ -105,7 +105,7 @@ const inspectScreenshotFrame = new Function("rootElement", "input", String.raw`
     changed: boolean;
 };
 
-export async function capturePage(page: Page, timeout: number, sensitiveValues: readonly string[] = []): Promise<{
+export async function capturePage(page: Page, timeout: number, sensitiveValues: readonly string[] = [], headingText?: string): Promise<{
     bytes: Buffer;
     maskedCategories: ScreenshotMaskCategory[];
 }> {
@@ -115,6 +115,23 @@ export async function capturePage(page: Page, timeout: number, sensitiveValues: 
     const frameUrls = frames.map(frame => frame.url());
     const deadline = Date.now() + Math.min(timeout, 10000);
     const remaining = () => Math.max(1, deadline - Date.now());
+    const headingAttribute = `${attribute}-heading`;
+    const heading = page.locator(`[${headingAttribute}]`);
+    if (headingText !== undefined) {
+        try {
+            const target = page.getByRole("heading", { name: headingText, exact: true }).filter({ visible: true });
+            const verified = await target.evaluate((element, { headingAttribute, headingText }) => {
+                const normalized = (text: string) => text.trim().replace(/\s+/g, " ");
+                if (!(element instanceof HTMLElement) || normalized(element.innerText) !== normalized(headingText) ||
+                    Array.from(element.querySelectorAll("*")).some(child => !["SPAN", "B", "STRONG", "EM", "I"].includes(child.tagName))) return false;
+                element.setAttribute(headingAttribute, "");
+                return true;
+            }, { headingAttribute, headingText }, { timeout: remaining() });
+            if (!verified) throw new Error("Heading contents did not match.");
+        } catch {
+            throw new ScreenshotWithheld("Screenshot withheld: the configured evidence heading could not be verified.");
+        }
+    }
     const inspect = (mark: boolean) => Promise.all(frames.map(frame =>
         frame.locator(":root").evaluate(inspectScreenshotFrame, { attribute, mark, secrets }, { timeout: remaining() }),
     ));
@@ -128,10 +145,21 @@ export async function capturePage(page: Page, timeout: number, sensitiveValues: 
         throw new ScreenshotWithheld("Screenshot withheld: sensitive data may be visible in a region that cannot be safely masked.");
     }
 
-    const bytes = await page.screenshot({
-        type: "png", fullPage: false, timeout: remaining(), caret: "hide",
+    const screenshotOptions = {
+        type: "png" as const, timeout: remaining(), caret: "hide" as const,
         mask: frames.map(frame => frame.locator("[" + attribute + "]")),
-    });
+    };
+    const bytes = headingText === undefined
+        ? await page.screenshot(screenshotOptions)
+        : await heading.screenshot({
+            ...screenshotOptions,
+            style: `
+                *:not([${headingAttribute}]):not([${headingAttribute}] *) { visibility: hidden !important; }
+                [${headingAttribute}] { background-color: white !important; color: black !important; }
+                [${headingAttribute}], [${headingAttribute}] * { visibility: visible !important; background-image: none !important; }
+                *::before, *::after { content: none !important; }
+            `,
+        });
 
     let after;
     try {
@@ -141,10 +169,14 @@ export async function capturePage(page: Page, timeout: number, sensitiveValues: 
     }
     const currentFrames = page.frames();
     if (currentFrames.length !== frames.length || currentFrames.some(frame => !frames.includes(frame) || frame.url() !== frameUrls[frames.indexOf(frame)])
-        || after.some(frame => frame.changed || frame.unsafe)) {
+        || after.some(frame => frame.changed || frame.unsafe)
+        || (headingText !== undefined && (await heading.count() !== 1 ||
+            (await heading.innerText({ timeout: remaining() })).trim().replace(/\s+/g, " ") !== headingText.trim().replace(/\s+/g, " ")))) {
         throw new ScreenshotWithheld("Screenshot withheld: the page changed before masking could be verified.");
     }
-    return { bytes, maskedCategories: [...new Set(before.flatMap(frame => frame.categories))] };
+    const maskedCategories = new Set(before.flatMap(frame => frame.categories));
+    if (headingText !== undefined) maskedCategories.add("Sensitive area");
+    return { bytes, maskedCategories: [...maskedCategories] };
 }
 export async function saveScreenshot(directory: string, attempt: AttemptResult, bytes: Buffer, maskedCategories: ScreenshotMaskCategory[] = []): Promise<ScreenshotEvidence> {
     const filename = screenshotFilename(attempt, attempt.attempt, attempt.status);

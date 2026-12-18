@@ -4,6 +4,7 @@ import os from "node:os";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../conversion/schemas/instruction.schema.js";
+import { parseTestData } from "../conversion/utils/explicit.grammar.js";
 import { processWorkbook } from "../pipeline/processWorkbook.js";
 import { applyResults, embedScreenshots, maskWorkbookEvidence, prepareWorkbook, saveWorkbook, workbookEvidenceSecrets, type PreparedWorkbook } from "../excel-update/update.js";
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
@@ -57,7 +58,15 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ...validation, evidenceSecrets };
+    const screenshotDisabledCases = new Set<string>();
+    const screenshotHeadings = new Map<string, string>();
+    for (const item of prepared.cases) {
+        for (const { key, value } of parseTestData(item.testData)) {
+            if (key.toLowerCase() === "screenshots" && value.toLowerCase() === "disabled") screenshotDisabledCases.add(sourceKey(item));
+            if (key.toLowerCase() === "screenshot heading") screenshotHeadings.set(sourceKey(item), value);
+        }
+    }
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, screenshotDisabledCases, screenshotHeadings, ...validation, evidenceSecrets };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -253,3 +262,4 @@ async function runPreparedWorkflow(
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
     return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation, evidenceSecrets);
+}

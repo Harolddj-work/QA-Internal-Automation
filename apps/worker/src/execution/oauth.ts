@@ -77,7 +77,7 @@ export function resolveOAuthPlaceholders(value: string, token?: string): string 
 }
 
 export interface ApiCaseClassificationInput {
-  actions: ReadonlyArray<{ type: string; url?: string; value?: string; description?: string; sourceStep?: string }>;
+  actions: ReadonlyArray<{ type: string; url?: string; value?: string; description?: string; sourceStep?: string | undefined }>;
   preCondition?: string | null;
   sourceTestSteps?: string;
 }

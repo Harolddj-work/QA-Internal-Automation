@@ -217,6 +217,12 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
     return null;
   }
 
+  match = step.match(/^wait for heading "(.+?)" to be visible$/i);
+  if (match?.[1]) return [{
+    type: "waitFor", locator: { strategy: "role", value: "heading", name: match[1], exact: true }, state: "visible",
+    description: `Wait for the "${match[1]}" heading to be visible.`, sourceStep,
+  }];
+
   // Wait for <selector> to be visible|hidden|attached|detached
   // Also supports quoted visible text: Wait for "Your request was successfully submitted" to be visible
   match = step.match(/^wait (?:for|until)\s+(?:the\s+)?(?:text\s+|message\s+)?(.+?)\s+(?:is|to be|to become)\s+(visible|hidden|attached|detached)$/i);

@@ -54,8 +54,9 @@ function url(raw: string): string {
 // uniqueness, element type and existence. No XPath/regex/selector-engine chains.
 const ident = '[A-Za-z_][A-Za-z0-9_-]*';
 const attr = `\\[${ident}(?:=${quoted})?\\]`;
-const qualifier = `(?:[#.]${ident}|${attr}|:(?:first-child|last-child|nth-child\\([1-9][0-9]*\\)))`;
 const tag = '(?:a|button|input|select|option|textarea|form|div|span|p|label|ul|ol|li|table|thead|tbody|tr|td|th|main|section|article|header|footer|nav|h[1-6]|img|svg|path|fieldset|legend|details|summary|dialog)';
+const simpleAlternative = `(?:${tag}|${attr})`;
+const qualifier = `(?:[#.]${ident}|${attr}|:(?:visible|first-child|last-child|nth-child\\([1-9][0-9]*\\)|is\\(${simpleAlternative}(?:,${simpleAlternative})+\\)))`;
 const compound = `(?:${ident}|\\*)?(?:${qualifier})+|(?:${tag}|\\*)`;
 const cssPattern = new RegExp(`^(?:${compound})(?:(?:\\s+|\\s*[>+~]\\s*)(?:${compound}))*$`);
 function css(raw: string): Locator {
@@ -116,7 +117,10 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   uncheck: { method: 'locator.uncheck', rules: [{ syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) }] },
   hover: { method: 'locator.hover', rules: [{ syntax: 'Hover over SELECTOR', pattern: /^Hover over (.+)$/i, parse: m => locAction('hover', css(m[1]!)) }] },
   press: { method: 'locator.press', rules: [{ syntax: 'Press KEY in SELECTOR', pattern: /^Press (Enter|Tab|Escape|Space|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End) in (.+)$/, parse: m => locAction('press', css(m[2]!), { key: m[1] }) }] },
-  wait: { method: 'locator.waitFor', rules: [{ syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) }] },
+  wait: { method: 'locator.waitFor', rules: [
+    { syntax: 'Wait for heading "NAME" to be visible', pattern: new RegExp(`^Wait for heading (${quoted}) to be visible$`, 'i'), parse: m => locAction('waitFor', role('heading', m[1]!), { state: 'visible' }) },
+    { syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) },
+  ] },
 };
 export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },

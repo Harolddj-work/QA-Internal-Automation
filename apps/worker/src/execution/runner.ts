@@ -8,13 +8,14 @@ import {
     shouldRetryAttempt,
     type AttemptNumber,
 } from "./attempt-policy.js";
-import type { Browser, BrowserContext, Page } from "playwright";
+import type { Browser, BrowserContext, Page, Request } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
-import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     hasOAuthPlaceholder,
     isDirectZendeskApiCase,
+    isZendeskAgentUrl,
     isZendeskApiUrl,
     MissingZendeskAccountSessionError,
     MissingZendeskOAuthError,
@@ -29,10 +30,11 @@ import {
     ZendeskApiAuthError,
     type CachedApiResponse,
 } from "./zendesk-api.js";
-import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import { blocked, extractAttemptFailureReason, identity, sourceKey, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
     buildFailureEvidence,
+    redactEvidenceValue,
     resolveTargetMetadata,
     sanitizeOrigin,
     type TargetEnvironmentMetadata,
@@ -61,6 +63,8 @@ export interface RunnerOptions {
     captureText: boolean;
     allowRepeat: boolean;
     screenshotDirectory?: string;
+    screenshotDisabledCases?: ReadonlySet<string>;
+    screenshotHeadings?: ReadonlyMap<string, string>;
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
     environmentLogin?: EnvironmentLogin;
@@ -198,9 +202,16 @@ export async function executeAttempt(
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
     let page: Page | undefined;
-    let blockedNavigation = false;
+    let blockedNavigation: { origin: string | null } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const screenshotHeading = options.screenshotHeadings?.get(sourceKey(item));
+    const checksZendeskView = screenshotHeading !== undefined &&
+        item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
+        item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
+        item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
+        item.assertions.some(assertion => assertion.type === "url" && isZendeskAgentUrl(assertion.expected) &&
+            new URL(assertion.expected).pathname.startsWith("/agent/filters/"));
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
     // Direct Zendesk API-call cases must NOT use OAuth; they authenticate using
@@ -223,6 +234,24 @@ export async function executeAttempt(
     let activeStepIndex: number | undefined;
     let suppliedTwoFactor = false;
     const twoFactorTimeoutMs = options.twoFactorTimeoutMs ?? DEFAULT_TWO_FACTOR_TIMEOUT_MS;
+    const recordBlockedNavigation = (url: string | undefined) => {
+        if (blockedNavigation) return;
+        const origin = sanitizeOrigin(url);
+        blockedNavigation = { origin: origin ? redactEvidenceValue(origin, sensitiveValues) : null };
+    };
+    const isZendeskBackgroundFrame = (request: Request): boolean => {
+        if (!page) return false;
+        const isZendeskHub = /^https:\/\/www\.zndsk\.com\/hub\.html(?:[?#]|$)/.test(request.url());
+        // A read-only view check uses the approved main page and excludes child-frame content from its evidence.
+        if (!isZendeskHub && !checksZendeskView) return false;
+        try {
+            const frame = request.frame();
+            return frame.page() === page && frame.parentFrame() !== null && isZendeskAgentUrl(page.url()) &&
+                options.origins.has(sanitizeOrigin(page.url()) ?? "");
+        } catch {
+            return false;
+        }
+    };
     const checkPage = () => { options.signal?.throwIfAborted(); if (!page || page.isClosed() || crashed)
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
@@ -242,7 +271,12 @@ export async function executeAttempt(
                     assertApprovedUrl(request.url(), options.origins);
                 }
                 catch {
-                    blockedNavigation = true;
+                    if (isZendeskBackgroundFrame(request)) {
+                        const origin = sanitizeOrigin(request.url());
+                        logCollector.push("warn", "runner", `Blocked a background frame${origin ? ` (${origin})` : ""}.`, activeStepIndex);
+                    } else {
+                        recordBlockedNavigation(request.url());
+                    }
                     await route.abort();
                     return;
                 }
@@ -254,10 +288,12 @@ export async function executeAttempt(
                     const response = await route.fetch({ headers, maxRedirects: 0 });
                     const location = response.headers().location;
                     if (location && response.status() >= 300 && response.status() < 400) {
+                        let redirectUrl: string | undefined;
                         try {
-                            assertApprovedUrl(new URL(location, request.url()).href, options.origins);
+                            redirectUrl = new URL(location, request.url()).href;
+                            assertApprovedUrl(redirectUrl, options.origins);
                         } catch {
-                            blockedNavigation = true;
+                            recordBlockedNavigation(redirectUrl);
                             await route.abort();
                             return;
                         }
@@ -401,7 +437,24 @@ export async function executeAttempt(
                     result.actions.push({ index, status: "FAIL", detail: `Action ${index + 1} (${action.type}): ${error.message}` });
                     throw error;
                 }
-                const kind = errorKind(error);
+                let kind = errorKind(error);
+                if (checksZendeskView && (action.type === "click" || action.type === "waitFor") &&
+                    error instanceof Error && error.name === "TimeoutError" && !page.isClosed()) {
+                    const currentUrl = page.url();
+                    if (!effectiveStorageState) kind += " The worker did not load a saved Zendesk sign-in session.";
+                    if (!isZendeskAgentUrl(currentUrl) || !options.origins.has(sanitizeOrigin(currentUrl) ?? "")) {
+                        kind += " The browser was outside the approved Zendesk Agent Workspace at timeout.";
+                    } else {
+                        const target = action.type === "click" ? "click locator" : "wait locator";
+                        const matches = await resolveLocator(page, action.locator).count().catch(() => null);
+                        if (matches === 0) kind += ` The browser was on an Agent Workspace URL, but no element matched the ${target} at timeout.`;
+                        if (matches === 1) kind += ` The ${target} matched one element, but the action did not complete.`;
+                        if (matches !== null && matches > 1) kind += ` Multiple elements matched the ${target} at timeout.`;
+                        const viewsLink = await page.getByRole("link", { name: "Views", exact: true }).filter({ visible: true }).count().catch(() => null);
+                        const viewsButton = await page.getByRole("button", { name: "Views", exact: true }).filter({ visible: true }).count().catch(() => null);
+                        if (viewsLink || viewsButton) kind += ` Visible controls named Views at timeout: ${viewsLink ?? 0} link(s), ${viewsButton ?? 0} button(s).`;
+                    }
+                }
                 logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${kind}`, index);
                 result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${kind}` });
                 throw error;
@@ -473,7 +526,7 @@ export async function executeAttempt(
             const transient = isTransientError(error, reason);
             result.status = "ERROR";
             result.errors.push(reason);
-            result.failureReason = reason;
+            result.failureReason = extractAttemptFailureReason(result);
             if (transient) {
                 result.transientError = true;
                 result.runtime.transientError = true;
@@ -486,7 +539,9 @@ export async function executeAttempt(
             const origin = sanitizeOrigin(page.url());
             if (origin) result.pageOrigin = origin;
         }
-        if (options.screenshotDirectory) {
+        if (options.screenshotDirectory && options.screenshotDisabledCases?.has(sourceKey(item))) {
+            result.screenshotIssue = "Screenshot disabled by the test case.";
+        } else if (options.screenshotDirectory) {
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
@@ -495,14 +550,16 @@ export async function executeAttempt(
                 } else if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
                     result.screenshotIssue = "Screenshot withheld for a verification challenge.";
                     logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
-                } else screenshot = await capturePage(page!, options.timeout, sensitiveValues);
+                } else {
+                    screenshot = await capturePage(page!, options.timeout, sensitiveValues, screenshotHeading);
+                }
                 checkPage();
             } catch (error) {
                 screenshot = undefined;
                 result.screenshotIssue = error instanceof ScreenshotWithheld ? error.message
                     : !page ? "Screenshot unavailable: the browser page was never opened."
                         : page.isClosed() || crashed ? "Screenshot unavailable: the browser page closed or crashed."
-                            : blockedNavigation ? "Screenshot withheld: the page navigation was blocked."
+                            : blockedNavigation ? `Screenshot withheld: the page navigation was blocked${blockedNavigation.origin ? ` (${blockedNavigation.origin})` : ""}.`
                                 : options.signal?.aborted ? "Screenshot unavailable: execution was cancelled."
                                     : errorKind(error).startsWith("Operation timed out") ? "Screenshot unavailable: capture timed out."
                                         : "Screenshot unavailable: browser evidence could not be captured.";

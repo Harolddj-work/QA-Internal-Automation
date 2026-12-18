@@ -103,6 +103,33 @@ test("masks visible credential values in the final image while leaving a blank l
     }
 });
 
+test("heading-only screenshots exclude ticket content and withhold an unverified heading", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage({ viewport: { width: 480, height: 300 } });
+        await page.setContent('<h1 style="width:250px;height:56px">Haraya view</h1>' +
+            '<section style="position:absolute;top:5px;left:5px;width:400px;height:280px;background:red">Private ticket preview</section>' +
+            '<table><tbody><tr><td>Private ticket subject</td></tr></tbody></table>');
+        const evidence = await capturePage(page, 10000, [], "Haraya view");
+        assert.deepEqual(evidence.maskedCategories, ["Sensitive area"]);
+        const image = await page.evaluate(async (png) => {
+            const image = new Image();
+            image.src = `data:image/png;base64,${png}`;
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const context = canvas.getContext("2d")!;
+            context.drawImage(image, 0, 0);
+            return { width: image.width, height: image.height, pixel: Array.from(context.getImageData(2, 2, 1, 1).data) };
+        }, evidence.bytes.toString("base64"));
+        assert.deepEqual(image, { width: 250, height: 56, pixel: [255, 255, 255, 255] });
+        await assert.rejects(capturePage(page, 250, [], "Unexpected view"), ScreenshotWithheld);
+    } finally {
+        await browser.close();
+    }
+});
+
 test("real Chromium executes all nine v4 actions and seven browser assertions; errors and mismatches stay distinct", async () => {
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
