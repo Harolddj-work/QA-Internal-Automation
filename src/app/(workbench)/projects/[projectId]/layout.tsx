@@ -49,32 +49,34 @@ export default async function ProjectWorkspaceLayout({
 
   return (
     <div className="min-w-0">
-      <div className="w-full min-w-0 px-3 pt-3 sm:px-4 lg:px-5 lg:pt-4 print:hidden">
-        <div className="space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-1.5">
-              <Breadcrumbs
-                items={[
-                  { label: projectsReturnLabel, href: projectsReturnHref },
-                  { label: project.name },
-                ]}
-              />
-              <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-                {project.name}
-              </h1>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button variant="outline" size="sm" asChild>
-                <Link href={projectsReturnHref}>
-                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  Back to Projects
-                </Link>
-              </Button>
-            </div>
+      {/* Project Header (scrolls naturally above the sticky navigation bar) */}
+      <div className="w-full min-w-0 px-3 pb-2.5 pt-3 sm:px-4 lg:px-5 lg:pt-4 print:hidden">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-1.5">
+            <Breadcrumbs
+              items={[
+                { label: projectsReturnLabel, href: projectsReturnHref },
+                { label: project.name },
+              ]}
+            />
+            <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+              {project.name}
+            </h1>
           </div>
-
-          <ProjectWorkspaceTabs projectId={projectId} />
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="outline" size="sm" asChild>
+              <Link href={projectsReturnHref}>
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Back to Projects
+              </Link>
+            </Button>
+          </div>
         </div>
+      </div>
+
+      {/* Sticky Project Navigation directly below the global header */}
+      <div className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--bg-midnight)]/95 px-3 backdrop-blur-sm sm:px-4 lg:px-5 print:hidden">
+        <ProjectWorkspaceTabs projectId={projectId} />
       </div>
 
       {children}

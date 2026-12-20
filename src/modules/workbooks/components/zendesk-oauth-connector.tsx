@@ -247,16 +247,16 @@ export function ZendeskOAuthConnector({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       {isLoadingLibrary ? (
         <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 px-3 py-2.5 text-xs text-[var(--text-secondary)]">
           <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           Looking up your saved Zendesk connections…
         </div>
       ) : libraryConfigs.length > 0 ? (
-        <div className="space-y-3">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div className="flex-1 space-y-1.5">
+        <div className="min-w-0 space-y-3">
+          <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label htmlFor={`${idPrefix}-library-select`} className="text-xs text-[var(--text-secondary)]">
                   Saved Zendesk Connection
@@ -281,6 +281,7 @@ export function ZendeskOAuthConnector({
                 emptyText="No matching Zendesk connections."
                 value={selectedConfigId}
                 disabled={disabled || isConnecting}
+                className="w-full min-w-0"
                 onValueChange={(next) => {
                   setSelectedConfigId(next);
                   setConnectError(null);
@@ -296,7 +297,7 @@ export function ZendeskOAuthConnector({
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 type="button"
                 onClick={handleConnectClick}

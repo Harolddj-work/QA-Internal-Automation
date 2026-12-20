@@ -16,28 +16,28 @@ const WORKFLOW_STAGES = [
     label: "Prepare",
     detail: "Workbooks & cases",
     icon: FileSpreadsheet,
-    delayMs: 0,
+    delayMs: 240,
   },
   {
     id: "execute",
     label: "Execute",
     detail: "Playwright suites",
     icon: Play,
-    delayMs: 2000,
+    delayMs: 290,
   },
   {
     id: "review",
     label: "Review",
     detail: "QA verification",
     icon: ClipboardCheck,
-    delayMs: 4000,
+    delayMs: 340,
   },
   {
     id: "certify",
     label: "Certify",
     detail: "Release sign-off",
     icon: Award,
-    delayMs: 6000,
+    delayMs: 390,
   },
 ] as const;
 
@@ -50,14 +50,13 @@ export function LoginExperience({
     <div
       className="relative flex min-h-dvh w-full flex-col overflow-hidden bg-[var(--bg-deep)] text-[var(--text-primary)]"
     >
-      {/* Preserved Original Background Image (/images/power-orb-circular.png) with Ambient Motion */}
+      {/* Preserved Original Background Image (/images/power-orb-circular.png) with Calmer Ambient Motion */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
       >
         <div className="login-bg-image absolute -inset-[6%]" />
         <div className="login-bg-veil absolute inset-0" />
-        <div className="login-ambient-light absolute -inset-[8%]" />
       </div>
 
       {/* Top Controls: Mobile Brand + Theme Toggle */}
@@ -118,17 +117,17 @@ export function LoginExperience({
 
             {/* Eyebrow + Headline + Supporting Description */}
             <div className="space-y-3.5">
-              <div className="login-enter login-enter-delay-1 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/75 px-3 py-1 backdrop-blur-sm">
+              <div className="login-enter login-enter-delay-1 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--surface-elevated)]/70 px-3 py-1">
                 <span
                   aria-hidden="true"
                   className="h-1.5 w-1.5 rounded-full bg-[var(--primary)]"
                 />
-                <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.13em] text-[var(--text-secondary)]">
                   QA AUTOMATION WORKSPACE
                 </span>
               </div>
 
-              <h1 className="login-enter login-enter-delay-2 max-w-xl text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl lg:text-[2.75rem] lg:leading-[1.12]">
+              <h1 className="login-enter login-enter-delay-2 max-w-xl text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl lg:text-[2.65rem] lg:leading-[1.12]">
                 Test smarter. Deliver with confidence.
               </h1>
 
@@ -138,53 +137,46 @@ export function LoginExperience({
               </p>
             </div>
 
-            {/* Minimal Sequential QA Workflow Visualization */}
+            {/* Quality Lifecycle Representation (One-Time Staggered Entrance) */}
             <div
               aria-label="QA automation lifecycle: Prepare, Execute, Review, Certify"
-              className="login-enter login-enter-delay-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/75 p-4 backdrop-blur-sm"
+              className="login-enter login-enter-delay-4 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--surface-elevated)]/65 p-4"
             >
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-secondary)]">
+              <div className="mb-3.5 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold tracking-wide text-[var(--text-primary)]">
                   Quality Lifecycle
                 </span>
-                <span className="text-[11px] text-[var(--text-muted)]">
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                   End-to-end governance
                 </span>
               </div>
 
-              <ol className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-2">
+              <ol className="grid grid-cols-2 gap-x-4 gap-y-3.5 sm:grid-cols-4 sm:gap-x-3">
                 {WORKFLOW_STAGES.map((stage, index) => {
                   const Icon = stage.icon;
                   return (
                     <li
                       key={stage.id}
-                      className="relative flex flex-col gap-1.5"
+                      style={{ animationDelay: `${stage.delayMs}ms` }}
+                      className="login-lifecycle-item relative flex flex-col gap-2"
                     >
-                      <div className="flex items-center gap-2">
-                        <div
-                          style={{ animationDelay: `${stage.delayMs}ms` }}
-                          className="login-workflow-node flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--primary)]"
-                        >
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--primary)]">
                           <Icon className="h-4 w-4" aria-hidden="true" />
                         </div>
                         {index < WORKFLOW_STAGES.length - 1 ? (
                           <div
                             aria-hidden="true"
-                            className="hidden h-px flex-1 overflow-hidden bg-[var(--border-subtle)] sm:block"
-                          >
-                            <div
-                              style={{ animationDelay: `${stage.delayMs}ms` }}
-                              className="login-workflow-connector h-full w-full bg-[var(--primary)]"
-                            />
-                          </div>
+                            className="hidden h-px flex-1 bg-[var(--border-subtle)] sm:block"
+                          />
                         ) : null}
                       </div>
 
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
                         <p className="text-xs font-semibold text-[var(--text-primary)]">
                           {stage.label}
                         </p>
-                        <p className="truncate text-[11px] text-[var(--text-muted)]">
+                        <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
                           {stage.detail}
                         </p>
                       </div>

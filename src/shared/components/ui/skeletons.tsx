@@ -119,15 +119,15 @@ export function TableSkeleton({
 
 export function DashboardSkeleton({ className }: { className?: string }) {
   return (
-    <div className={cn("space-y-4", className)} aria-busy="true" aria-label="Loading dashboard">
-      {/* Compact Welcome Header */}
-      <div className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+    <div className={cn("space-y-6", className)} aria-busy="true" aria-label="Loading dashboard">
+      {/* Borderless Overview Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
-            <Skeleton className="h-6 w-52" />
+            <Skeleton className="h-7 w-28" />
             <Skeleton className="h-5 w-20 rounded-full" />
           </div>
-          <Skeleton className="h-3.5 w-80 max-w-full" />
+          <Skeleton className="h-4 w-80 max-w-full" />
         </div>
         <div className="flex items-center gap-2">
           <Skeleton className="h-8 w-28 rounded-lg" />
@@ -135,43 +135,67 @@ export function DashboardSkeleton({ className }: { className?: string }) {
         </div>
       </div>
 
-      {/* Unified 4-col KPI Strip */}
-      <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] xl:grid-cols-4 xl:divide-x xl:divide-y-0">
+      {/* Four Independent KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {Array.from({ length: 4 }).map((_, index) => (
-          <div key={index} className="space-y-2 px-4 py-3">
-            <Skeleton className="h-3 w-28" />
+          <div
+            key={index}
+            className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4"
+          >
+            <div className="flex items-center justify-between">
+              <Skeleton className="h-3.5 w-28" />
+              <Skeleton className="h-4 w-4 rounded" />
+            </div>
             <Skeleton className="h-7 w-16" />
             <Skeleton className="h-3 w-36" />
           </div>
         ))}
       </div>
 
-      {/* Main 2-Column Workspace Grid */}
+      {/* Middle 12-Col Row: Execution Health Donut + Needs Attention */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-7">
           <div className="space-y-1">
-            <Skeleton className="h-4 w-36" />
+            <Skeleton className="h-4 w-32" />
             <Skeleton className="h-3 w-64" />
           </div>
-          <Skeleton className="h-3 w-full rounded-full" />
-          <div className="space-y-2 pt-2">
-            {Array.from({ length: 4 }).map((_, index) => (
-              <Skeleton key={index} className="h-12 w-full rounded-lg" />
-            ))}
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+            <Skeleton className="mx-auto h-36 w-36 shrink-0 rounded-full sm:mx-0" />
+            <div className="flex-1 space-y-2.5">
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-full" />
+            </div>
           </div>
         </div>
 
         <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-5">
-          <div className="flex items-center justify-between">
-            <div className="space-y-1">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-3 w-48" />
-            </div>
-            <Skeleton className="h-7 w-16 rounded-md" />
+          <div className="space-y-1">
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-3 w-56" />
           </div>
-          <div className="space-y-2">
+          <div className="space-y-3">
+            <Skeleton className="h-10 w-full rounded-lg" />
+            <Skeleton className="h-10 w-full rounded-lg" />
+            <Skeleton className="h-10 w-full rounded-lg" />
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom 12-Col Row: Recent Executions Table + Recent Projects */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-8">
+          <TableSkeleton showHeader={false} columns={5} rows={5} />
+        </div>
+        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-4">
+          <div className="flex items-center justify-between">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-3.5 w-14" />
+          </div>
+          <div className="space-y-2.5">
             {Array.from({ length: 5 }).map((_, index) => (
-              <Skeleton key={index} className="h-12 w-full rounded-lg" />
+              <Skeleton key={index} className="h-10 w-full rounded-lg" />
             ))}
           </div>
         </div>

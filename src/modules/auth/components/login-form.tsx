@@ -242,7 +242,7 @@ export function LoginForm() {
   };
 
   return (
-    <Card className="w-full max-w-[420px] rounded-2xl border-[var(--border-subtle)] bg-[var(--surface-elevated)]/92 shadow-[0_20px_50px_rgba(1,26,35,0.22)] backdrop-blur-sm">
+    <Card className="w-full max-w-[420px] rounded-2xl border-[var(--border-subtle)] bg-[var(--surface-elevated)]/96 shadow-[0_14px_36px_rgba(1,20,28,0.28)]">
       <CardHeader className="space-y-1.5 px-6 pb-4 pt-6">
         <CardTitle className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
           Welcome back.
@@ -369,7 +369,7 @@ export function LoginForm() {
               aria-describedby={
                 fieldErrors.identifier ? identifierErrorId : undefined
               }
-              className="h-11 rounded-lg px-3.5 text-sm transition-all duration-150 focus-visible:border-[var(--primary)]"
+              className="h-11 rounded-lg border-[var(--border-subtle)] px-3.5 text-sm placeholder:text-[var(--text-secondary)]/70 transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-hover)] focus-visible:border-[var(--primary)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]/25"
               required
             />
             {fieldErrors.identifier ? (
@@ -401,7 +401,7 @@ export function LoginForm() {
                 aria-describedby={
                   fieldErrors.password ? passwordErrorId : undefined
                 }
-                className="h-11 rounded-lg pl-3.5 pr-11 text-sm transition-all duration-150 focus-visible:border-[var(--primary)]"
+                className="h-11 rounded-lg border-[var(--border-subtle)] pl-3.5 pr-11 text-sm placeholder:text-[var(--text-secondary)]/70 transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-hover)] focus-visible:border-[var(--primary)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]/25"
                 required
               />
               <button
@@ -410,7 +410,7 @@ export function LoginForm() {
                 disabled={isSubmitting}
                 aria-label={showPassword ? "Hide password" : "Show password"}
                 aria-pressed={showPassword}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-50"
+                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-50"
               >
                 {showPassword ? (
                   <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -432,7 +432,7 @@ export function LoginForm() {
 
           <Button
             type="submit"
-            className="h-11 w-full rounded-lg text-sm font-semibold shadow-xs transition-all duration-150 active:scale-[0.99]"
+            className="h-11 w-full rounded-lg text-sm font-semibold shadow-xs transition-all duration-150 hover:brightness-105 active:scale-[0.99]"
             disabled={isSubmitting}
             aria-busy={isSubmitting}
           >

@@ -40,10 +40,11 @@ function getRouteContextLabel(pathname: string, qaRole: QaRole | null): string {
   if (pathname === `${APP_ROUTES.projects}/new`) return "Create Project";
   if (pathname.startsWith(`${APP_ROUTES.projects}/`)) {
     if (pathname.includes("/upload") || pathname.includes("/cases")) {
-      return "Workbook & Test Cases";
+      return "Workbook";
     }
-    if (pathname.includes("/runs/")) return "Test Run";
-    if (pathname.includes("/reviews/")) return "QA Review";
+    if (pathname.includes("/environments")) return "Environments";
+    if (pathname.includes("/runs/")) return "Runs";
+    if (pathname.includes("/reviews/")) return "Reviews";
     return "Project Details";
   }
   if (pathname === "/reviews" || pathname.startsWith("/reviews/")) {
