@@ -23,6 +23,9 @@ export function QaRunPrintReport({
   const nonPassingCases = report.cases.filter(
     (item) => item.status !== "PASS" && item.status !== "SKIPPED",
   );
+  const hasApiValidationCases = report.cases.some(
+    (item) => item.apiValidation?.enabled,
+  );
   const hasSuiteChain = report.suite.some(
     (item) => item.runId !== report.runId,
   );
@@ -238,12 +241,15 @@ export function QaRunPrintReport({
           <thead>
             <tr>
               <th style={{ width: "13%" }}>Case ID</th>
-              <th style={{ width: "28%" }}>Test Case</th>
+              <th style={{ width: hasApiValidationCases ? "22%" : "28%" }}>Test Case</th>
               <th style={{ width: "7%" }}>Ver</th>
-              <th style={{ width: "13%" }}>Outcome</th>
-              <th style={{ width: "8%" }}>Tries</th>
-              <th style={{ width: "13%" }}>Category</th>
-              <th style={{ width: "18%" }}>Summary / Remarks</th>
+              <th style={{ width: "12%" }}>Outcome</th>
+              {hasApiValidationCases && (
+                <th style={{ width: "14%" }}>API Validation (Beta)</th>
+              )}
+              <th style={{ width: "7%" }}>Tries</th>
+              <th style={{ width: "11%" }}>Category</th>
+              <th style={{ width: hasApiValidationCases ? "14%" : "18%" }}>Summary / Remarks</th>
             </tr>
           </thead>
           <tbody>
@@ -266,6 +272,13 @@ export function QaRunPrintReport({
                     {row.statusLabel}
                   </span>
                 </td>
+                {hasApiValidationCases && (
+                  <td>
+                    {row.apiValidation?.enabled
+                      ? `${row.apiValidation.status}${row.apiValidation.ticketId ? ` (#${row.apiValidation.ticketId})` : ""}`
+                      : "—"}
+                  </td>
+                )}
                 <td className="qa-cert-center">{row.attemptCount}</td>
                 <td>
                   {row.classification ||

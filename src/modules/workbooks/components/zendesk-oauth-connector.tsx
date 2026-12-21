@@ -209,13 +209,13 @@ export function ZendeskOAuthConnector({
 
   if (connectedSession) {
     return (
-      <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-            <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-            <span>Connected to {connectedSession.subdomain}.zendesk.com</span>
+      <div className="min-w-0 space-y-2 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-3.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+            <span className="truncate">Connected to {connectedSession.subdomain}.zendesk.com</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Badge variant="emerald">Ready</Badge>
             <Button
               type="button"
@@ -230,16 +230,16 @@ export function ZendeskOAuthConnector({
           </div>
         </div>
         <div
-          className="flex items-center gap-2 text-xs text-[var(--text-secondary)] select-none"
+          className="flex min-w-0 items-start gap-2 text-xs text-[var(--text-secondary)] select-none"
           onCopy={(event) => event.preventDefault()}
           onCut={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
           draggable={false}
         >
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
-          <span>
+          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
+          <span className="min-w-0 break-all">
             Signed in safely · Key hidden:{" "}
-            <code className="font-mono">{connectedSession.maskedPreview}</code>
+            <code className="break-all font-mono">{connectedSession.maskedPreview}</code>
           </span>
         </div>
       </div>
@@ -326,9 +326,9 @@ export function ZendeskOAuthConnector({
               onContextMenu={(event) => event.preventDefault()}
               draggable={false}
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <Lock className="h-3.5 w-3.5 text-[var(--gold-primary)]" aria-hidden="true" />
-                <span>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
+                <span className="min-w-0 break-all">
                   {selectedConfig.hasClientSecret
                     ? `Secret saved & hidden (${selectedConfig.secretMaskedPreview || "••••••••••••"})`
                     : "No secret required"}

@@ -31,6 +31,12 @@ import {
     ZendeskApiAuthError,
     type CachedApiResponse,
 } from "./zendesk-api.js";
+import {
+    readZendeskCookiesFromStorageState,
+    runOptionalCaseApiValidation,
+    TicketCaptureTracker,
+    type CapturedTicketContext,
+} from "./api-validation.js";
 import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -65,6 +71,7 @@ export interface RunnerOptions {
     screenshotDirectory?: string;
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
+    zendeskSubdomain?: string;
     environmentLogin?: EnvironmentLogin;
     managedEnvironment?: boolean;
     interactionDirectory?: string;
@@ -94,6 +101,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         throw new Error("QA_RETRY_DELAY_MS must be 0–15000 milliseconds.");
     }
     const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
+    const zendeskSubdomain = env.QA_ZENDESK_SUBDOMAIN?.trim() || undefined;
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
     const targetMetadata = resolveTargetMetadata(env);
     return {
@@ -105,6 +113,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
+        ...(zendeskSubdomain ? { zendeskSubdomain } : {}),
         ...(interactionDirectory ? { interactionDirectory } : {}),
         twoFactorTimeoutMs: twoFactorTimeoutRaw,
         retryDelayMs: retryDelayRaw,
@@ -191,6 +200,8 @@ export function errorKind(error: unknown): string {
         return "Browser network/navigation error.";
     return "Browser operation or setup failed; inspect locally in a secured development environment.";
 }
+const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext>();
+
 export async function executeAttempt(
     browser: Browser,
     item: InstructionCase,
@@ -204,12 +215,16 @@ export async function executeAttempt(
     let blockedNavigation = false;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const ticketTracker = validation?.apiValidation?.enabled ? new TicketCaptureTracker(validation) : null;
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
-    // Direct Zendesk API-call cases must NOT use OAuth; they authenticate using
-    // the QA user's logged-in Zendesk browser session (storageState) instead.
-    const effectiveOAuthToken = isDirectApiCase ? undefined : options.zendeskOAuthToken;
+    // Prevent double login: direct API cases prefer an active Zendesk Account browser
+    // session when available, or seamlessly fall back to a connected OAuth token without
+    // forcing a second login. When both exist, use one cleanly to avoid header conflicts.
     const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const effectiveOAuthToken = isDirectApiCase
+        ? (effectiveStorageState ? undefined : options.zendeskOAuthToken)
+        : options.zendeskOAuthToken;
     const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
     if (effectiveOAuthToken) sensitiveValues.push(effectiveOAuthToken);
@@ -232,11 +247,11 @@ export async function executeAttempt(
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), options.origins); };
     try {
-        if (isDirectApiCase && !effectiveStorageState) {
+        if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) {
             throw new MissingZendeskAccountSessionError();
         }
         if (isDirectApiCase) {
-            result.runtime.authMode = "zendesk_account_session";
+            result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
         }
         context = await browser.newContext({ serviceWorkers: "block", ...(effectiveStorageState ? { storageState: effectiveStorageState } : {}) });
         await context.route("**/*", async (route) => {
@@ -286,9 +301,56 @@ export async function executeAttempt(
                 }
                 return;
             }
+            if (!effectiveOAuthToken && !effectiveStorageState && options.storageState && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
+                // Help Center form case whose final step navigates to /api/v2/... while the user
+                // is signed in via Zendesk Account Sign-In: Chromium strips manual `cookie` headers
+                // in `route.continue()`, so fetch via Node with the saved session cookies and
+                // fulfill the navigation response directly without polluting `/hc/` cookies.
+                const host = (() => {
+                    try {
+                        return new URL(request.url()).hostname;
+                    } catch {
+                        return undefined;
+                    }
+                })();
+                const { cookieHeader } = await readZendeskCookiesFromStorageState(options.storageState, host);
+                if (cookieHeader) {
+                    try {
+                        const apiRes = await fetch(request.url(), {
+                            method: request.method(),
+                            headers: {
+                                Accept: "application/json",
+                                Cookie: cookieHeader,
+                            },
+                            redirect: "manual",
+                            signal: AbortSignal.timeout(options.timeout),
+                        });
+                        const location = apiRes.headers.get("location");
+                        if (location && apiRes.status >= 300 && apiRes.status < 400) {
+                            try {
+                                assertApprovedUrl(new URL(location, request.url()).href, options.origins);
+                            } catch {
+                                if (isMainFrame) blockedNavigation = true;
+                                await route.abort();
+                                return;
+                            }
+                        }
+                        const body = Buffer.from(await apiRes.arrayBuffer());
+                        await route.fulfill({
+                            status: apiRes.status,
+                            contentType: apiRes.headers.get("content-type") ?? "application/json; charset=utf-8",
+                            body,
+                        });
+                        return;
+                    } catch {
+                        // Fall through to default route handling if Node fetch fails.
+                    }
+                }
+            }
             await route.fallback();
         });
         page = await context.newPage();
+        ticketTracker?.attachToPage(page);
         page.on("crash", () => {
             crashed = true;
             logCollector.push("error", "runner", "Browser page crashed.", activeStepIndex);
@@ -350,6 +412,7 @@ export async function executeAttempt(
                     if (!options.environmentLogin) throw new Error("An environment login is required for this step.");
                     usedEnvironmentLogin = true;
                 }
+                ticketTracker?.recordAction(action);
                 const urlBeforeAction = page.url();
                 const maybeHandleLiveTwoFactor = async () => {
                     const detected = await detectLiveTwoFactorInput(page!);
@@ -576,6 +639,10 @@ export async function executeAttempt(
                 logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
             }
         }
+        if (ticketTracker) {
+            const captured = await ticketTracker.finalizeFromPage(page);
+            capturedTicketByAttempt.set(result, captured);
+        }
         if (context)
             try {
                 await context.close();
@@ -652,24 +719,41 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 applicationBuild: options.targetBuild ?? null,
                 targetOrigin: caseOrigin,
             };
-            const caseExpected = options.caseValidation?.get(item.testCaseId)?.expected ?? null;
+            const caseContent = options.caseValidation?.get(item.testCaseId);
+            const caseExpected = caseContent?.expected ?? null;
             const evidenceContext = { expectedOutput: caseExpected, metadata: caseMetadata, sensitiveValues: options.evidenceSecrets ?? [] };
             const caseNumber = caseIdx + 1;
             const totalCases = items.length;
             const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
-            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
+            const loginGroup = caseContent?.loginGroup;
+            const attachApiValidation = async (target: CaseResult, captured: CapturedTicketContext | null) => {
+                if (!caseContent?.apiValidation?.enabled) return target;
+                const apiResult = await runOptionalCaseApiValidation({
+                    caseContent,
+                    caseResult: target,
+                    captured,
+                    zendeskOAuthToken: options.zendeskOAuthToken,
+                    storageStatePath: options.storageState,
+                    envSubdomain: options.zendeskSubdomain,
+                    sensitiveValues: options.evidenceSecrets ?? [],
+                });
+                if (apiResult) {
+                    target.apiValidation = apiResult;
+                }
+                return target;
+            };
             try {
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext));
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
                     continue;
                 }
                 const reason = preflight(item, options);
                 if (reason) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
                     continue;
                 }
                 if (!(await ensureBrowser())) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext));
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
                     continue;
                 }
                 const attempts: AttemptResult[] = [];
@@ -759,6 +843,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     });
                     if (refreshedEvidence) summary.failureEvidence = refreshedEvidence;
                 }
+                const lastAttempt = attempts.at(-1);
+                const capturedTicket = lastAttempt ? (capturedTicketByAttempt.get(lastAttempt) ?? null) : null;
+                await attachApiValidation(summary, capturedTicket);
                 results.push(summary);
                 const completionStatus = summary.passedAfterRetry
                     ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length})`
@@ -800,6 +887,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 };
                 const isolatedSummary = summarize(item, [isolatedAttempt], evidenceContext);
                 if (isolatedAttempt.screenshotIssue) isolatedSummary.screenshotWarnings = [isolatedAttempt.screenshotIssue];
+                await attachApiValidation(isolatedSummary, null);
                 results.push(isolatedSummary);
                 progress(`${item.sourceSheet}:${item.sourceRow} isolated unexpected failure (${isolatedReason}); continuing remaining test cases.`);
                 await writeWorkflowProgress(options.interactionDirectory, {

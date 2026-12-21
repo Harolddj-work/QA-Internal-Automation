@@ -1,12 +1,42 @@
-import { matchingMethods, type MatchingMethod, type OutcomeStatus, type QaCaseContent, type QaCaseSnapshot } from "../../../../apps/worker/src/qa/contracts.ts";
+import {
+  apiValidationFieldKeys,
+  apiValidationFieldLabels,
+  matchingMethods,
+  type ApiValidationFieldKey,
+  type ApiValidationFieldRule,
+  type ApiValidationResult,
+  type MatchingMethod,
+  type OutcomeStatus,
+  type QaCaseApiValidationConfig,
+  type QaCaseContent,
+  type QaCaseSnapshot,
+} from "../../../../apps/worker/src/qa/contracts.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
 import type { EvidenceCoverageSummary, TargetEnvironmentMetadata } from "../../../../apps/worker/src/execution/evidence.ts";
 import { reviewCredentialText } from "../../../infrastructure/security/qa-credentials.ts";
 import type { RunComparison } from "../../automation/services/run-comparison.ts";
 import type { QaRunCertificationSummary } from "./run-certification.ts";
 
-export { failureCategories, matchingMethods, outcomeLabels, outcomeStatuses, qaRoleLabels, qaRoles } from "../../../../apps/worker/src/qa/contracts.ts";
-export type { QaCaseContent, QaRole } from "../../../../apps/worker/src/qa/contracts.ts";
+export {
+  apiValidationFieldKeys,
+  apiValidationFieldLabels,
+  failureCategories,
+  matchingMethods,
+  outcomeLabels,
+  outcomeStatuses,
+  qaRoleLabels,
+  qaRoles,
+} from "../../../../apps/worker/src/qa/contracts.ts";
+export type {
+  ApiValidationCheckOutcome,
+  ApiValidationFieldKey,
+  ApiValidationFieldRule,
+  ApiValidationResult,
+  ApiValidationStatus,
+  QaCaseApiValidationConfig,
+  QaCaseContent,
+  QaRole,
+} from "../../../../apps/worker/src/qa/contracts.ts";
 export const reviewStatusLabels: Record<string, string> = {
   submitted: "Awaiting senior review", in_review: "In senior review", approved: "With QA Manager",
   returned: "Returned to QA", certified: "Certified", certified_with_exceptions: "Certified with exceptions",
@@ -114,6 +144,85 @@ function isMatchingMethod(value: unknown): value is MatchingMethod {
   return typeof value === "string" && matchingMethods.some(method => method === value);
 }
 
+function isApiValidationFieldKey(value: unknown): value is ApiValidationFieldKey {
+  return typeof value === "string" && apiValidationFieldKeys.some(key => key === value);
+}
+
+export function parseApiValidationConfig(value: unknown): QaCaseApiValidationConfig | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) throw new Error("Enter a valid API validation configuration.");
+  const enabled = value.enabled === true;
+  let subdomain: string | undefined;
+  if (value.subdomain !== undefined && value.subdomain !== null) {
+    if (typeof value.subdomain !== "string" || value.subdomain.length > 120) {
+      throw new Error("Zendesk subdomain is limited to 120 characters.");
+    }
+    const cleaned = value.subdomain
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//i, "")
+      .split("/")[0]!
+      .replace(/\.zendesk\.com$/i, "")
+      .trim();
+    if (cleaned && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(cleaned)) {
+      throw new Error("Enter a valid Zendesk subdomain (for example: con-blinkcx1).");
+    }
+    subdomain = cleaned || undefined;
+  }
+
+  const fields: ApiValidationFieldRule[] = [];
+  if (value.fields !== undefined && value.fields !== null) {
+    if (!Array.isArray(value.fields) || value.fields.length > 30) {
+      throw new Error("API validation supports up to 30 predefined fields per case.");
+    }
+    for (const rawRule of value.fields) {
+      if (!isRecord(rawRule)) throw new Error("Enter valid API validation field rules.");
+      if (!isApiValidationFieldKey(rawRule.key)) {
+        throw new Error("Select a supported predefined API field.");
+      }
+      const rawExpected = typeof rawRule.expected === "string" ? rawRule.expected.trim() : "";
+      if (!rawExpected) continue;
+      if (rawExpected.length > 500 || /[\r\n]/.test(rawExpected)) {
+        throw new Error("Each predefined API field value must be a single line up to 500 characters.");
+      }
+      const reviewedExpected = reviewCredentialText(rawExpected);
+      if (reviewedExpected.redacted) {
+        throw new Error("Do not place raw credentials or tokens inside API validation fields.");
+      }
+      let customPath: string | undefined;
+      if (rawRule.key === "custom") {
+        const rawPath = typeof rawRule.customPath === "string" ? rawRule.customPath.trim() : "";
+        if (!rawPath || rawPath.length > 120 || !/^[a-zA-Z0-9_.\[\]-]+$/.test(rawPath)) {
+          throw new Error("Enter a valid custom JSON field path (letters, digits, dots, underscores).");
+        }
+        customPath = rawPath;
+      }
+      const matchMode: "equals" | "contains" =
+        rawRule.match === "contains" || rawRule.match === "equals"
+          ? rawRule.match
+          : rawRule.key === "tags"
+            ? "contains"
+            : "equals";
+      fields.push({
+        key: rawRule.key,
+        ...(customPath ? { customPath } : {}),
+        expected: reviewedExpected.text,
+        match: matchMode,
+      });
+    }
+  }
+
+  if (!enabled && !subdomain && fields.length === 0) {
+    return undefined;
+  }
+
+  return {
+    enabled,
+    ...(subdomain ? { subdomain } : {}),
+    fields,
+  };
+}
+
 export function parseCaseContent(value: unknown): QaCaseContent {
   if (!isRecord(value)) throw new Error("Enter the test case details.");
   const draft = value.draft === true;
@@ -154,8 +263,10 @@ export function parseCaseContent(value: unknown): QaCaseContent {
       overrides[index] = method;
     }
   }
+  const apiValidation = parseApiValidationConfig(value.apiValidation);
   return {
     title, precondition, testData, steps, expected, method: value.method, assertionMethods: overrides, draft, loginGroup, skipReason,
+    ...(apiValidation ? { apiValidation } : {}),
     ...(sourceFile ? { sourceFile } : {}),
     ...(sourceSheet ? { sourceSheet } : {}),
     ...(channel ? { channel } : {}),

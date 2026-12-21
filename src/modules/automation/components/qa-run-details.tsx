@@ -36,6 +36,10 @@ import { SelectField } from "@/shared/components/ui/select-field";
 import { Skeleton } from "@/shared/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/shared/components/ui/table";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
+import {
+  ApiValidationBadge,
+  ApiValidationDetailsCard,
+} from "@/modules/automation/components/api-validation-result-view";
 import { QaRunCertificationCard } from "@/modules/automation/components/qa-run-certification-card";
 import { QaRunPrintReport } from "@/modules/automation/components/qa-run-print-report";
 import { emptyComparisonMessage } from "@/modules/automation/services/run-comparison";
@@ -182,6 +186,10 @@ export function QaRunDetails({
   }, [url]);
 
   const cases = useMemo(() => run?.result?.cases ?? [], [run?.result?.cases]);
+  const hasApiValidationCases = useMemo(
+    () => cases.some((item) => item.apiValidation?.enabled),
+    [cases],
+  );
 
   const reportModel = useMemo(() => {
     if (!run || !run.result) return null;
@@ -1108,6 +1116,80 @@ export function QaRunDetails({
             />
           ) : (
             <>
+              {/* Separate Conditional API Validation Results Table (Beta — shown only when enabled on at least one case) */}
+              {hasApiValidationCases && (
+                <Card className="overflow-hidden">
+                  <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle className="text-sm font-semibold text-[var(--text-primary)]">
+                        Results Overview with API Validation
+                      </CardTitle>
+                      <Badge variant="gold" className="text-[10.5px]">
+                        Beta · Does not affect Pass/Fail
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      API validation results are separated from Playwright UI outcomes.
+                    </p>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <TableContainer className="border-0 rounded-none">
+                      <Table className="w-full min-w-[640px]" aria-label="Test results with API validation column">
+                        <TableHeader>
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead className="w-[18%]" scope="col">Case</TableHead>
+                            <TableHead className="w-[26%]" scope="col">Title</TableHead>
+                            <TableHead className="w-[14%] whitespace-nowrap" scope="col">UI Result</TableHead>
+                            <TableHead className="w-[18%] whitespace-nowrap" scope="col">API Validation (Beta)</TableHead>
+                            <TableHead className="w-[24%]" scope="col">API Summary</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {paginatedCases.map((item) => {
+                            const isSelected = activeDesktopCase?.caseId === item.caseId;
+                            return (
+                              <TableRow
+                                key={`api-overview-${item.caseId}`}
+                                onClick={() => {
+                                  setSelectedCaseId(item.caseId);
+                                  setExpandedIds((current) => {
+                                    const next = new Set(current);
+                                    next.add(item.caseId);
+                                    return next;
+                                  });
+                                }}
+                                className={cn(
+                                  "cursor-pointer",
+                                  isSelected && "bg-[var(--primary)]/[0.06]",
+                                )}
+                              >
+                                <TableCell className="font-semibold text-xs text-[var(--text-primary)]">
+                                  {item.key}
+                                </TableCell>
+                                <TableCell className="max-w-[240px] truncate text-xs text-[var(--text-secondary)]">
+                                  {item.title}
+                                </TableCell>
+                                <TableCell className="whitespace-nowrap">
+                                  <StatusBadge status={outcomeToBadgeStatus(item.status)} />
+                                </TableCell>
+                                <TableCell className="whitespace-nowrap">
+                                  <ApiValidationBadge result={item.apiValidation} compact />
+                                </TableCell>
+                                <TableCell className="max-w-[260px] truncate text-xs text-[var(--text-secondary)]">
+                                  {item.apiValidation?.enabled
+                                    ? formatCredentialsForDisplay(item.apiValidation.summary)
+                                    : "Not enabled"}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  </CardContent>
+                </Card>
+              )}
+
               {/* Desktop Master-Detail Inspector (xl+) */}
               <div className="hidden xl:grid xl:grid-cols-[minmax(320px,390px)_minmax(0,1fr)] xl:items-start xl:gap-4">
                 <div
@@ -1149,8 +1231,11 @@ export function QaRunDetails({
                         <p className="line-clamp-2 text-xs text-[var(--text-primary)]">
                           {item.title}
                         </p>
-                        {(itemCategory || shotCount > 0 || item.passedAfterRetry) && (
+                        {(itemCategory || shotCount > 0 || item.passedAfterRetry || item.apiValidation?.enabled) && (
                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {item.apiValidation?.enabled ? (
+                              <ApiValidationBadge result={item.apiValidation} compact />
+                            ) : null}
                             {itemCategory ? (
                               <Badge variant="gold" className="px-1.5 py-0 text-[10px]">
                                 {itemCategory}
@@ -1430,6 +1515,9 @@ function ResultCase({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {item.apiValidation?.enabled && (
+            <ApiValidationBadge result={item.apiValidation} compact />
+          )}
           {passedAfterRetry && (
             <Badge variant="gold" className="text-[11px]">
               Passed after retry{passingAttempt ? ` · Attempt ${passingAttempt}` : ""}
@@ -1550,6 +1638,10 @@ function ResultCaseBody({
             <p className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 px-3 py-2 text-xs text-[var(--text-secondary)]">
               {formatCredentialsForDisplay(item.remarks)}
             </p>
+          )}
+
+          {item.apiValidation?.enabled && (
+            <ApiValidationDetailsCard result={item.apiValidation} />
           )}
 
           {failedAttemptLogs.length > 0 && (

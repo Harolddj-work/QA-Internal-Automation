@@ -40,7 +40,10 @@ import {
   processParsedWorksheet,
   WorkbookImportError,
 } from "@/modules/workbooks/services";
-import { detectWorkbookAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
+import {
+  detectWorkbookAuthRequirements,
+  resolveMissingAuthPrompts,
+} from "@/modules/workbooks/services/auth-requirements";
 import {
   runWorkbookConversion,
   type WorkbookConversionResult,
@@ -314,15 +317,15 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
 
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
-    if (authRequirements.requiresZendeskAccountLogin && !zendeskAccountSession) {
+    const prompts = resolveMissingAuthPrompts(authRequirements, {
+      hasOAuthConnection: Boolean(connectedOAuth || zendeskOAuthKey.trim()),
+      hasAccountSession: Boolean(zendeskAccountSession),
+    });
+    if (prompts.needsAccountLogin) {
       setIsAccountModalOpen(true);
       return;
     }
-    if (
-      authRequirements.requiresZendeskOAuth
-      && !connectedOAuth
-      && !zendeskOAuthKey.trim()
-    ) {
+    if (prompts.needsOAuth) {
       setIsOAuthModalOpen(true);
       return;
     }
@@ -331,8 +334,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     selectedFile,
     isAutomating,
     isConverting,
-    authRequirements.requiresZendeskAccountLogin,
-    authRequirements.requiresZendeskOAuth,
+    authRequirements,
     zendeskAccountSession,
     connectedOAuth,
     zendeskOAuthKey,
@@ -747,11 +749,11 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         onCancel={() => setIsAccountModalOpen(false)}
         onConfirm={() => {
           setIsAccountModalOpen(false);
-          if (
-            authRequirements.requiresZendeskOAuth
-            && !connectedOAuth
-            && !zendeskOAuthKey.trim()
-          ) {
+          const prompts = resolveMissingAuthPrompts(authRequirements, {
+            hasOAuthConnection: Boolean(connectedOAuth || zendeskOAuthKey.trim()),
+            hasAccountSession: true,
+          });
+          if (prompts.needsOAuth) {
             setIsOAuthModalOpen(true);
             return;
           }

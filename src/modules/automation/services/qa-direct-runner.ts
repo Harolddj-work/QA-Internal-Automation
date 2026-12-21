@@ -9,7 +9,10 @@ import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-
 import { getSupabaseServerConfig } from "@/config/env";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
-import { materializeZendeskStorageStateFile } from "@/modules/workbooks/services/zendesk-account-session";
+import {
+  getZendeskAccountSessionStatus,
+  materializeZendeskStorageStateFile,
+} from "@/modules/workbooks/services/zendesk-account-session";
 import {
   registerAutomationInteraction,
   unregisterAutomationInteraction,
@@ -129,6 +132,7 @@ export async function executeQaRunDirectly(input: {
   interactionId?: string | null;
   allowedOrigins?: string | null;
   zendeskOAuthKey?: string | null;
+  zendeskSubdomain?: string | null;
 }): Promise<DirectQaRunResult | null> {
   const admin = createSupabaseAdminClient();
   const leaseToken = randomUUID();
@@ -231,6 +235,10 @@ export async function executeQaRunDirectly(input: {
       input.userId,
       tempDir,
     );
+    const accountStatus = await getZendeskAccountSessionStatus(input.userId);
+    const resolvedZendeskSubdomain =
+      input.zendeskSubdomain?.trim()
+      || (accountStatus.signedIn ? accountStatus.subdomain : "");
 
     const baseRuntimeEnv: NodeJS.ProcessEnv = {
       ...workerEnvDefaults,
@@ -243,6 +251,7 @@ export async function executeQaRunDirectly(input: {
       ...(envOrigins.size ? { QA_ALLOWED_ORIGINS: Array.from(envOrigins).join(",") } : {}),
       ...(input.interactionId ? { QA_INTERACTION_DIR: interactionDir } : {}),
       ...(input.zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: input.zendeskOAuthKey } : {}),
+      ...(resolvedZendeskSubdomain ? { QA_ZENDESK_SUBDOMAIN: resolvedZendeskSubdomain } : {}),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
     };
     const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;
@@ -316,6 +325,23 @@ export async function executeQaRunDirectly(input: {
           errors: attempt.errors.map((entry) => scrub(entry)),
         })),
         status: qaOutcome(row),
+        ...(row.apiValidation
+          ? {
+              apiValidation: {
+                ...row.apiValidation,
+                summary: scrub(row.apiValidation.summary),
+                ...(row.apiValidation.guardrailReason
+                  ? { guardrailReason: scrub(row.apiValidation.guardrailReason) }
+                  : {}),
+                checks: row.apiValidation.checks.map((chk) => ({
+                  ...chk,
+                  expected: scrub(chk.expected),
+                  observed: scrub(chk.observed),
+                  detail: scrub(chk.detail),
+                })),
+              },
+            }
+          : {}),
         caseId: item.caseId,
         key: item.key,
         version: item.version,

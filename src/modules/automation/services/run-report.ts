@@ -3,6 +3,7 @@ import {
   failureCategories,
   outcomeLabels,
   outcomeStatuses,
+  type ApiValidationResult,
   type OutcomeStatus,
   type QaCaseSnapshot,
 } from "../../../../apps/worker/src/qa/contracts.ts";
@@ -63,6 +64,7 @@ export interface RunReportCaseRow {
   attemptCount: number;
   screenshotCount: number;
   attempts: RunReportAttemptRow[];
+  apiValidation?: ApiValidationResult;
 }
 
 export interface RunReportSuiteRow {
@@ -365,6 +367,7 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
       attemptCount: attempts.length,
       screenshotCount: screenshots.length,
       attempts,
+      ...(item.apiValidation?.enabled ? { apiValidation: item.apiValidation } : {}),
     };
   });
 

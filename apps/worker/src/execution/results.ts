@@ -1,6 +1,7 @@
 import type { ScreenshotEvidence } from "./screenshots.js";
 import { MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.ts";
 import type { AssertionEvidence } from "../qa/matching.ts";
+import type { ApiValidationResult } from "../qa/contracts.ts";
 import {
     buildFailureEvidence,
     type AttemptLogEntry,
@@ -53,6 +54,7 @@ export interface CaseResult extends SourceIdentity {
     screenshots?: ScreenshotEvidence[] | undefined;
     screenshotWarnings?: string[] | undefined;
     failureEvidence?: FailureEvidence | undefined;
+    apiValidation?: ApiValidationResult | undefined;
     actualResult: string;
     remarks: string;
     disposition: "EXECUTED" | "PREFLIGHT_BLOCKED" | "CONVERSION_BLOCKED" | "PIPELINE_BLOCKED" | "NOT_SELECTED" | "ALREADY_PASSED";

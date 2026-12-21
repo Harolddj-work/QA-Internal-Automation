@@ -11,7 +11,7 @@ export class MissingZendeskOAuthError extends Error {
 export class MissingZendeskAccountSessionError extends Error {
   constructor() {
     super(
-      "This test case calls a Zendesk API directly and requires a signed-in Zendesk account (not OAuth). Sign in to Zendesk in the workbench and run again.",
+      "This test case calls a Zendesk API directly and requires an active Zendesk Account Sign-In or Zendesk OAuth connection. Connect once in the workbench and run again.",
     );
     this.name = "MissingZendeskAccountSessionError";
   }
@@ -39,14 +39,32 @@ export function isZendeskHost(rawUrl: string): boolean {
 }
 
 /**
- * Returns true only for Zendesk REST API endpoints (`https://*.zendesk.com/api/...`),
- * avoiding injecting OAuth Bearer headers onto Help Center `/hc/...` web forms.
+ * Returns true only for Zendesk REST API endpoints (`https://*.zendesk.com/api/...`,
+ * excluding `/api/oauth/...`), avoiding injecting OAuth Bearer headers onto Help
+ * Center `/hc/...` web forms or OAuth handshake endpoints.
  */
 export function isZendeskApiUrl(rawUrl: string): boolean {
   if (!isZendeskHost(rawUrl)) return false;
   try {
     const parsed = new URL(rawUrl);
-    return parsed.pathname.toLocaleLowerCase().startsWith("/api/");
+    const pathname = parsed.pathname.toLocaleLowerCase();
+    return pathname.startsWith("/api/") && !pathname.startsWith("/api/oauth/");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true for Zendesk OAuth authorization/token URLs (`https://*.zendesk.com/oauth/...`
+ * or `/api/oauth/zendesk...`), preventing OAuth handshake links from being misclassified
+ * as regular UI logins or unauthenticated API calls.
+ */
+export function isZendeskOAuthUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname.toLocaleLowerCase();
+    if (pathname.startsWith("/api/oauth/zendesk")) return true;
+    return isZendeskHost(rawUrl) && (pathname === "/oauth" || pathname.startsWith("/oauth/"));
   } catch {
     return false;
   }
@@ -120,6 +138,9 @@ export function isDirectZendeskApiCase(item: ApiCaseClassificationInput): boolea
   ].join("\n");
 
   if (hasOAuthPlaceholder(combinedText)) {
+    return false;
+  }
+  if (item.actions.some((action) => action.type === "navigate" && typeof action.url === "string" && isZendeskOAuthUrl(action.url))) {
     return false;
   }
 

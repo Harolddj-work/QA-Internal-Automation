@@ -134,9 +134,9 @@ export function ProtectedKeyInput({
   );
 
   return (
-    <div className="space-y-1.5">
-      <div className="relative flex items-center gap-2">
-        <div className="relative flex-1">
+    <div className="min-w-0 w-full space-y-1.5">
+      <div className="relative flex min-w-0 w-full items-center gap-2">
+        <div className="relative min-w-0 flex-1">
           <Lock
             className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
             aria-hidden="true"
@@ -157,7 +157,7 @@ export function ProtectedKeyInput({
             autoComplete="off"
             spellCheck={false}
             data-lpignore="true"
-            className="pl-9 font-mono text-sm tracking-wider"
+            className="w-full min-w-0 pl-9 font-mono text-sm tracking-wider"
           />
         </div>
         {value.length > 0 ? (
@@ -165,6 +165,7 @@ export function ProtectedKeyInput({
             type="button"
             variant="outline"
             size="sm"
+            className="shrink-0"
             onClick={() => onChange("")}
             disabled={disabled}
             aria-label="Clear Zendesk OAuth API key"
@@ -174,7 +175,7 @@ export function ProtectedKeyInput({
           </Button>
         ) : null}
       </div>
-      <p className="text-xs text-[var(--text-muted)]">
+      <p className="break-words text-xs text-[var(--text-muted)]">
         {helperText ??
           (value.length > 0
             ? `Masked for safety · Only the first ${visiblePrefix} characters are shown (${value.length} characters entered).`

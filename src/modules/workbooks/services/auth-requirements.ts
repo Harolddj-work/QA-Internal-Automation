@@ -20,16 +20,26 @@ const ZENDESK_OAUTH_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
     pattern: /\buse\s+(?:the\s+)?zendesk\s+oauth\b|\bvia\s+zendesk\s+oauth\b|\bauthenticate\s+(?:with|using)\s+zendesk\s+oauth\b/i,
     label: "Zendesk OAuth authentication step",
   },
+  {
+    pattern: /https?:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.zendesk\.com\/oauth\/|\/api\/oauth\/zendesk\b/i,
+    label: "Zendesk OAuth authorization link",
+  },
 ];
 
 const ZENDESK_SUBDOMAIN_URL_PATTERN =
   /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\b/i;
 
+const ZENDESK_OAUTH_URL_PATTERN =
+  /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/oauth\/[^\s"'<>`)\]},;]+/i;
+
 const ZENDESK_API_URL_PATTERN =
-  /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/api\/[^\s"'<>`)\]},;]+/i;
+  /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/api\/(?!oauth\b)[^\s"'<>`)\]},;]+/i;
 
 const ZENDESK_AGENT_URL_PATTERN =
   /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/agent(?:\/|\b)/i;
+
+const ZENDESK_EXPLICIT_LOGIN_STEP_PATTERN =
+  /https?:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.zendesk\.com\/(?:access\/(?:normal|login|unauthenticated)|auth\/v2\/login|login|signin)\b|(?:enter|fill|type|input)\s+[\s\S]{1,160}?(?:into|in|with)\s+[\s\S]{0,80}?(?:"password"|#user_password|\bpassword\s+field\b)/i;
 
 const ZENDESK_PRIMARY_API_DATA_PATTERN =
   /\bURL\s*[:=]\s*https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/api\//i;
@@ -47,6 +57,8 @@ export interface WorkbookAuthRequirements {
   requiresZendeskAccountLogin: boolean;
   apiCallSignals: string[];
   zendeskApiSubdomain: string | null;
+  requiresStrictBrowserSession?: boolean;
+  requiresStrictOAuthToken?: boolean;
 }
 
 export interface CaseAuthInput {
@@ -69,6 +81,10 @@ function hasExplicitOAuthMention(text: string): boolean {
 export function classifySingleCaseAuth(item: CaseAuthInput): {
   isDirectApiCall: boolean;
   isAgentUiCase: boolean;
+  performsOwnUiLogin: boolean;
+  hasOAuthLink: boolean;
+  hasApiLink: boolean;
+  hasStrictOAuthTokenRequirement: boolean;
   usesOAuth: boolean;
   oauthSignals: string[];
   apiSignals: string[];
@@ -96,38 +112,43 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
   const subMatch = combined.match(ZENDESK_SUBDOMAIN_URL_PATTERN);
   const zendeskSubdomain = subMatch?.[1]?.toLowerCase() ?? null;
 
+  const oauthUrlMatch = combined.match(ZENDESK_OAUTH_URL_PATTERN);
   const apiMatch = combined.match(ZENDESK_API_URL_PATTERN);
   const agentMatch = combined.match(ZENDESK_AGENT_URL_PATTERN);
   const primaryApiDataMatch = testData.match(ZENDESK_PRIMARY_API_DATA_PATTERN);
   const firstStepApiNavMatch = steps.match(ZENDESK_STEP_FIRST_API_NAV_PATTERN);
   const hasHelpCenterForm = ZENDESK_HELP_CENTER_URL_PATTERN.test(testData)
     || ZENDESK_HELP_CENTER_URL_PATTERN.test(steps);
+  const performsOwnUiLogin = ZENDESK_EXPLICIT_LOGIN_STEP_PATTERN.test(steps);
 
   const hasOAuthPlaceholder =
     /\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY)\s*\}\}/i.test(
       combined,
     );
+  const hasOAuthLink = Boolean(oauthUrlMatch) || /\/api\/oauth\/zendesk\b/i.test(combined);
+  const hasApiLink = Boolean(apiMatch);
+  const hasStrictOAuthTokenRequirement = hasOAuthPlaceholder || hasOAuthLink;
 
   // A case is a direct Zendesk API call when:
   // - Its primary URL in Test Data is a Zendesk `/api/...` endpoint, OR
   // - Its first step navigates directly to a Zendesk `/api/...` endpoint, OR
-  // - It targets a Zendesk `/api/...` endpoint without any Help Center web form.
-  // Direct API cases use a signed-in Zendesk account instead of OAuth (even if
-  // an older Pre-Condition line still mentions "Zendesk OAuth"), unless the case
-  // explicitly embeds a `{{ZENDESK_OAUTH_KEY}}` placeholder.
+  // - It targets a Zendesk `/api/...` endpoint without any Help Center web form or OAuth authorization link.
+  // Direct API cases do not double-prompt for OAuth unless `{{ZENDESK_OAUTH_KEY}}` or `/oauth/...` is used.
   const targetsApiDirectly =
     Boolean(primaryApiDataMatch)
     || Boolean(firstStepApiNavMatch)
-    || (Boolean(apiMatch) && !hasHelpCenterForm);
+    || (Boolean(apiMatch) && !hasHelpCenterForm && !hasOAuthLink);
 
-  const isDirectApiCall = targetsApiDirectly && !hasOAuthPlaceholder;
-  const isAgentUiCase = Boolean(agentMatch);
+  const isDirectApiCall = targetsApiDirectly && !hasStrictOAuthTokenRequirement;
+  // Agent UI cases that perform their own login step (/access/normal + password)
+  // must NOT also ask for a pre-run Zendesk Account Sign-In (prevents double login).
+  const isAgentUiCase = Boolean(agentMatch) && !performsOwnUiLogin;
   const apiSignals: string[] = [];
 
   const zendeskApiSubdomain =
     primaryApiDataMatch?.[1]?.toLowerCase()
     ?? firstStepApiNavMatch?.[1]?.toLowerCase()
-    ?? agentMatch?.[1]?.toLowerCase()
+    ?? (isAgentUiCase ? agentMatch?.[1]?.toLowerCase() : undefined)
     ?? (isDirectApiCall ? apiMatch?.[1]?.toLowerCase() ?? null : null);
 
   if (isDirectApiCall) {
@@ -147,6 +168,10 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
   return {
     isDirectApiCall,
     isAgentUiCase,
+    performsOwnUiLogin,
+    hasOAuthLink,
+    hasApiLink,
+    hasStrictOAuthTokenRequirement,
     usesOAuth: oauthSignals.length > 0 && !isDirectApiCall,
     oauthSignals,
     apiSignals,
@@ -157,7 +182,8 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
 
 /**
  * Inspects structured test cases to distinguish OAuth cases from direct
- * Zendesk API-call cases (which use a logged-in Zendesk account instead of OAuth).
+ * Zendesk API-call cases while tracking strict vs interchangeable auth needs
+ * to prevent double login across OAuth and Account Sign-In.
  */
 export function detectCaseListAuthRequirements(
   cases: readonly CaseAuthInput[],
@@ -168,6 +194,8 @@ export function detectCaseListAuthRequirements(
   let zendeskApiSubdomain: string | null = null;
   let requiresOAuth = false;
   let requiresAccountLogin = false;
+  let requiresStrictBrowserSession = false;
+  let requiresStrictOAuthToken = false;
 
   for (const item of cases) {
     const classified = classifySingleCaseAuth(item);
@@ -181,9 +209,15 @@ export function detectCaseListAuthRequirements(
       requiresOAuth = true;
       for (const signal of classified.oauthSignals) oauthSignals.add(signal);
     }
+    if (classified.hasStrictOAuthTokenRequirement) {
+      requiresStrictOAuthToken = true;
+    }
     if (classified.isDirectApiCall || classified.isAgentUiCase) {
       requiresAccountLogin = true;
       for (const signal of classified.apiSignals) apiSignals.add(signal);
+    }
+    if (classified.isAgentUiCase) {
+      requiresStrictBrowserSession = true;
     }
   }
 
@@ -194,7 +228,59 @@ export function detectCaseListAuthRequirements(
     requiresZendeskAccountLogin: requiresAccountLogin,
     apiCallSignals: Array.from(apiSignals),
     zendeskApiSubdomain,
+    requiresStrictBrowserSession,
+    requiresStrictOAuthToken,
   };
+}
+
+/**
+ * Resolves whether a pre-run auth prompt is actually needed, preventing double
+ * login:
+ * - An active OAuth connection satisfies `/api/...` calls without forcing a second
+ *   Zendesk Account Sign-In (unless an `/agent/...` UI case without its own login
+ *   truly needs browser cookies).
+ * - An active Zendesk Account Sign-In satisfies `/api/...` verification links
+ *   without forcing a second Zendesk OAuth login (unless a step explicitly embeds
+ *   `{{ZENDESK_OAUTH_KEY}}` or `/oauth/...`).
+ * - Never chains two login modals back-to-back for API calls.
+ */
+export function resolveMissingAuthPrompts(
+  authReq: WorkbookAuthRequirements,
+  connections: {
+    hasOAuthConnection: boolean;
+    hasAccountSession: boolean;
+  },
+): {
+  needsAccountLogin: boolean;
+  needsOAuth: boolean;
+} {
+  const { hasOAuthConnection, hasAccountSession } = connections;
+
+  const strictBrowserNeeded = Boolean(authReq.requiresStrictBrowserSession) && !hasAccountSession;
+  const strictOAuthNeeded = Boolean(authReq.requiresStrictOAuthToken) && !hasOAuthConnection;
+
+  if (strictBrowserNeeded || strictOAuthNeeded) {
+    return {
+      needsAccountLogin: strictBrowserNeeded,
+      needsOAuth: strictOAuthNeeded && !strictBrowserNeeded,
+    };
+  }
+
+  // For REST API links (/api/v2/...), EITHER OAuth OR Account Sign-In is sufficient.
+  if (hasOAuthConnection || hasAccountSession) {
+    return {
+      needsAccountLogin: false,
+      needsOAuth: false,
+    };
+  }
+
+  if (authReq.requiresZendeskAccountLogin && !authReq.requiresZendeskOAuth) {
+    return { needsAccountLogin: true, needsOAuth: false };
+  }
+  if (authReq.requiresZendeskOAuth) {
+    return { needsAccountLogin: false, needsOAuth: true };
+  }
+  return { needsAccountLogin: false, needsOAuth: false };
 }
 
 /**
@@ -242,7 +328,7 @@ export function detectWorkbookAuthRequirementsFromTexts(
     }
 
     const agentMatch = raw.match(ZENDESK_AGENT_URL_PATTERN);
-    if (agentMatch?.[1]) {
+    if (agentMatch?.[1] && !ZENDESK_EXPLICIT_LOGIN_STEP_PATTERN.test(raw)) {
       hasAgentUrl = true;
       const sub = agentMatch[1].toLowerCase();
       if (!zendeskApiSubdomain) zendeskApiSubdomain = sub;
