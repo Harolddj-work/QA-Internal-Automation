@@ -314,7 +314,7 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
 }
 
 /** Steps that still contain an unfilled placeholder can never be executed. */
-const RUNTIME_TOKEN = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE)\s*\}\}$/i;
+const RUNTIME_TOKEN = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}$/i;
 const PLACEHOLDER = /\b(?:tbd|tba|to be (?:confirmed|determined|defined|provided)|n\/a|lorem ipsum)\b|\?\?\?|<[^<>\s][^<>]*>|\{\{[^}]*\}\}/gi;
 export function findPlaceholder(text: string): string | null {
   PLACEHOLDER.lastIndex = 0;
@@ -343,6 +343,7 @@ const REMAINS_ON = /^(?:the\s+)?(?:browser|user|page|app(?:lication)?)?\s*(?:rem
 const NAVIGATES = /^(?:the\s+)?(?:browser|user|page|app(?:lication)?)?\s*(?:navigates|is redirected|redirects|is taken|goes)\s+to\s+(https?:\/\/[^\s,;]+?)[.,;]?$/i;
 const URL_IS = /^(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+(?:is|equals|contains|should be|becomes)\s+(https?:\/\/[^\s,;]+?)[.,;]?$/i;
 const URL_CONTAINS = /^(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+contains\s+(?:["“']([^"”'\s,;]+)["”']|([^\s,;]+?))[.,;]?$/i;
+const ZENDESK_SUBMITTED_TICKET_FIELD = /^zendesk\s+submitted\s+ticket\s+field\s+["“']([^"”']+)["”']\s+(equals|contains)\s+["“']([^"”']*)["”']$/i;
 
 function splitSentences(value: string): string[] {
   return value
@@ -446,8 +447,38 @@ function classifyClause(
 ): ClauseOutcome {
   const text = clause.replace(/^(?:then|also)\s+/i, "").trim();
 
+  // 0) Zendesk submitted ticket field assertions:
+  //    'Zendesk submitted ticket field "brand_id" equals "18624861136399"'
+  //    'Zendesk submitted ticket field "tags" contains "auto_route"'
+  let match = text.match(ZENDESK_SUBMITTED_TICKET_FIELD);
+  if (match?.[1] && match[2] && match[3] !== undefined) {
+    const field = match[1].trim();
+    const operation = match[2].toLocaleLowerCase() === "contains" ? "contains" : "equals";
+    const expectedVal = match[3];
+    const fieldPlaceholder = findPlaceholder(expectedVal);
+    if (fieldPlaceholder) {
+      return { kind: "BLOCKED", question: `Expected Output contains an unfilled placeholder ("${fieldPlaceholder}") in "${text}". What exact value or condition should be verified?` };
+    }
+    const submissionCase = testDataValue(testCase.testData, /^submission\s*case$/i);
+    return {
+      kind: "ASSERT",
+      subject: [],
+      notes: [],
+      assertions: [{
+        type: "external",
+        target: "zendesk_api",
+        resource: "submitted_ticket",
+        ...(submissionCase ? { correlation: submissionCase } : {}),
+        operation,
+        field,
+        expected: expectedVal,
+        description: `Verify Zendesk submitted ticket field "${field}" ${operation} "${expectedVal}".`,
+      }],
+    };
+  }
+
   // 1) URL claims
-  let match = text.match(NAVIGATES) ?? text.match(URL_IS) ?? text.match(URL_CONTAINS);
+  match = text.match(NAVIGATES) ?? text.match(URL_IS) ?? text.match(URL_CONTAINS);
   const matchedUrl = match?.[1] ?? match?.[2];
   if (matchedUrl) {
     const urlPlaceholder = findPlaceholder(matchedUrl);
@@ -663,6 +694,7 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   // XPath check (e.g. https://*.zendesk.com or //pre[contains(.,'"ticket"')])
   // does not falsely bail out of deterministic browser assertions.
   const proseWithoutUrlsOrXpath = expected
+    .replace(/^zendesk\s+submitted\s+ticket\s+field\s+["“'][^"”']+["”']\s+(?:equals|contains)\s+["“'][^"”']*["”']$/gim, " ")
     .replace(/(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+(?:is|equals|contains|should be|becomes)\s+["“']?\S+["”']?/gi, " ")
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\(?\/\/[^\s]+/g, " ");

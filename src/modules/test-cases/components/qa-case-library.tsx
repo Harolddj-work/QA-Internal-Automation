@@ -68,7 +68,7 @@ import {
 } from "@/modules/test-cases/components/case-details-drawer";
 import type { CaseEnvironmentVariable } from "@/modules/projects/services/project-environment-settings";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
-import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
+import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
 import {
   ApiValidationBadge,
   ApiValidationDetailsCard,
@@ -408,6 +408,7 @@ export function QaCaseLibrary({
 }) {
   const router = useRouter();
   const path = `/api/projects/${projectId}/qa`;
+  const { startActiveRun, finishActiveRun } = useActiveAutomation();
 
   // Editable case state & filters
   const [editor, setEditor] = useState<LibraryCase | "new" | null>(() =>
@@ -1064,6 +1065,12 @@ export function QaCaseLibrary({
       setActiveTwoFactorChallenge(null);
       setError("");
       setMessage("");
+      startActiveRun({
+        interactionId,
+        fileName: payload.label,
+        totalCases: targetIds.length,
+        projectId,
+      });
 
       try {
         const response = await qaRequest<{ data: string; run?: InlineRunResult }>(path, {
@@ -1116,9 +1123,10 @@ export function QaCaseLibrary({
         setActiveInteractionId(null);
         setActiveProgress(null);
         setActiveTwoFactorChallenge(null);
+        finishActiveRun(interactionId);
       }
     },
-    [path, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, zendeskAccountSession, projectAuthRequirements, router, ready, initialOutcomes],
+    [path, projectId, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, zendeskAccountSession, projectAuthRequirements, router, ready, initialOutcomes, startActiveRun, finishActiveRun],
   );
 
   const allApiEnabledCases = useMemo(
@@ -1241,7 +1249,7 @@ export function QaCaseLibrary({
   }) {
     if (isBusy) return;
     const targetCases = payload.selected
-      ? cases.filter((item) => payload.selected!.includes(item.id))
+      ? effectiveCases.filter((item) => payload.selected!.includes(item.id))
       : active.filter((item) => !item.content.draft);
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
@@ -1254,9 +1262,6 @@ export function QaCaseLibrary({
       setError("Select a project environment before running cases that use environment variables (such as {{BASE_URL}}).");
       return;
     }
-    const targetCases = payload.selected
-      ? effectiveCases.filter((item) => payload.selected!.includes(item.id))
-      : active;
     const authReq = detectCaseListAuthRequirements(targetCases.map((item) => item.content));
     // Prevent double login across OAuth and Zendesk Account Sign-In
     const prompts = resolveMissingAuthPrompts(authReq, {
@@ -2976,23 +2981,7 @@ export function QaCaseLibrary({
         </DialogContent>
       </Dialog>
 
-      {/* Live Execution Progress & 2FA Modals */}
-      {isRunning && (
-        <AutomationProgressModal
-          fileName={runningLabel}
-          progress={activeProgress}
-          totalCasesOverride={selectedReady.length || ready.length}
-          suspended={Boolean(activeTwoFactorChallenge)}
-        />
-      )}
-
-      {activeTwoFactorChallenge && (
-        <TwoFactorModal
-          challenge={activeTwoFactorChallenge}
-          onSubmitCode={handleSubmitTwoFactorCode}
-          onCancelChallenge={handleCancelTwoFactorChallenge}
-        />
-      )}
+      {/* Live Execution Progress & 2FA Modals are rendered globally by ActiveAutomationProvider so they stay fixed while scrolling and persist across page navigation */}
 
       <ApiValidationFieldsModal
         open={apiFieldsModalCase !== null}

@@ -291,9 +291,6 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
   };
 }
 
-  };
-}
-
 export function parseCaseContent(value: unknown): QaCaseContent {
   if (!isRecord(value)) throw new Error("Enter the test case details.");
   const draft = value.draft === true;

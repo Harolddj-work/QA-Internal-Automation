@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { WorkbenchHeader } from "@/shared/components/layout/workbench-header";
+import { ActiveAutomationProvider } from "@/modules/automation/components/active-automation-provider";
 import {
   WorkbenchSidebar,
   type WorkbenchUserContext,
@@ -79,36 +80,38 @@ export function WorkbenchLayout({
   }, []);
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-[var(--bg-deep)] p-2 text-[var(--text-primary)] lg:gap-2 print:block print:h-auto print:gap-0 print:overflow-visible print:bg-white print:p-0 print:text-black">
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-[var(--border-subtle)] focus:bg-[var(--surface-elevated)] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--text-primary)] focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--ring)] print:hidden"
-      >
-        Skip to main content
-      </a>
-      <WorkbenchSidebar
-        user={user}
-        qaRole={qaRole}
-        collapsed={collapsed}
-        onToggleCollapse={handleToggleCollapse}
-        mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
-      />
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 print:block print:gap-0">
-        <WorkbenchHeader
+    <ActiveAutomationProvider>
+      <div className="flex h-dvh overflow-hidden bg-[var(--bg-deep)] p-2 text-[var(--text-primary)] lg:gap-2 print:block print:h-auto print:gap-0 print:overflow-visible print:bg-white print:p-0 print:text-black">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-[var(--border-subtle)] focus:bg-[var(--surface-elevated)] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--text-primary)] focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--ring)] print:hidden"
+        >
+          Skip to main content
+        </a>
+        <WorkbenchSidebar
           user={user}
           qaRole={qaRole}
-          mobileMenuOpen={mobileOpen}
-          onOpenMobileMenu={() => setMobileOpen(true)}
+          collapsed={collapsed}
+          onToggleCollapse={handleToggleCollapse}
+          mobileOpen={mobileOpen}
+          onCloseMobile={() => setMobileOpen(false)}
         />
-        <main
-          id="main-content"
-          className="qa-page-enter qa-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl bg-[var(--bg-midnight)]/75 print:overflow-visible print:rounded-none print:bg-white"
-        >
-          {children}
-        </main>
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 print:block print:gap-0">
+          <WorkbenchHeader
+            user={user}
+            qaRole={qaRole}
+            mobileMenuOpen={mobileOpen}
+            onOpenMobileMenu={() => setMobileOpen(true)}
+          />
+          <main
+            id="main-content"
+            className="qa-page-enter qa-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl bg-[var(--bg-midnight)]/75 print:overflow-visible print:rounded-none print:bg-white"
+          >
+            {children}
+          </main>
+        </div>
       </div>
-    </div>
+    </ActiveAutomationProvider>
   );
 }

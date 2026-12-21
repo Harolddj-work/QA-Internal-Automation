@@ -30,7 +30,6 @@ export function QaRunPrintReport({
   const conversationCases = report.cases.filter((item) =>
     item.attempts.some((attempt) => attempt.turns && attempt.turns.length > 0),
   );
-  );
   const hasSuiteChain = report.suite.some(
     (item) => item.runId !== report.runId,
   );

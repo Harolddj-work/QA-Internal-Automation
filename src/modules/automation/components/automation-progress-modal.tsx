@@ -83,7 +83,7 @@ export function AutomationProgressModal({
   suspended = false,
 }: AutomationProgressModalProps) {
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
-  const [panelMode, setPanelMode] = React.useState<"open" | "minimized" | "hidden">("open");
+  const [panelMode, setPanelMode] = React.useState<"open" | "minimized" | "hidden">("minimized");
   const [confirmCloseOpen, setConfirmCloseOpen] = React.useState(false);
   const [logsExpanded, setLogsExpanded] = React.useState(false);
   const [logs, setLogs] = React.useState<LogEntry[]>([]);
@@ -129,37 +129,32 @@ export function AutomationProgressModal({
     return null;
   }
 
-  // Persistent unobtrusive bottom-right running pill when minimized or closed to background
+  // Compact clickable bottom-right mini button when minimized/hidden (default while running)
   if (panelMode === "minimized" || panelMode === "hidden") {
     return (
-      <div
+      <button
+        type="button"
         role="status"
         aria-live="polite"
-        className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-2xl border border-[var(--nav-active-border)] bg-[var(--surface-elevated)] px-4 py-2.5 shadow-2xl"
+        aria-label={`Open automation progress panel (${percent}% complete)`}
+        onClick={() => setPanelMode("open")}
+        className="fixed bottom-4 right-4 z-50 flex cursor-pointer items-center gap-2.5 rounded-full border border-[var(--nav-active-border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-left shadow-xl transition-all hover:scale-[1.02] hover:border-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
       >
         <LoaderCircle
           className="h-4 w-4 shrink-0 animate-spin text-[var(--primary)]"
           aria-hidden="true"
         />
-        <div className="min-w-0">
-          <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            Running · {percent}%
-          </p>
-          <p className="max-w-44 truncate text-[11px] text-[var(--text-muted)]">
-            {fileName || phaseLabel} · {formatElapsed(elapsedSeconds)}
-          </p>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="h-7 px-2.5 text-xs"
-          onClick={() => setPanelMode("open")}
-        >
-          <Maximize2 className="h-3 w-3" aria-hidden="true" />
-          Open
-        </Button>
-      </div>
+        <span className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+          Running · {percent}%
+        </span>
+        <span className="hidden text-[11px] tabular-nums text-[var(--text-muted)] sm:inline">
+          {formatElapsed(elapsedSeconds)}
+        </span>
+        <Maximize2
+          className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+          aria-hidden="true"
+        />
+      </button>
     );
   }
 

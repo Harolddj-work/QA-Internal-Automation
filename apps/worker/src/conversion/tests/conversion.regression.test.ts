@@ -213,6 +213,75 @@ test("maps UAT-EV-001 Zendesk Agent UI login + quoted URL contains + text visibi
   );
 });
 
+test("maps UAT-INT02-002-SUBMIT and linked UAT-INT02-002-AGENT with QA_RUN_ID/QA_TICKET_ID/QA_TICKET_SUBJECT deterministically", () => {
+  const submitMapped = mapTestCaseDeterministically({
+    sourceSheet: "INT-02 CRM Workflows",
+    sourceRow: 3,
+    testCaseId: "UAT-INT02-002-SUBMIT",
+    channel: "Web Form",
+    actorRole: "Requester",
+    testScenario: "Submit a Retail Banking ticket from the Haraya Help Center",
+    preCondition: "The Haraya Retail Banking request form is available",
+    testData: [
+      "URL: https://harayabank.zendesk.com/hc/en-us/requests/new",
+      "EMAIL: juan.delacruz.testmail@example.com",
+      "SUBJECT: INT02 Retail Default Routing Check",
+    ].join("\n"),
+    testSteps: [
+      "1. Navigate to the URL in Test Data",
+      '2. Click //*[@aria-labelledby="id:0--label"]',
+      '3. Click "Personal Banking Support"',
+      '4. Enter "juan.delacruz.testmail@example.com" into "Your email address*" field',
+      '5. Enter "INT02 Retail Default Routing Check {{QA_RUN_ID}}" into "Subject*" field',
+      '6. Fill //*[@aria-label="Description. Press Alt+0 for help."] with "Good day, inquiry."',
+      '7. Click button "Submit"',
+      '8. Wait for (//*[contains(normalize-space(.),"Your request was successfully submitted")])[last()] to be visible',
+    ].join("\n"),
+    expectedOutput: 'The text "Your request was successfully submitted" is visible',
+    originalStatus: "Not yet Started",
+    classification: "READY_FOR_PLANNING",
+    issues: [],
+  });
+
+  assert.equal(submitMapped.actions.length, 8);
+  assert.equal(submitMapped.assertions.length, 1);
+  assert.equal(submitMapped.unresolvedSteps.length, 0);
+  assert.equal(submitMapped.clarificationQuestions.length, 0);
+  assert.equal(submitMapped.expectedOutputMapped, true);
+
+  const agentMapped = mapTestCaseDeterministically({
+    sourceSheet: "INT-02 CRM Workflows",
+    sourceRow: 4,
+    testCaseId: "UAT-INT02-002-AGENT",
+    channel: "Web Form",
+    actorRole: "Zendesk Agent",
+    testScenario: "Verify the routing and UI of the exact ticket submitted by the linked case.",
+    preCondition: "Select UAT-INT02-002-SUBMIT in the same run.",
+    testData: "Submission case: UAT-INT02-002-SUBMIT",
+    testSteps: "1. Navigate to https://con-blinkcx1.zendesk.com/agent/tickets/{{QA_TICKET_ID}}",
+    expectedOutput: [
+      'Zendesk submitted ticket field "brand_id" equals "18624861136399"',
+      'Zendesk submitted ticket field "group_id" equals "18625003071759"',
+      'Zendesk submitted ticket field "priority" equals "normal"',
+      'Zendesk submitted ticket field "tags" contains "auto_route"',
+      "URL is https://con-blinkcx1.zendesk.com/agent/tickets/{{QA_TICKET_ID}}",
+      'The text "{{QA_TICKET_SUBJECT}}" is visible',
+    ].join("\n"),
+    originalStatus: "Not yet Started",
+    classification: "READY_FOR_PLANNING",
+    issues: [],
+  });
+
+  assert.equal(agentMapped.actions.length, 1);
+  assert.equal(agentMapped.assertions.length, 6);
+  assert.equal(agentMapped.unresolvedSteps.length, 0);
+  assert.equal(agentMapped.clarificationQuestions.length, 0);
+  assert.equal(agentMapped.expectedOutputMapped, true);
+  assert.equal((agentMapped.assertions[0] as { type: string; resource: string; correlation: string }).type, "external");
+  assert.equal((agentMapped.assertions[0] as { resource: string }).resource, "submitted_ticket");
+  assert.equal((agentMapped.assertions[0] as { correlation: string }).correlation, "UAT-INT02-002-SUBMIT");
+});
+
 test("accepts CONVERSION_ERROR as a non-executable conversion status", () => {
   const parsed = InstructionCaseSchema.parse({
     testCaseId: "TC-TEST-001",

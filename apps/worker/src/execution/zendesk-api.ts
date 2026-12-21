@@ -86,6 +86,40 @@ export function resolveZendeskExternalAssertionUrl(
     return tryApprovedZendeskApiUrl(trimmedResource, origins);
   }
 
+  if (trimmedResource.toLowerCase() === "submitted_ticket") {
+    let targetOrigin: string | null = null;
+    let ticketIdToken = "{{QA_TICKET_ID}}";
+    for (const action of actions) {
+      if (action.type === "navigate" && typeof action.url === "string" && isZendeskHost(action.url)) {
+        try {
+          const parsed = new URL(action.url);
+          if (origins.has(parsed.origin)) {
+            targetOrigin = parsed.origin;
+          }
+          const ticketMatch = action.url.match(/\/(?:agent\/tickets|api\/v2\/tickets)\/(\d+|\{\{\s*QA_TICKET_ID\s*\}\})/i);
+          if (ticketMatch?.[1]) {
+            ticketIdToken = ticketMatch[1];
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (!targetOrigin) {
+      for (const origin of origins) {
+        if (isZendeskHost(origin)) {
+          targetOrigin = origin;
+          break;
+        }
+      }
+    }
+    if (!targetOrigin) return null;
+    return tryApprovedZendeskApiUrl(
+      `${targetOrigin}/api/v2/tickets/${ticketIdToken}.json?include=slas`,
+      origins,
+    );
+  }
+
   const trimmedCorrelation = assertion.correlation?.trim() ?? "";
   if (/^https?:\/\//i.test(trimmedCorrelation)) {
     return tryApprovedZendeskApiUrl(trimmedCorrelation, origins);

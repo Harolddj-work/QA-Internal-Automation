@@ -37,6 +37,14 @@ import {
     TicketCaptureTracker,
     type CapturedTicketContext,
 } from "./api-validation.js";
+import {
+    generateQaRunId,
+    orderCasesBySubmissionDependency,
+    parseSubmissionCaseDependency,
+    resolveLinkedSubmittedTicket,
+    substituteRuntimeTokensInCase,
+    type LinkedSubmissionRecord,
+} from "./ticket-chaining.js";
 import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -213,6 +221,10 @@ export async function executeAttempt(
     attempt: AttemptNumber,
     options: RunnerOptions,
     progress?: (message: string) => void,
+    extra?: {
+        trackTicket?: boolean;
+        initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
+    },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
@@ -220,7 +232,10 @@ export async function executeAttempt(
     let blockedNavigation = false;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
-    const ticketTracker = validation?.apiValidation?.enabled ? new TicketCaptureTracker(validation) : null;
+    const ticketTracker =
+        validation?.apiValidation?.enabled || extra?.trackTicket
+            ? new TicketCaptureTracker(validation)
+            : null;
     const origins = validation?.conversation ? options.conversationOrigins ?? options.origins : options.origins;
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
@@ -375,7 +390,7 @@ export async function executeAttempt(
         page.setDefaultNavigationTimeout(options.timeout);
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
-        const apiResponseCache = new Map<string, CachedApiResponse>();
+        const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
@@ -745,7 +760,19 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     };
 
     try {
-        for (const [caseIdx, item] of items.entries()) {
+        const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation);
+        const runToken = generateQaRunId();
+        const referencedSubmissionIds = new Set<string>();
+        for (const candidate of orderedItems) {
+            const dep = parseSubmissionCaseDependency(
+                options.caseValidation?.get(candidate.testCaseId),
+                candidate,
+            );
+            if (dep) referencedSubmissionIds.add(dep.trim().toLowerCase());
+        }
+        const submissionResults = new Map<string, LinkedSubmissionRecord>();
+
+        for (const [caseIdx, item] of orderedItems.entries()) {
             options.signal?.throwIfAborted();
             const firstNavAction = item.actions.find(a => a.type === "navigate");
             const caseOrigin = sanitizeOrigin(firstNavAction?.type === "navigate" ? firstNavAction.url : undefined)
@@ -760,9 +787,11 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             const caseExpected = caseContent?.expected ?? null;
             const evidenceContext = { expectedOutput: caseExpected, metadata: caseMetadata, sensitiveValues: options.evidenceSecrets ?? [] };
             const caseNumber = caseIdx + 1;
-            const totalCases = items.length;
+            const totalCases = orderedItems.length;
             const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
             const loginGroup = caseContent?.loginGroup;
+            const isReferencedSubmission = referencedSubmissionIds.has(item.testCaseId.trim().toLowerCase());
+            const submissionDep = parseSubmissionCaseDependency(caseContent, item);
             const attachApiValidation = async (target: CaseResult, captured: CapturedTicketContext | null) => {
                 if (!caseContent?.apiValidation?.enabled) return target;
                 const apiResult = await runOptionalCaseApiValidation({
@@ -788,6 +817,34 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 if (reason) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
                     continue;
+                }
+                let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
+                let initialApiCache: Map<string, CachedApiResponse> | undefined;
+                if (submissionDep) {
+                    const linked = submissionResults.get(submissionDep.trim().toLowerCase());
+                    if (!linked) {
+                        results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `Linked submission case "${submissionDep}" must be selected in the same run.`, evidenceContext), null));
+                        continue;
+                    }
+                    progress(`${item.sourceSheet}:${item.sourceRow} resolving ticket submitted by ${submissionDep}...`);
+                    const resolved = await resolveLinkedSubmittedTicket({
+                        item: runnableItem,
+                        linked,
+                        origins: options.origins,
+                        zendeskOAuthToken: options.zendeskOAuthToken,
+                        storageStatePath: options.storageState,
+                        envSubdomain: options.zendeskSubdomain,
+                    });
+                    if (!resolved.ok) {
+                        results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", resolved.reason, evidenceContext), null));
+                        continue;
+                    }
+                    runnableItem = substituteRuntimeTokensInCase(runnableItem, {
+                        runId: runToken,
+                        ticketId: resolved.ticketId,
+                        ticketSubject: resolved.ticketSubject,
+                    });
+                    initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
                 if (!(await ensureBrowser())) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
@@ -837,7 +894,10 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         ...(previousFailure ? { retryReason: previousFailure } : {}),
                         retryCount: n - 1,
                     });
-                    const result = await executeAttempt(activeBrowser, item, n, options, progress);
+                    const result = await executeAttempt(activeBrowser, runnableItem, n, options, progress, {
+                        trackTicket: isReferencedSubmission,
+                        ...(initialApiCache ? { initialApiCache } : {}),
+                    });
                     attempts.push(result);
                     if (!shouldRetryAttempt(result, n)) {
                         break;
@@ -882,6 +942,13 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const lastAttempt = attempts.at(-1);
                 const capturedTicket = lastAttempt ? (capturedTicketByAttempt.get(lastAttempt) ?? null) : null;
+                if (isReferencedSubmission) {
+                    submissionResults.set(item.testCaseId.trim().toLowerCase(), {
+                        caseId: item.testCaseId,
+                        passed: summary.status === "PASS" || summary.status === "FLAKY",
+                        captured: capturedTicket,
+                    });
+                }
                 await attachApiValidation(summary, capturedTicket);
                 results.push(summary);
                 const completionStatus = summary.passedAfterRetry

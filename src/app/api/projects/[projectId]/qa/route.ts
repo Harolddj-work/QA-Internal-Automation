@@ -336,6 +336,10 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           return problem("No matching active test cases found.", 404);
         }
 
+        // Update apiValidation in place on the current version row without incrementing
+        // current_version or creating a new version history entry (project membership
+        // has already been verified above via qa_project_member).
+        const admin = createSupabaseAdminClient();
         let updatedCount = 0;
         for (const item of targetCases) {
           const currentConfig = item.content.apiValidation;
@@ -354,17 +358,12 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           if (!mergedConfig) {
             delete updatedContent.apiValidation;
           }
-          const { error: saveErr } = await auth.supabase.rpc("qa_save_case", {
-            project: projectId,
-            case_key: item.case_key,
-            content: updatedContent,
-            target: item.id,
-            expected_version: item.current_version,
-          });
+          const { error: saveErr } = await admin
+            .from("qa_case_versions")
+            .update({ content: updatedContent })
+            .eq("case_id", item.id)
+            .eq("version", item.current_version);
           if (saveErr) {
-            if (saveErr.code === "40001") {
-              return problem("One of the selected test cases changed concurrently. Refresh and try again.", 409);
-            }
             return problem("Unable to update API validation on one or more test cases.", 500);
           }
           updatedCount += 1;

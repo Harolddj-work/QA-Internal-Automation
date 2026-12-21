@@ -12,7 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/shared/components/ui/aler
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent } from "@/shared/components/ui/card";
-import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
+import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
 import { ColumnMappingPanel } from "@/modules/workbooks/components/column-mapping-panel";
 import { ConversionResultsPanel } from "@/modules/workbooks/components/conversion-results-panel";
 import { FileDropzone } from "@/modules/workbooks/components/file-dropzone";
@@ -152,6 +152,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
   const [activeProgress, setActiveProgress] =
     React.useState<AutomationProgressSnapshot | null>(null);
   const [automationError, setAutomationError] = React.useState<string | null>(null);
+  const { startActiveRun, finishActiveRun } = useActiveAutomation();
   const [automationResult, setAutomationResult] =
     React.useState<WorkbookAutomationResult | null>(null);
   const [parseError, setParseError] = React.useState<{
@@ -282,6 +283,12 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
       setActiveProgress(null);
       setAutomationError(null);
       setAutomationResult(null);
+      startActiveRun({
+        interactionId,
+        fileName: selectedFileMeta?.name ?? selectedFile.name,
+        totalCases: 0,
+        projectId,
+      });
       try {
         setAutomationResult(
           await runWorkbookAutomation(selectedFile, projectId, {
@@ -302,16 +309,20 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         setActiveInteractionId(null);
         setActiveTwoFactorChallenge(null);
         setActiveProgress(null);
+        finishActiveRun(interactionId);
       }
     },
     [
       selectedFile,
+      selectedFileMeta,
       projectId,
       allowedOrigins,
       zendeskOAuthKey,
       connectedOAuth,
       isAutomating,
       isConverting,
+      startActiveRun,
+      finishActiveRun,
     ],
   );
 
@@ -786,22 +797,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         }}
       />
 
-      {isAutomating && (
-        <AutomationProgressModal
-          fileName={selectedFileMeta?.name ?? null}
-          progress={activeProgress}
-          suspended={Boolean(activeTwoFactorChallenge)}
-        />
-      )}
-
-      {activeTwoFactorChallenge && (
-        <TwoFactorModal
-          key={activeTwoFactorChallenge.challengeId}
-          challenge={activeTwoFactorChallenge}
-          onSubmitCode={handleSubmitTwoFactorCode}
-          onCancelChallenge={handleCancelTwoFactorChallenge}
-        />
-      )}
+      {/* Live Execution Progress & 2FA Modals are rendered globally by ActiveAutomationProvider */}
 
       <RecordDetailDialog
         record={selectedRecord}
