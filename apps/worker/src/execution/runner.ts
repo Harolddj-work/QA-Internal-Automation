@@ -17,7 +17,7 @@ import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator,
 import {
     hasOAuthPlaceholder,
     isDirectZendeskApiCase,
-    isZendeskAgentUrl,
+    isExplicitLoginUrl,
     isZendeskApiUrl,
     MissingZendeskAccountSessionError,
     MissingZendeskOAuthError,
@@ -37,7 +37,21 @@ import {
     ZendeskApiAuthError,
     type CachedApiResponse,
 } from "./zendesk-api.js";
-import { blocked, extractAttemptFailureReason, identity, sourceKey, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import {
+    readZendeskCookiesFromStorageState,
+    runOptionalCaseApiValidation,
+    TicketCaptureTracker,
+    type CapturedTicketContext,
+} from "./api-validation.js";
+import {
+    generateQaRunId,
+    orderCasesBySubmissionDependency,
+    parseSubmissionCaseDependency,
+    resolveLinkedSubmittedTicket,
+    substituteRuntimeTokensInCase,
+    type LinkedSubmissionRecord,
+} from "./ticket-chaining.js";
+import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
     buildFailureEvidence,
@@ -93,6 +107,7 @@ export interface RunnerOptions {
     ticketSubmissionCases?: ReadonlyMap<string, string>;
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
+    zendeskSubdomain?: string;
     environmentLogin?: EnvironmentLogin;
     managedEnvironment?: boolean;
     interactionDirectory?: string;
@@ -122,6 +137,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         throw new Error("QA_RETRY_DELAY_MS must be 0–15000 milliseconds.");
     }
     const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
+    const zendeskSubdomain = env.QA_ZENDESK_SUBDOMAIN?.trim() || undefined;
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
     const targetMetadata = resolveTargetMetadata(env);
     return {
@@ -133,6 +149,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
+        ...(zendeskSubdomain ? { zendeskSubdomain } : {}),
         ...(interactionDirectory ? { interactionDirectory } : {}),
         twoFactorTimeoutMs: twoFactorTimeoutRaw,
         retryDelayMs: retryDelayRaw,
@@ -243,13 +260,18 @@ export function errorKind(error: unknown): string {
         return "Browser network/navigation error.";
     return "Browser operation or setup failed; inspect locally in a secured development environment.";
 }
+const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext>();
+
 export async function executeAttempt(
     browser: Browser,
     item: InstructionCase,
     attempt: AttemptNumber,
     options: RunnerOptions,
     progress?: (message: string) => void,
-    handoff?: TicketCaseHandoff,
+    extra?: {
+        trackTicket?: boolean;
+        initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
+    },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
@@ -257,26 +279,20 @@ export async function executeAttempt(
     let blockedNavigation: { origin: string | null } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
-    const ticketNavigation = submittedTicketNavigation(item);
-    const subjectFill = ticketSubjectFill(item);
-    const submittedSubject = subjectFill ? subjectFill.value.replaceAll(TICKET_RUN_ID, `QA-${randomUUID()}`) : handoff?.submission?.subject;
-    const emailFill = subjectFill ? item.actions.find(action => action.type === "fill" &&
-        /\be-?mail\b/i.test(`${action.locator.name ?? ""} ${action.locator.value}`) && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(action.value)) : undefined;
-    const requesterEmail = emailFill?.type === "fill" ? emailFill.value : handoff?.submission?.requesterEmail;
-    let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
-    let openedSubmittedTicket = false;
-    const checksZendeskView = item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
-        item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
-        item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
-        item.assertions.some(assertion => assertion.type === "url" && isZendeskAgentUrl(assertion.expected) &&
-            new URL(assertion.expected).pathname.startsWith("/agent/filters/"));
+    const ticketTracker =
+        validation?.apiValidation?.enabled || extra?.trackTicket
+            ? new TicketCaptureTracker(validation)
+            : null;
     const origins = validation?.conversation ? options.conversationOrigins ?? options.origins : options.origins;
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
-    // Direct Zendesk API-call cases must NOT use OAuth; they authenticate using
-    // the QA user's logged-in Zendesk browser session (storageState) instead.
-    const effectiveOAuthToken = isDirectApiCase ? undefined : options.zendeskOAuthToken;
+    // Prevent double login: direct API cases prefer an active Zendesk Account browser
+    // session when available, or seamlessly fall back to a connected OAuth token without
+    // forcing a second login. When both exist, use one cleanly to avoid header conflicts.
     const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const effectiveOAuthToken = isDirectApiCase
+        ? (effectiveStorageState ? undefined : options.zendeskOAuthToken)
+        : options.zendeskOAuthToken;
     const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
     if (effectiveOAuthToken) sensitiveValues.push(effectiveOAuthToken);
@@ -317,21 +333,33 @@ export async function executeAttempt(
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
-    const openBrowserPage = async (storageState?: string) => {
-        const nextContext = await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
-        context = nextContext;
-        await nextContext.route("**/*", async (route) => {
+    try {
+        if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) {
+            throw new MissingZendeskAccountSessionError();
+        }
+        if (isDirectApiCase) {
+            result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
+        }
+        context = await browser.newContext({ serviceWorkers: "block", ...(effectiveStorageState ? { storageState: effectiveStorageState } : {}) });
+        await context.route("**/*", async (route) => {
             const request = route.request();
+            let isMainFrame = true;
+            try {
+                isMainFrame = request.frame().parentFrame() === null;
+            } catch {
+                isMainFrame = false;
+            }
             if (request.isNavigationRequest()) {
                 try {
                     assertApprovedUrl(request.url(), origins);
                 }
                 catch {
-                    if (isZendeskBackgroundFrame(request)) {
-                        const origin = sanitizeOrigin(request.url());
-                        logCollector.push("warn", "runner", `Blocked a background frame${origin ? ` (${origin})` : ""}.`, activeStepIndex);
+                    const blockedOrigin = sanitizeOrigin(request.url()) ?? "unknown origin";
+                    if (isMainFrame) {
+                        blockedNavigation = true;
+                        logCollector.push("error", "runner", `Blocked unapproved main-frame navigation (${blockedOrigin}).`, activeStepIndex);
                     } else {
-                        recordBlockedNavigation(request.url());
+                        logCollector.push("warn", "runner", `Aborted unapproved background iframe navigation (${blockedOrigin}).`, activeStepIndex);
                     }
                     await route.abort();
                     return;
@@ -349,7 +377,9 @@ export async function executeAttempt(
                             redirectUrl = new URL(location, request.url()).href;
                             assertApprovedUrl(redirectUrl, origins);
                         } catch {
-                            recordBlockedNavigation(redirectUrl);
+                            if (isMainFrame) {
+                                blockedNavigation = true;
+                            }
                             await route.abort();
                             return;
                         }
@@ -360,10 +390,57 @@ export async function executeAttempt(
                 }
                 return;
             }
+            if (!effectiveOAuthToken && !effectiveStorageState && options.storageState && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
+                // Help Center form case whose final step navigates to /api/v2/... while the user
+                // is signed in via Zendesk Account Sign-In: Chromium strips manual `cookie` headers
+                // in `route.continue()`, so fetch via Node with the saved session cookies and
+                // fulfill the navigation response directly without polluting `/hc/` cookies.
+                const host = (() => {
+                    try {
+                        return new URL(request.url()).hostname;
+                    } catch {
+                        return undefined;
+                    }
+                })();
+                const { cookieHeader } = await readZendeskCookiesFromStorageState(options.storageState, host);
+                if (cookieHeader) {
+                    try {
+                        const apiRes = await fetch(request.url(), {
+                            method: request.method(),
+                            headers: {
+                                Accept: "application/json",
+                                Cookie: cookieHeader,
+                            },
+                            redirect: "manual",
+                            signal: AbortSignal.timeout(options.timeout),
+                        });
+                        const location = apiRes.headers.get("location");
+                        if (location && apiRes.status >= 300 && apiRes.status < 400) {
+                            try {
+                                assertApprovedUrl(new URL(location, request.url()).href, options.origins);
+                            } catch {
+                                if (isMainFrame) blockedNavigation = true;
+                                await route.abort();
+                                return;
+                            }
+                        }
+                        const body = Buffer.from(await apiRes.arrayBuffer());
+                        await route.fulfill({
+                            status: apiRes.status,
+                            contentType: apiRes.headers.get("content-type") ?? "application/json; charset=utf-8",
+                            body,
+                        });
+                        return;
+                    } catch {
+                        // Fall through to default route handling if Node fetch fails.
+                    }
+                }
+            }
             await route.fallback();
         });
-        const nextPage = await nextContext.newPage();
-        nextPage.on("crash", () => {
+        page = await context.newPage();
+        ticketTracker?.attachToPage(page);
+        page.on("crash", () => {
             crashed = true;
             logCollector.push("error", "runner", "Browser page crashed.", activeStepIndex);
         });
@@ -387,7 +464,7 @@ export async function executeAttempt(
         ({ context, page } = await openBrowserPage(subjectFill ? undefined : effectiveStorageState));
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
-        const apiResponseCache = new Map<string, CachedApiResponse>();
+        const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
@@ -454,11 +531,60 @@ export async function executeAttempt(
                     if (!options.environmentLogin) throw new Error("An environment login is required for this step.");
                     usedEnvironmentLogin = true;
                 }
-                await runAction(page, action, options.origins, options.timeout, {
-                    ...runtimeSecrets,
-                    ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
-                    ...(action === subjectFill && submittedSubject ? { overrideValue: submittedSubject } : {}),
-                });
+                ticketTracker?.recordAction(action);
+                const urlBeforeAction = page.url();
+                const maybeHandleLiveTwoFactor = async () => {
+                    const detected = await detectLiveTwoFactorInput(page!);
+                    const signature = detected ? `${page!.url()}::${detected.selector}` : null;
+                    if (detected && signature && signature !== handledLiveTwoFactorSignature) {
+                        const code = await requestTwoFactorCode({
+                            interactionDirectory: options.interactionDirectory,
+                            timeoutMs: twoFactorTimeoutMs,
+                            testCaseId: item.testCaseId,
+                            sourceSheet: item.sourceSheet,
+                            sourceRow: item.sourceRow,
+                            attempt,
+                            pageUrl: validation ? new URL(page!.url()).origin : page!.url(),
+                            prompt: detected.promptHint
+                                ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
+                            progress,
+                        });
+                        suppliedTwoFactor = true;
+                        sensitiveValues.push(code);
+                        await fillAndSubmitDetectedTwoFactor(page!, detected, code, options.timeout);
+                        handledLiveTwoFactorSignature = signature;
+                        checkPage();
+                    }
+                };
+                try {
+                    await runAction(page, action, options.origins, options.timeout, {
+                        ...runtimeSecrets,
+                        zendeskOAuthToken: effectiveOAuthToken,
+                        ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
+                    });
+                } catch (navError) {
+                    // During login/2FA flows, an in-flight auth redirect can interrupt an immediate
+                    // page.goto() with ERR_ABORTED / navigation interrupted. Wait for the redirect
+                    // (and any 2FA challenge) to settle, then retry the navigation once cleanly.
+                    const navMsg = navError instanceof Error ? navError.message : "";
+                    if (
+                        loginFlowDetected
+                        && action.type === "navigate"
+                        && /ERR_ABORTED|interrupted by another navigation/i.test(navMsg)
+                    ) {
+                        await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 5000) }).catch(() => undefined);
+                        await page.waitForTimeout(800).catch(() => undefined);
+                        checkPage();
+                        await maybeHandleLiveTwoFactor();
+                        await runAction(page, action, options.origins, options.timeout, {
+                            ...runtimeSecrets,
+                            zendeskOAuthToken: effectiveOAuthToken,
+                            ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
+                        });
+                    } else {
+                        throw navError;
+                    }
+                }
                 checkPage();
                 if (action.type === "navigate" && isZendeskApiUrl(action.url)) {
                     const preText = await page.locator("pre").first().textContent({ timeout: 2000 }).catch(() => null);
@@ -480,8 +606,6 @@ export async function executeAttempt(
                         }
                     }
                 }
-                result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
-
                 const nextAction = item.actions[index + 1];
                 const nextIsExplicitTwoFactor = nextAction ? isExplicitTwoFactorAction(nextAction) : false;
                 if (
@@ -489,32 +613,29 @@ export async function executeAttempt(
                     && !nextIsExplicitTwoFactor
                     && (action.type === "click" || action.type === "press" || action.type === "navigate")
                 ) {
+                    const submittedFromLoginPage = (action.type === "click" || action.type === "press") && isExplicitLoginUrl(urlBeforeAction);
+                    if (submittedFromLoginPage) {
+                        // Wait for the login POST to redirect away from /access/normal (to either
+                        // a 2FA challenge or the authenticated app) before inspecting the DOM.
+                        await page
+                            .waitForURL((url) => url.toString() !== urlBeforeAction, { timeout: Math.min(options.timeout, 8000) })
+                            .catch(() => undefined);
+                    }
                     if (action.type === "click" || action.type === "press") {
                         await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 3000) }).catch(() => undefined);
                         await page.waitForTimeout(700).catch(() => undefined);
                     }
-                    const detected = await detectLiveTwoFactorInput(page);
-                    const signature = detected ? `${page.url()}::${detected.selector}` : null;
-                    if (detected && signature && signature !== handledLiveTwoFactorSignature) {
-                        const code = await requestTwoFactorCode({
-                            interactionDirectory: options.interactionDirectory,
-                            timeoutMs: twoFactorTimeoutMs,
-                            testCaseId: item.testCaseId,
-                            sourceSheet: item.sourceSheet,
-                            sourceRow: item.sourceRow,
-                            attempt,
-                            pageUrl: validation ? new URL(page.url()).origin : page.url(),
-                            prompt: detected.promptHint
-                                ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
-                            progress,
-                        });
-                        suppliedTwoFactor = true;
-                        sensitiveValues.push(code);
-                        await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
-                        handledLiveTwoFactorSignature = signature;
+                    await maybeHandleLiveTwoFactor();
+                    if (submittedFromLoginPage && nextAction?.type === "navigate" && isExplicitLoginUrl(page.url())) {
+                        await page
+                            .waitForURL((url) => !isExplicitLoginUrl(url.toString()), { timeout: Math.min(options.timeout, 10000) })
+                            .catch(() => undefined);
+                        await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 3000) }).catch(() => undefined);
                         checkPage();
+                        await maybeHandleLiveTwoFactor();
                     }
                 }
+                result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
             }
             catch (error) {
                 if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
@@ -609,7 +730,14 @@ export async function executeAttempt(
                         sensitiveValues,
                     })
                     : await runAssertion(page, assertion, options.assertionTimeout, options.captureText, validation ? {
-                        method: validation.assertionMethods[String(index + 1)] ?? validation.method,
+                        method: validation.assertionMethods[String(index + 1)]
+                            ?? (
+                                validation.method === "exact"
+                                && (assertion.type === "url" || assertion.type === "text")
+                                && assertion.match === "contains"
+                                    ? "contains"
+                                    : validation.method
+                            ),
                         sensitiveValues,
                         semantic: options.semantic,
                     } : undefined);
@@ -702,6 +830,10 @@ export async function executeAttempt(
                 logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
             }
         }
+        if (ticketTracker) {
+            const captured = await ticketTracker.finalizeFromPage(page);
+            capturedTicketByAttempt.set(result, captured);
+        }
         if (context)
             try {
                 await context.close();
@@ -786,7 +918,19 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     };
 
     try {
-        for (const [caseIdx, item] of [...runOrder].entries()) {
+        const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation);
+        const runToken = generateQaRunId();
+        const referencedSubmissionIds = new Set<string>();
+        for (const candidate of orderedItems) {
+            const dep = parseSubmissionCaseDependency(
+                options.caseValidation?.get(candidate.testCaseId),
+                candidate,
+            );
+            if (dep) referencedSubmissionIds.add(dep.trim().toLowerCase());
+        }
+        const submissionResults = new Map<string, LinkedSubmissionRecord>();
+
+        for (const [caseIdx, item] of orderedItems.entries()) {
             options.signal?.throwIfAborted();
             const firstNavAction = item.actions.find(a => a.type === "navigate");
             const caseOrigin = sanitizeOrigin(firstNavAction?.type === "navigate" ? firstNavAction.url : undefined)
@@ -797,32 +941,71 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 applicationBuild: options.targetBuild ?? null,
                 targetOrigin: caseOrigin,
             };
-            const caseExpected = options.caseValidation?.get(item.testCaseId)?.expected ?? null;
+            const caseContent = options.caseValidation?.get(item.testCaseId);
+            const caseExpected = caseContent?.expected ?? null;
             const evidenceContext = { expectedOutput: caseExpected, metadata: caseMetadata, sensitiveValues: options.evidenceSecrets ?? [] };
             const caseNumber = caseIdx + 1;
-            const totalCases = items.length;
-            const maxAttempts = ticketSubjectFill(item) ? 1 : MAX_ATTEMPTS;
+            const totalCases = orderedItems.length;
             const basePercent = totalCases > 0 ? 38 + Math.round((caseIdx / totalCases) * 50) : 60;
-            const loginGroup = options.caseValidation?.get(item.testCaseId)?.loginGroup;
+            const loginGroup = caseContent?.loginGroup;
+            const isReferencedSubmission = referencedSubmissionIds.has(item.testCaseId.trim().toLowerCase());
+            const submissionDep = parseSubmissionCaseDependency(caseContent, item);
+            const attachApiValidation = async (target: CaseResult, captured: CapturedTicketContext | null) => {
+                if (!caseContent?.apiValidation?.enabled) return target;
+                const apiResult = await runOptionalCaseApiValidation({
+                    caseContent,
+                    caseResult: target,
+                    captured,
+                    zendeskOAuthToken: options.zendeskOAuthToken,
+                    storageStatePath: options.storageState,
+                    envSubdomain: options.zendeskSubdomain,
+                    sensitiveValues: options.evidenceSecrets ?? [],
+                });
+                if (apiResult) {
+                    target.apiValidation = apiResult;
+                }
+                return target;
+            };
             try {
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext));
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
                     continue;
                 }
                 const reason = preflight(item, options);
                 if (reason) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
                     continue;
                 }
-                const submissionCase = options.ticketSubmissionCases?.get(sourceKey(item));
-                const submission = submissionFor(item);
-                const submittedRequest = submission ? submittedRequests.get(submission) : undefined;
-                if (submissionCase && !submittedRequest) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", `Submission case ${submissionCase} must pass in the same run before Agent Workspace confirmation.`, evidenceContext));
-                    continue;
+                let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
+                let initialApiCache: Map<string, CachedApiResponse> | undefined;
+                if (submissionDep) {
+                    const linked = submissionResults.get(submissionDep.trim().toLowerCase());
+                    if (!linked) {
+                        results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `Linked submission case "${submissionDep}" must be selected in the same run.`, evidenceContext), null));
+                        continue;
+                    }
+                    progress(`${item.sourceSheet}:${item.sourceRow} resolving ticket submitted by ${submissionDep}...`);
+                    const resolved = await resolveLinkedSubmittedTicket({
+                        item: runnableItem,
+                        linked,
+                        origins: options.origins,
+                        zendeskOAuthToken: options.zendeskOAuthToken,
+                        storageStatePath: options.storageState,
+                        envSubdomain: options.zendeskSubdomain,
+                    });
+                    if (!resolved.ok) {
+                        results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", resolved.reason, evidenceContext), null));
+                        continue;
+                    }
+                    runnableItem = substituteRuntimeTokensInCase(runnableItem, {
+                        runId: runToken,
+                        ticketId: resolved.ticketId,
+                        ticketSubject: resolved.ticketSubject,
+                    });
+                    initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
                 if (!(await ensureBrowser())) {
-                    results.push(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext));
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
                     continue;
                 }
                 const attempts: AttemptResult[] = [];
@@ -869,9 +1052,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         ...(previousFailure ? { retryReason: previousFailure } : {}),
                         retryCount: n - 1,
                     });
-                    const result = await executeAttempt(activeBrowser, item, n, options, progress, {
-                        ...(submittedRequest ? { submission: submittedRequest } : {}),
-                        recordSubmission: value => submittedRequests.set(item, value),
+                    const result = await executeAttempt(activeBrowser, runnableItem, n, options, progress, {
+                        trackTicket: isReferencedSubmission,
+                        ...(initialApiCache ? { initialApiCache } : {}),
                     });
                     attempts.push(result);
                     if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {
@@ -915,6 +1098,16 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     });
                     if (refreshedEvidence) summary.failureEvidence = refreshedEvidence;
                 }
+                const lastAttempt = attempts.at(-1);
+                const capturedTicket = lastAttempt ? (capturedTicketByAttempt.get(lastAttempt) ?? null) : null;
+                if (isReferencedSubmission) {
+                    submissionResults.set(item.testCaseId.trim().toLowerCase(), {
+                        caseId: item.testCaseId,
+                        passed: summary.status === "PASS" || summary.status === "FLAKY",
+                        captured: capturedTicket,
+                    });
+                }
+                await attachApiValidation(summary, capturedTicket);
                 results.push(summary);
                 const completionStatus = summary.passedAfterRetry
                     ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length})`
@@ -956,6 +1149,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 };
                 const isolatedSummary = summarize(item, [isolatedAttempt], evidenceContext);
                 if (isolatedAttempt.screenshotIssue) isolatedSummary.screenshotWarnings = [isolatedAttempt.screenshotIssue];
+                await attachApiValidation(isolatedSummary, null);
                 results.push(isolatedSummary);
                 progress(`${item.sourceSheet}:${item.sourceRow} isolated unexpected failure (${isolatedReason}); continuing remaining test cases.`);
                 await writeWorkflowProgress(options.interactionDirectory, {

@@ -6,6 +6,10 @@ import { classify, sourceKey, indexBySource, summarize, type AttemptResult, type
 import { matches } from "../browser.js";
 import { preflight, type InstructionCase, type RunnerOptions } from "../runner.js";
 import {
+    orderCasesBySubmissionDependency,
+    substituteRuntimeTokensInCase,
+} from "../ticket-chaining.js";
+import {
     evaluateZendeskApiPayload,
     findSubmittedZendeskTicket,
     resolveZendeskExternalAssertionUrl,
@@ -168,3 +172,74 @@ test("evaluateZendeskApiPayload verifies SLA policy title, nested condition grou
 });
 test("preflight rejects unavailable adapter, missing assertion, and unapproved URL", () => { assert.match(preflight({ ...good, requiredAdapters: ["playwright", "conversation"] }, options)!, /unavailable/); assert.match(preflight({ ...good, assertions: [] }, options)!, /Missing/); assert.match(preflight(good, { ...options, origins: new Set(["https://different.test"]) })!, /unapproved/); });
 test("preflight refuses repeated side effects without explicit opt-in", () => assert.match(preflight(good, { ...options, allowRepeat: false })!, /QA_ALLOW_REPEAT/));
+test("orders linked Submission case before dependent Agent case and substitutes QA_RUN_ID/QA_TICKET_ID/QA_TICKET_SUBJECT", () => {
+    const zdOrigins = new Set(["https://con-blinkcx1.zendesk.com"]);
+    const agentCase: InstructionCase = {
+        ...good,
+        testCaseId: "UAT-INT02-002-AGENT",
+        sourceRow: 4,
+        requiredAdapters: ["playwright", "zendesk_api"],
+        actions: [{
+            type: "navigate",
+            url: "https://con-blinkcx1.zendesk.com/agent/tickets/{{QA_TICKET_ID}}",
+            description: "Open submitted ticket",
+            sourceStep: "1. Navigate to https://con-blinkcx1.zendesk.com/agent/tickets/{{QA_TICKET_ID}}",
+            mappingSource: "DETERMINISTIC",
+        }],
+        assertions: [
+            {
+                type: "external",
+                target: "zendesk_api",
+                resource: "submitted_ticket",
+                correlation: "UAT-INT02-002-SUBMIT",
+                operation: "equals",
+                field: "brand_id",
+                expected: "18624861136399",
+                description: "Brand ID matches",
+                mappingSource: "DETERMINISTIC",
+            },
+            {
+                type: "url",
+                expected: "https://con-blinkcx1.zendesk.com/agent/tickets/{{QA_TICKET_ID}}",
+                match: "exact",
+                description: "Ticket URL matches",
+                mappingSource: "DETERMINISTIC",
+            },
+            {
+                type: "visible",
+                locator: { strategy: "text", value: "{{QA_TICKET_SUBJECT}}", exact: true },
+                description: "Subject is visible",
+                mappingSource: "DETERMINISTIC",
+            },
+        ],
+    };
+    const submitCase: InstructionCase = {
+        ...good,
+        testCaseId: "UAT-INT02-002-SUBMIT",
+        sourceRow: 3,
+    };
+
+    assert.equal(preflight(agentCase, { ...options, origins: zdOrigins }), null);
+
+    // Even when AGENT comes first alphabetically, SUBMIT is ordered before AGENT
+    const ordered = orderCasesBySubmissionDependency([agentCase, submitCase]);
+    assert.deepEqual(ordered.map((c) => c.testCaseId), ["UAT-INT02-002-SUBMIT", "UAT-INT02-002-AGENT"]);
+
+    const substituted = substituteRuntimeTokensInCase(agentCase, {
+        runId: "QA-1A2B3C",
+        ticketId: "1072655",
+        ticketSubject: "INT02 Retail Default Routing Check QA-1A2B3C",
+    });
+    assert.equal(
+        substituted.actions[0]?.type === "navigate" ? substituted.actions[0].url : "",
+        "https://con-blinkcx1.zendesk.com/agent/tickets/1072655",
+    );
+    assert.equal(
+        substituted.assertions[1]?.type === "url" ? substituted.assertions[1].expected : "",
+        "https://con-blinkcx1.zendesk.com/agent/tickets/1072655",
+    );
+    assert.equal(
+        substituted.assertions[2]?.type === "visible" ? substituted.assertions[2].locator.value : "",
+        "INT02 Retail Default Routing Check QA-1A2B3C",
+    );
+});

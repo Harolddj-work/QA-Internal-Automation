@@ -1,4 +1,9 @@
-import { isRecord, type LibraryCase, type QaReviewCase } from "../../reviews/services/qa-workflow.ts";
+import {
+  isRecord,
+  type ApiValidationResult,
+  type LibraryCase,
+  type QaReviewCase,
+} from "../../reviews/services/qa-workflow.ts";
 import { isRunReviewCertified } from "../../reviews/services/run-certification.ts";
 
 export interface CaseRunCertification {
@@ -16,7 +21,11 @@ export interface CertifiedRunReviewRow {
   exceptions: unknown;
 }
 
-export type CaseOutcomeMap = Record<string, Pick<QaReviewCase, "version" | "status" | "runId">>;
+export type CaseOutcomeEntry = Pick<QaReviewCase, "version" | "status" | "runId"> & {
+  apiValidation?: ApiValidationResult;
+};
+
+export type CaseOutcomeMap = Record<string, CaseOutcomeEntry>;
 
 export function indexCaseOutcomes(snapshot: readonly QaReviewCase[]): CaseOutcomeMap {
   return Object.fromEntries(snapshot.map(({ caseId, version, status, runId }) => [caseId, { version, status, runId }]));

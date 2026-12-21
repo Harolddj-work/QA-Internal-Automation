@@ -15,7 +15,7 @@ ACTION TYPES:
 LOCATOR: {strategy, value, name?, exact?}; strategy: role, label, placeholder, text, testId, css, xpath. Never invent selectors or URLs.
 
 ASSERTION TYPES:
-- Browser: visible, hidden, text, url, enabled, disabled, value.
+- Browser: visible/hidden/enabled/disabled {type, locator, description}; text {type:"text", locator, expected, match:"contains"|"exact", description}; url {type:"url", expected, match:"contains"|"exact", description}; value {type:"value", locator, expected, description}. Use "match" (never "operator").
 - conversationResponse: literal expected text only when the source explicitly quotes/provides that wording.
 - conversationBehavior: {type, expectedBehavior, evaluator:"semantic", evidence:"conversation_transcript", passCriteria:[...], failCriteria:[...], description}. It must be evaluable from the transcript alone. Never use it to prove backend events.
 - external: {type:"external", target:"zendesk_api"|"cognigy_api", resource, correlation?, operation:"exists"|"not_exists"|"equals"|"contains", field?, expected?, description}. An exists/not_exists assertion MUST have a source-defined correlation strategy. equals/contains MUST have source-defined field and expected value.
@@ -287,6 +287,39 @@ function normalizeAssertions(
       throw new PlannerOutputError(`Planner assertion ${index + 1} has an unknown assertion type: ${type || "<missing>"}.`);
     }
 
+    // Normalize common AI synonym keys before validation so strict schema checks stay clean.
+    if (typeof assertion.operator === "string") {
+      const op = assertion.operator.trim().toLowerCase();
+      if (["text", "url", "conversationResponse"].includes(type) && assertion.match === undefined) {
+        if (op === "exact" || op === "equals" || op === "is" || op === "eq") {
+          assertion.match = "exact";
+        } else if (op === "contains" || op === "includes") {
+          assertion.match = "contains";
+        }
+      } else if (type === "external" && assertion.operation === undefined) {
+        if (["exists", "not_exists", "equals", "contains"].includes(op)) {
+          assertion.operation = op;
+        }
+      }
+      delete assertion.operator;
+    }
+
+    if (["text", "url", "conversationResponse"].includes(type) && typeof assertion.match === "string") {
+      const m = assertion.match.trim().toLowerCase();
+      if (m === "equals" || m === "is" || m === "eq") assertion.match = "exact";
+      else if (m === "includes") assertion.match = "contains";
+    }
+
+    if (type === "external") {
+      if (typeof assertion.expected === "boolean" || typeof assertion.expected === "number") {
+        assertion.expected = String(assertion.expected);
+      }
+      if (typeof assertion.correlation === "object" && assertion.correlation !== null) {
+        const serialized = JSON.stringify(assertion.correlation);
+        assertion.correlation = serialized && serialized !== "{}" ? serialized : undefined;
+      }
+    }
+
     const missing: string[] = [];
     if (locatorTypes.has(type) && !LocatorSchema.safeParse(assertion.locator).success) missing.push("a complete locator");
     if (["text", "url", "value"].includes(type) && typeof assertion.expected !== "string") missing.push("the expected value");
@@ -324,6 +357,11 @@ function normalizeAssertions(
     if (["visible", "hidden", "enabled", "disabled"].includes(type)) {
       delete assertion.expected;
       delete assertion.match;
+      delete assertion.operator;
+    }
+    if (type === "value") {
+      delete assertion.match;
+      delete assertion.operator;
     }
 
     if (type === "conversationBehavior") {

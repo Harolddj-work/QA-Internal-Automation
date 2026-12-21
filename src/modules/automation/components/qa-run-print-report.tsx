@@ -24,6 +24,9 @@ export function QaRunPrintReport({
   const nonPassingCases = report.cases.filter(
     (item) => item.status !== "PASS" && item.status !== "SKIPPED",
   );
+  const hasApiValidationCases = report.cases.some(
+    (item) => item.apiValidation?.enabled,
+  );
   const conversationCases = report.cases.filter((item) =>
     item.attempts.some((attempt) => attempt.turns && attempt.turns.length > 0),
   );
@@ -241,14 +244,17 @@ export function QaRunPrintReport({
         <table className="qa-cert-cases-table">
           <thead>
             <tr>
-              <th style={{ width: "12%" }}>Case ID</th>
-              <th style={{ width: "24%" }}>Test Case</th>
+              <th style={{ width: "11%" }}>Case ID</th>
+              <th style={{ width: "20%" }}>Test Case</th>
               <th style={{ width: "6%" }}>Ver</th>
               <th style={{ width: "10%" }}>Method</th>
-              <th style={{ width: "11%" }}>Outcome</th>
+              <th style={{ width: "10%" }}>Outcome</th>
+              {hasApiValidationCases && (
+                <th style={{ width: "14%" }}>API Validation (Beta)</th>
+              )}
               <th style={{ width: "6%" }}>Tries</th>
-              <th style={{ width: "11%" }}>Category</th>
-              <th style={{ width: "20%" }}>Plain-Language Summary</th>
+              <th style={{ width: "10%" }}>Category</th>
+              <th style={{ width: hasApiValidationCases ? "13%" : "27%" }}>Plain-Language Summary</th>
             </tr>
           </thead>
           <tbody>
@@ -272,6 +278,13 @@ export function QaRunPrintReport({
                     {row.statusLabel}
                   </span>
                 </td>
+                {hasApiValidationCases && (
+                  <td>
+                    {row.apiValidation?.enabled
+                      ? `${row.apiValidation.status}${row.apiValidation.ticketId ? ` (#${row.apiValidation.ticketId})` : ""}`
+                      : "—"}
+                  </td>
+                )}
                 <td className="qa-cert-center">{row.attemptCount}</td>
                 <td>
                   {row.classification ||

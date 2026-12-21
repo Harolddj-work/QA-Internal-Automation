@@ -1,0 +1,378 @@
+import { randomBytes } from "node:crypto";
+import type { QaCaseContent } from "../qa/contracts.ts";
+import type { InstructionCase } from "./runner.js";
+import {
+  readZendeskCookiesFromStorageState,
+  type CapturedTicketContext,
+} from "./api-validation.js";
+import { isZendeskHost } from "./oauth.js";
+import type { CachedApiResponse } from "./zendesk-api.js";
+
+export interface RuntimeChainingVars {
+  runId: string;
+  ticketId?: string | undefined;
+  ticketSubject?: string | undefined;
+}
+
+export interface LinkedSubmissionRecord {
+  caseId: string;
+  passed: boolean;
+  captured: CapturedTicketContext | null;
+}
+
+export interface ResolvedLinkedTicket {
+  ok: true;
+  ticketId: string;
+  ticketSubject: string;
+  cachedResponse: CachedApiResponse;
+}
+
+export interface LinkedTicketError {
+  ok: false;
+  reason: string;
+}
+
+export function generateQaRunId(): string {
+  return `QA-${randomBytes(3).toString("hex").toUpperCase()}`;
+}
+
+export function parseSubmissionCaseDependency(
+  caseContent?: QaCaseContent,
+  item?: Pick<InstructionCase, "assertions" | "preCondition" | "sourceTestSteps">,
+): string | null {
+  const testData = caseContent?.testData ?? "";
+  const dataMatch = testData.match(/^\s*submission\s+case\s*[:=]\s*([^\r\n]+)$/im);
+  if (dataMatch?.[1]?.trim()) {
+    return dataMatch[1].trim();
+  }
+
+  for (const assertion of item?.assertions ?? []) {
+    if (
+      assertion.type === "external"
+      && assertion.target === "zendesk_api"
+      && assertion.resource.trim().toLowerCase() === "submitted_ticket"
+      && typeof assertion.correlation === "string"
+      && assertion.correlation.trim()
+    ) {
+      return assertion.correlation.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Stably reorders cases so any case declaring `Submission case: <SOURCE_ID>`
+ * executes AFTER `<SOURCE_ID>` when both are selected in the same run (even
+ * when `<AGENT_CASE>` sorts alphabetically before `<SUBMIT_CASE>`).
+ */
+export function orderCasesBySubmissionDependency(
+  items: readonly InstructionCase[],
+  caseValidation?: ReadonlyMap<string, QaCaseContent>,
+): InstructionCase[] {
+  const byId = new Map<string, InstructionCase>();
+  for (const item of items) {
+    byId.set(item.testCaseId.trim().toLowerCase(), item);
+  }
+
+  const ordered: InstructionCase[] = [];
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+
+  const visit = (item: InstructionCase) => {
+    const key = item.testCaseId.trim().toLowerCase();
+    if (visited.has(key) || visiting.has(key)) return;
+    visiting.add(key);
+
+    const depId = parseSubmissionCaseDependency(
+      caseValidation?.get(item.testCaseId),
+      item,
+    );
+    if (depId) {
+      const depItem = byId.get(depId.trim().toLowerCase());
+      if (depItem) {
+        visit(depItem);
+      }
+    }
+
+    visiting.delete(key);
+    visited.add(key);
+    ordered.push(item);
+  };
+
+  for (const item of items) {
+    visit(item);
+  }
+  return ordered;
+}
+
+export function replaceRuntimeChainingTokens(
+  value: string,
+  vars: RuntimeChainingVars,
+): string {
+  let out = value.replace(/\{\{\s*QA_RUN_ID\s*\}\}/gi, vars.runId);
+  if (vars.ticketId !== undefined) {
+    out = out.replace(/\{\{\s*QA_TICKET_ID\s*\}\}/gi, vars.ticketId);
+  }
+  if (vars.ticketSubject !== undefined) {
+    out = out.replace(/\{\{\s*QA_TICKET_SUBJECT\s*\}\}/gi, vars.ticketSubject);
+  }
+  return out;
+}
+
+export function substituteRuntimeTokensInCase(
+  item: InstructionCase,
+  vars: RuntimeChainingVars,
+): InstructionCase {
+  const sub = (s: string) => replaceRuntimeChainingTokens(s, vars);
+
+  const actions = item.actions.map((action) => {
+    const next = { ...action } as Record<string, unknown>;
+    if (typeof next.url === "string") next.url = sub(next.url);
+    if (typeof next.value === "string") next.value = sub(next.value);
+    if (typeof next.message === "string") next.message = sub(next.message);
+    if (typeof next.expectedText === "string") next.expectedText = sub(next.expectedText);
+    if (next.locator && typeof next.locator === "object") {
+      const loc = { ...(next.locator as Record<string, unknown>) };
+      if (typeof loc.value === "string") loc.value = sub(loc.value);
+      if (typeof loc.name === "string") loc.name = sub(loc.name);
+      next.locator = loc;
+    }
+    return next as InstructionCase["actions"][number];
+  });
+
+  const assertions = item.assertions.map((assertion) => {
+    const next = { ...assertion } as Record<string, unknown>;
+    if (typeof next.expected === "string") next.expected = sub(next.expected);
+    if (typeof next.expectedText === "string") next.expectedText = sub(next.expectedText);
+    if (typeof next.resource === "string") next.resource = sub(next.resource);
+    if (typeof next.correlation === "string") next.correlation = sub(next.correlation);
+    if (next.locator && typeof next.locator === "object") {
+      const loc = { ...(next.locator as Record<string, unknown>) };
+      if (typeof loc.value === "string") loc.value = sub(loc.value);
+      if (typeof loc.name === "string") loc.name = sub(loc.name);
+      next.locator = loc;
+    }
+    return next as InstructionCase["assertions"][number];
+  });
+
+  return {
+    ...item,
+    actions,
+    assertions,
+  };
+}
+
+function resolveZendeskApiOrigin(
+  item: InstructionCase,
+  origins: ReadonlySet<string>,
+  envSubdomain?: string,
+): string | null {
+  for (const action of item.actions) {
+    if (action.type === "navigate" && typeof action.url === "string" && isZendeskHost(action.url)) {
+      try {
+        const parsed = new URL(action.url);
+        if (origins.has(parsed.origin)) return parsed.origin;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (envSubdomain?.trim()) {
+    const candidate = `https://${envSubdomain.trim().toLowerCase()}.zendesk.com`;
+    if (origins.has(candidate)) return candidate;
+  }
+  for (const origin of origins) {
+    if (isZendeskHost(origin)) return origin;
+  }
+  return null;
+}
+
+async function fetchJsonWithAuth(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 8000,
+): Promise<{ ok: boolean; status: number; bodyText: string; data: unknown; unauthorized: boolean }> {
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json", ...headers },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 401 || res.status === 403 || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, status: res.status, bodyText: "", data: null, unauthorized: true };
+    }
+    const bodyText = await res.text();
+    try {
+      const data: unknown = JSON.parse(bodyText);
+      return {
+        ok: res.status >= 200 && res.status < 300,
+        status: res.status,
+        bodyText,
+        data,
+        unauthorized: false,
+      };
+    } catch {
+      return {
+        ok: false,
+        status: res.status,
+        bodyText,
+        data: null,
+        unauthorized: /<!doctype html|<html/i.test(bodyText),
+      };
+    }
+  } catch {
+    return { ok: false, status: 0, bodyText: "", data: null, unauthorized: false };
+  }
+}
+
+/**
+ * Resolves the exact Zendesk ticket created by a linked submission case in the
+ * same run (matching by captured ticket ID or unique run subject), fetches its
+ * full API JSON record, and returns the values needed to bind `{{QA_TICKET_ID}}`
+ * and `{{QA_TICKET_SUBJECT}}`.
+ */
+export async function resolveLinkedSubmittedTicket(params: {
+  item: InstructionCase;
+  linked: LinkedSubmissionRecord;
+  origins: ReadonlySet<string>;
+  zendeskOAuthToken?: string | undefined;
+  storageStatePath?: string | undefined;
+  envSubdomain?: string | undefined;
+}): Promise<ResolvedLinkedTicket | LinkedTicketError> {
+  const { item, linked, origins, zendeskOAuthToken, storageStatePath, envSubdomain } = params;
+
+  if (!linked.passed) {
+    return {
+      ok: false,
+      reason: `Linked submission case "${linked.caseId}" did not pass in this run.`,
+    };
+  }
+
+  const apiOrigin = resolveZendeskApiOrigin(item, origins, envSubdomain);
+  if (!apiOrigin) {
+    return {
+      ok: false,
+      reason: "Unable to determine an approved Zendesk origin for linked ticket lookup.",
+    };
+  }
+
+  const targetHost = new URL(apiOrigin).hostname;
+  const { cookieHeader } = await readZendeskCookiesFromStorageState(storageStatePath, targetHost);
+  const authCandidates: Array<Record<string, string>> = [];
+  if (zendeskOAuthToken?.trim()) {
+    authCandidates.push({ Authorization: `Bearer ${zendeskOAuthToken.trim()}` });
+  }
+  if (cookieHeader) {
+    authCandidates.push({ Cookie: cookieHeader });
+  }
+  if (authCandidates.length === 0) {
+    return {
+      ok: false,
+      reason: `Zendesk OAuth or Zendesk Account Sign-In for ${targetHost} is required to correlate the ticket submitted by "${linked.caseId}".`,
+    };
+  }
+
+  const captured = linked.captured;
+  const expectedSubject = captured?.submittedSubject?.trim() || null;
+  let ticketId = captured?.ticketId ?? null;
+  let activeHeaders = authCandidates[0]!;
+
+  // Pick a working auth candidate if more than one is configured
+  for (const candidate of authCandidates) {
+    const probe = await fetchJsonWithAuth(`${apiOrigin}/api/v2/users/me.json`, candidate, 6000);
+    if (probe.ok && probe.data && typeof probe.data === "object") {
+      const user = (probe.data as { user?: Record<string, unknown> }).user;
+      if (user && user.id !== null && user.id !== undefined && user.role !== "anonymous") {
+        activeHeaders = candidate;
+        break;
+      }
+    }
+  }
+
+  // Correlate by unique submitted subject (containing {{QA_RUN_ID}}) if ticketId wasn't directly returned
+  if (!ticketId) {
+    if (!expectedSubject) {
+      return {
+        ok: false,
+        reason: `Linked submission case "${linked.caseId}" did not capture a Ticket ID or submitted Subject to correlate.`,
+      };
+    }
+
+    const wantedLower = expectedSubject.toLowerCase();
+    const minCreatedMs = (captured?.attemptStartedAtMs ?? Date.now()) - 120_000;
+
+    for (let poll = 0; poll < 6; poll += 1) {
+      if (poll > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2000));
+      }
+      const listRes = await fetchJsonWithAuth(
+        `${apiOrigin}/api/v2/tickets.json?sort_by=id&sort_order=desc&per_page=15`,
+        activeHeaders,
+      );
+      if (listRes.unauthorized) {
+        return {
+          ok: false,
+          reason: `Zendesk API on ${targetHost} rejected authentication (HTTP ${listRes.status}). Reconnect OAuth or sign in to Zendesk and retry.`,
+        };
+      }
+      if (!listRes.ok || !listRes.data || typeof listRes.data !== "object") continue;
+      const tickets = (listRes.data as { tickets?: unknown }).tickets;
+      if (!Array.isArray(tickets)) continue;
+
+      for (const rawTicket of tickets) {
+        if (!rawTicket || typeof rawTicket !== "object") continue;
+        const t = rawTicket as Record<string, unknown>;
+        const id = t.id;
+        if (typeof id !== "number" && typeof id !== "string") continue;
+        const createdAt = typeof t.created_at === "string" ? Date.parse(t.created_at) : NaN;
+        if (!Number.isNaN(createdAt) && createdAt < minCreatedMs) continue;
+        const subj = typeof t.subject === "string" ? t.subject.trim().toLowerCase() : "";
+        if (subj === wantedLower || subj.includes(wantedLower)) {
+          ticketId = String(id);
+          break;
+        }
+      }
+      if (ticketId) break;
+    }
+  }
+
+  if (!ticketId) {
+    return {
+      ok: false,
+      reason: `Could not locate the submitted Zendesk ticket from "${linked.caseId}" matching subject "${expectedSubject ?? ""}".`,
+    };
+  }
+
+  const ticketUrl = `${apiOrigin}/api/v2/tickets/${encodeURIComponent(ticketId)}.json?include=slas`;
+  const ticketRes = await fetchJsonWithAuth(ticketUrl, activeHeaders);
+  if (ticketRes.unauthorized) {
+    return {
+      ok: false,
+      reason: `Zendesk API on ${targetHost} rejected authentication while reading Ticket #${ticketId}.`,
+    };
+  }
+  if (!ticketRes.ok || !ticketRes.data || typeof ticketRes.data !== "object") {
+    return {
+      ok: false,
+      reason: `Unable to fetch Ticket #${ticketId} from ${targetHost} (HTTP ${ticketRes.status}).`,
+    };
+  }
+
+  const ticketObj = (ticketRes.data as { ticket?: Record<string, unknown> }).ticket;
+  const resolvedSubject =
+    (typeof ticketObj?.subject === "string" && ticketObj.subject.trim())
+    || expectedSubject
+    || "";
+
+  return {
+    ok: true,
+    ticketId,
+    ticketSubject: resolvedSubject,
+    cachedResponse: {
+      url: ticketUrl,
+      status: ticketRes.status,
+      bodyText: ticketRes.bodyText,
+    },
+  };
+}

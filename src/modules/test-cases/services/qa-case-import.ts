@@ -226,9 +226,13 @@ export function resolveExcelImportConflicts(
     }
 
     usedInBatch.add(finalKey.toLowerCase());
+    const preservedApiValidation = isSameFileMatch ? existing?.content.apiValidation : undefined;
     resolved.push({
       ...entry,
       key: finalKey,
+      ...(preservedApiValidation
+        ? { content: { ...entry.content, apiValidation: preservedApiValidation } }
+        : {}),
     });
   }
 

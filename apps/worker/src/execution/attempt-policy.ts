@@ -22,7 +22,7 @@ const NON_TRANSIENT_PATTERNS = [
     /outside the configured|unapproved|unauthorized/i,
     /multiple (?:browser )?pages are not supported/i,
     /strict mode violation|more than one element|ambiguous locator/i,
-    /aborted|abort error/i,
+    /(?:execution|operation|signal) (?:was )?aborted|abort error/i,
 ];
 
 const TRANSIENT_ERROR_PATTERNS = [

@@ -5,6 +5,7 @@ import {
   detectCaseListAuthRequirements,
   detectWorkbookAuthRequirementsFromTexts,
   maskSecretKeepPrefix,
+  resolveMissingAuthPrompts,
   TWO_FACTOR_TIMEOUT_MS,
 } from "../services/auth-requirements.ts";
 
@@ -81,6 +82,73 @@ describe("Workbook Auth Requirements & Key Masking", () => {
     assert.equal(mixed.requiresZendeskAccountLogin, true);
     assert.equal(mixed.requiresZendeskOAuth, true);
     assert.equal(mixed.zendeskApiSubdomain, "con-blinkcx1");
+  });
+
+  it("recognizes OAuth and API links and prevents double login across OAuth and Account Sign-In", () => {
+    const oauthLinkCase = {
+      title: "OAuth authorize flow",
+      steps: "1. Navigate to https://con-blinkcx1.zendesk.com/oauth/authorizations/new?client_id=test",
+      expected: "URL contains con-blinkcx1.zendesk.com",
+    };
+    const oauthClassified = classifySingleCaseAuth(oauthLinkCase);
+    assert.equal(oauthClassified.hasOAuthLink, true);
+    assert.equal(oauthClassified.isDirectApiCall, false);
+    assert.equal(oauthClassified.usesOAuth, true);
+
+    // Explicit UI login + /agent/... must NOT trigger pre-run Account Sign-In (prevents double login)
+    const explicitAgentLoginCase = {
+      title: "Agent login and open ticket",
+      steps: [
+        "1. Navigate to https://con-blinkcx1.zendesk.com/access/normal",
+        '2. Enter "agent@example.com" into "Email" field',
+        '3. Enter "secret" into "Password" field',
+        '4. Click button "Sign in"',
+        "5. Navigate to https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+      ].join("\n"),
+      expected: 'URL contains "con-blinkcx1.zendesk.com/agent/tickets/1072639"',
+    };
+    const explicitClassified = classifySingleCaseAuth(explicitAgentLoginCase);
+    assert.equal(explicitClassified.performsOwnUiLogin, true);
+    assert.equal(explicitClassified.isAgentUiCase, false);
+
+    // When OAuth is already connected, direct /api/v2/... cases do NOT prompt for Account Sign-In
+    const apiCaseReq = detectCaseListAuthRequirements([
+      {
+        testData: "URL: https://con-blinkcx1.zendesk.com/api/v2/tickets.json?per_page=1",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+    ]);
+    assert.deepEqual(
+      resolveMissingAuthPrompts(apiCaseReq, { hasOAuthConnection: true, hasAccountSession: false }),
+      { needsAccountLogin: false, needsOAuth: false },
+    );
+
+    // When Account Sign-In is already active, Help Center + API verify does NOT prompt for OAuth
+    const hcApiReq = detectCaseListAuthRequirements([
+      {
+        precondition: "Authenticate using Zendesk OAuth",
+        testData: "URL: https://harayabank.zendesk.com/hc/en-us/requests/new",
+        steps: "1. Navigate to the URL in Test Data\n2. Navigate to https://con-blinkcx1.zendesk.com/api/v2/tickets.json",
+      },
+    ]);
+    assert.deepEqual(
+      resolveMissingAuthPrompts(hcApiReq, { hasOAuthConnection: false, hasAccountSession: true }),
+      { needsAccountLogin: false, needsOAuth: false },
+    );
+
+    // When neither is connected on a mixed suite, prompt at most ONE modal (never double-prompt)
+    const mixedPrompts = resolveMissingAuthPrompts(
+      {
+        requiresZendeskOAuth: true,
+        matchedSignals: ["Zendesk OAuth"],
+        zendeskSubdomain: "con-blinkcx1",
+        requiresZendeskAccountLogin: true,
+        apiCallSignals: ["Direct Zendesk API call"],
+        zendeskApiSubdomain: "con-blinkcx1",
+      },
+      { hasOAuthConnection: false, hasAccountSession: false },
+    );
+    assert.equal(Number(mixedPrompts.needsAccountLogin) + Number(mixedPrompts.needsOAuth), 1);
   });
 
   it("enforces a 2-minute (120,000 ms) 2FA timeout constant", () => {

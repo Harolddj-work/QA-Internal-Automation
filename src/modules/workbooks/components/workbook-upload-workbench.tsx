@@ -12,7 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/shared/components/ui/aler
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent } from "@/shared/components/ui/card";
-import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
+import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
 import { ColumnMappingPanel } from "@/modules/workbooks/components/column-mapping-panel";
 import { ConversionResultsPanel } from "@/modules/workbooks/components/conversion-results-panel";
 import { FileDropzone } from "@/modules/workbooks/components/file-dropzone";
@@ -40,7 +40,10 @@ import {
   processParsedWorksheet,
   WorkbookImportError,
 } from "@/modules/workbooks/services";
-import { detectWorkbookAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
+import {
+  detectWorkbookAuthRequirements,
+  resolveMissingAuthPrompts,
+} from "@/modules/workbooks/services/auth-requirements";
 import {
   runWorkbookConversion,
   type WorkbookConversionResult,
@@ -149,6 +152,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
   const [activeProgress, setActiveProgress] =
     React.useState<AutomationProgressSnapshot | null>(null);
   const [automationError, setAutomationError] = React.useState<string | null>(null);
+  const { startActiveRun, finishActiveRun } = useActiveAutomation();
   const [automationResult, setAutomationResult] =
     React.useState<WorkbookAutomationResult | null>(null);
   const [parseError, setParseError] = React.useState<{
@@ -279,6 +283,12 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
       setActiveProgress(null);
       setAutomationError(null);
       setAutomationResult(null);
+      startActiveRun({
+        interactionId,
+        fileName: selectedFileMeta?.name ?? selectedFile.name,
+        totalCases: 0,
+        projectId,
+      });
       try {
         setAutomationResult(
           await runWorkbookAutomation(selectedFile, projectId, {
@@ -299,30 +309,34 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         setActiveInteractionId(null);
         setActiveTwoFactorChallenge(null);
         setActiveProgress(null);
+        finishActiveRun(interactionId);
       }
     },
     [
       selectedFile,
+      selectedFileMeta,
       projectId,
       allowedOrigins,
       zendeskOAuthKey,
       connectedOAuth,
       isAutomating,
       isConverting,
+      startActiveRun,
+      finishActiveRun,
     ],
   );
 
   const handleRunAutomation = React.useCallback(async () => {
     if (!selectedFile || isAutomating || isConverting) return;
-    if (authRequirements.requiresZendeskAccountLogin && !zendeskAccountSession) {
+    const prompts = resolveMissingAuthPrompts(authRequirements, {
+      hasOAuthConnection: Boolean(connectedOAuth || zendeskOAuthKey.trim()),
+      hasAccountSession: Boolean(zendeskAccountSession),
+    });
+    if (prompts.needsAccountLogin) {
       setIsAccountModalOpen(true);
       return;
     }
-    if (
-      authRequirements.requiresZendeskOAuth
-      && !connectedOAuth
-      && !zendeskOAuthKey.trim()
-    ) {
+    if (prompts.needsOAuth) {
       setIsOAuthModalOpen(true);
       return;
     }
@@ -331,8 +345,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
     selectedFile,
     isAutomating,
     isConverting,
-    authRequirements.requiresZendeskAccountLogin,
-    authRequirements.requiresZendeskOAuth,
+    authRequirements,
     zendeskAccountSession,
     connectedOAuth,
     zendeskOAuthKey,
@@ -747,11 +760,11 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         onCancel={() => setIsAccountModalOpen(false)}
         onConfirm={() => {
           setIsAccountModalOpen(false);
-          if (
-            authRequirements.requiresZendeskOAuth
-            && !connectedOAuth
-            && !zendeskOAuthKey.trim()
-          ) {
+          const prompts = resolveMissingAuthPrompts(authRequirements, {
+            hasOAuthConnection: Boolean(connectedOAuth || zendeskOAuthKey.trim()),
+            hasAccountSession: true,
+          });
+          if (prompts.needsOAuth) {
             setIsOAuthModalOpen(true);
             return;
           }
@@ -784,22 +797,7 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
         }}
       />
 
-      {isAutomating && (
-        <AutomationProgressModal
-          fileName={selectedFileMeta?.name ?? null}
-          progress={activeProgress}
-          suspended={Boolean(activeTwoFactorChallenge)}
-        />
-      )}
-
-      {activeTwoFactorChallenge && (
-        <TwoFactorModal
-          key={activeTwoFactorChallenge.challengeId}
-          challenge={activeTwoFactorChallenge}
-          onSubmitCode={handleSubmitTwoFactorCode}
-          onCancelChallenge={handleCancelTwoFactorChallenge}
-        />
-      )}
+      {/* Live Execution Progress & 2FA Modals are rendered globally by ActiveAutomationProvider */}
 
       <RecordDetailDialog
         record={selectedRecord}

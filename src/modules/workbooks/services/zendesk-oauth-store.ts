@@ -172,16 +172,23 @@ export function saveZendeskOAuthSession(input: {
   };
 }
 
-export function getZendeskOAuthSessionToken(
+export function getZendeskOAuthSession(
   sessionId: string,
   userId: string,
-): string | null {
+): ZendeskOAuthSession | null {
   pruneExpired();
   const entry = getSessionMap().get(sessionId);
   if (!entry || entry.userId !== userId || entry.expiresAt <= Date.now()) {
     return null;
   }
-  return entry.accessToken;
+  return entry;
+}
+
+export function getZendeskOAuthSessionToken(
+  sessionId: string,
+  userId: string,
+): string | null {
+  return getZendeskOAuthSession(sessionId, userId)?.accessToken ?? null;
 }
 
 export function deleteZendeskOAuthSession(

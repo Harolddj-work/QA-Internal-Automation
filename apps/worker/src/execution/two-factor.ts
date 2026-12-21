@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Locator as PWLocator, Page } from "playwright";
 import type { AttemptNumber } from "./attempt-policy.js";
 import type { PlannedAction } from "../conversion/types/conversion.types.js";
+import { isZendeskApiUrl, isZendeskOAuthUrl } from "./oauth.js";
 
 export const DEFAULT_TWO_FACTOR_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 300;
@@ -76,12 +77,20 @@ export function caseInvolvesLogin(item: {
 }): boolean {
   const metadata = [item.scenario ?? "", item.preCondition ?? ""]
     .join(" ")
-    .replace(/\bauthenticate\s+(?:with|using)\s+(?:zendesk\s+)?oauth\b/gi, " ");
+    .replace(/\bauthenticate\s+(?:with|using)\s+(?:zendesk\s+)?oauth\b/gi, " ")
+    .replace(/https?:\/\/[^\s"'<>`)\]},;]+/gi, (url) =>
+      isZendeskOAuthUrl(url) || isZendeskApiUrl(url) ? " " : url,
+    );
   if (LOGIN_CONTEXT_PATTERN.test(metadata)) return true;
 
   for (const action of item.actions) {
-    if (action.type === "navigate" && LOGIN_URL_PATTERN.test(action.url)) {
-      return true;
+    if (action.type === "navigate") {
+      if (isZendeskOAuthUrl(action.url) || isZendeskApiUrl(action.url)) {
+        continue;
+      }
+      if (LOGIN_URL_PATTERN.test(action.url)) {
+        return true;
+      }
     }
     if ("locator" in action && action.locator) {
       const targetText = `${action.locator.value} ${action.locator.name ?? ""}`;
@@ -348,6 +357,8 @@ export async function fillAndSubmitDetectedTwoFactor(
     focusTarget = input;
   }
 
+  const urlBeforeSubmit = page.url();
+
   // Try clicking a visible verify/submit button; fall back to pressing Enter.
   const submitCandidates = [
     page.locator('button[type="submit"], input[type="submit"]').first(),
@@ -371,7 +382,11 @@ export async function fillAndSubmitDetectedTwoFactor(
     await focusTarget.press("Enter", { timeout });
   }
 
-  // Allow post-2FA navigation or state update to settle cleanly.
+  // Wait for the post-2FA redirect/navigation to complete before continuing so the
+  // next step (e.g. navigating to an authenticated URL) does not collide with it.
+  await page
+    .waitForURL((url) => url.toString() !== urlBeforeSubmit, { timeout: Math.min(timeout, 10000) })
+    .catch(() => undefined);
   await page.waitForLoadState("domcontentloaded", { timeout: Math.min(timeout, 5000) }).catch(() => undefined);
-  await sleep(300);
+  await sleep(500);
 }

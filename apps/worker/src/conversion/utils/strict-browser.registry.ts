@@ -10,12 +10,14 @@ type Input = {
 type Item = Record<string, unknown>;
 type Locator = { strategy: "css" | "xpath" | "role" | "label" | "text"; value: string; name?: string; exact?: boolean };
 const quoted = '"(?:[^"\\\\\\r\\n]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*"';
-const runtimeToken = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE)\s*\}\}$/i;
+const runtimeToken = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}$/i;
+const runtimeTokenGlobal = /\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}/gi;
 const placeholder = /^(?:tbd|tba|n\/a|to be (?:confirmed|determined|defined|provided)|\?\?\?)$|\{\{[^}]*\}\}|<[^<>]+>/i;
 function hasUnresolvedPlaceholder(value: string): boolean {
   const trimmed = value.trim();
   if (runtimeToken.test(trimmed)) return false;
-  return placeholder.test(trimmed.replaceAll(TICKET_RUN_ID, "").replaceAll(SUBMITTED_TICKET_SUBJECT, ""));
+  const withoutRuntimeTokens = trimmed.replace(runtimeTokenGlobal, "RUNTIME_TOKEN");
+  return placeholder.test(withoutRuntimeTokens);
 }
 const keyName = /^[A-Za-z][A-Za-z0-9 _-]*$/;
 const keyOf = (value: string) => value.trim().toLowerCase();
@@ -45,7 +47,7 @@ function dataValue(data: Map<string, string>, key: string): string {
   return value.startsWith('"') ? literal(value) : value;
 }
 function url(raw: string): string {
-  if (placeholder.test(raw.replace(SUBMITTED_TICKET_ID, "1")) || /\s/.test(raw) || !/^https?:\/\//i.test(raw)) fail('Provide an absolute HTTP(S) URL.');
+  if (hasUnresolvedPlaceholder(raw) || /\s/.test(raw) || !/^https?:\/\//i.test(raw)) fail('Provide an absolute HTTP(S) URL.');
   let parsed: URL;
   try { parsed = new URL(raw); } catch { return fail('Invalid navigation or assertion URL.'); }
   if (!parsed.hostname || parsed.username || parsed.password) fail('URL must have a host and must not embed credentials.');
@@ -124,6 +126,22 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   ] },
 };
 export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
+  {
+    syntax: 'Zendesk submitted ticket field "FIELD" equals|contains "VALUE"',
+    pattern: new RegExp(`^Zendesk submitted ticket field (${quoted}) (equals|contains) (${quoted})$`, 'i'),
+    parse: (m, d) => {
+      const submissionCase = d.get('submission case')?.trim();
+      return {
+        type: 'external',
+        target: 'zendesk_api',
+        resource: 'submitted_ticket',
+        ...(submissionCase ? { correlation: submissionCase } : {}),
+        operation: m[2]!.toLowerCase() === 'contains' ? 'contains' : 'equals',
+        field: literal(m[1]!),
+        expected: literal(m[3]!),
+      };
+    },
+  },
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },
   { syntax: 'URL contains URL', pattern: /^URL contains (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'contains' }) },
   { syntax: 'The text "TEXT" is displayed', pattern: new RegExp(`^The text (${quoted}) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', named('text', m[1]!)) },

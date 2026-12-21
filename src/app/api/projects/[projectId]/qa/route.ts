@@ -1,7 +1,7 @@
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
-import { isRecord, parseCaseContent, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
+import { isRecord, parseApiValidationConfig, parseCaseContent, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
 import {
   prepareCaseWorkbookFromExcel,
   resolveExcelImportConflicts,
@@ -21,7 +21,7 @@ import {
 } from "@/infrastructure/security/qa-credential-vault";
 import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
-import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
+import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 
 export const runtime = "nodejs";
@@ -81,6 +81,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       interactionId: string | null;
       allowedOrigins: string | null;
       zendeskOAuthKey: string | null;
+      zendeskSubdomain: string | null;
     } | null = null;
 
     if (request.headers.get("content-type")?.includes("multipart/form-data")) {
@@ -309,6 +310,67 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         return Response.json({ data: body.id, deleted: true }, { headers: privateHeaders });
       }
 
+      if (body.action === "bulk_update_api_validation") {
+        if (
+          !Array.isArray(body.caseIds)
+          || body.caseIds.length < 1
+          || body.caseIds.length > 500
+          || !body.caseIds.every((id) => typeof id === "string" && isValidUuid(id))
+        ) {
+          return problem("Select between 1 and 500 test cases to update.");
+        }
+        const targetIds = [...new Set(body.caseIds as string[])];
+        const nextApiValidation = parseApiValidationConfig(body.apiValidation);
+        const preserveEnabledFlag = body.preserveEnabled === true;
+
+        const { data: rows, error: loadErr } = await auth.supabase
+          .from("qa_case_library")
+          .select("id,case_key,current_version,retired,content")
+          .eq("project_id", projectId)
+          .eq("retired", false)
+          .in("id", targetIds);
+        if (loadErr) return problem("Unable to load test cases for API validation update.", 500);
+
+        const targetCases = (rows ?? []) as LibraryCase[];
+        if (targetCases.length === 0) {
+          return problem("No matching active test cases found.", 404);
+        }
+
+        // Update apiValidation in place on the current version row without incrementing
+        // current_version or creating a new version history entry (project membership
+        // has already been verified above via qa_project_member).
+        const admin = createSupabaseAdminClient();
+        let updatedCount = 0;
+        for (const item of targetCases) {
+          const currentConfig = item.content.apiValidation;
+          const mergedConfig = nextApiValidation
+            ? {
+                ...nextApiValidation,
+                enabled: preserveEnabledFlag
+                  ? Boolean(currentConfig?.enabled)
+                  : nextApiValidation.enabled,
+              }
+            : undefined;
+          const updatedContent = {
+            ...item.content,
+            ...(mergedConfig ? { apiValidation: mergedConfig } : {}),
+          };
+          if (!mergedConfig) {
+            delete updatedContent.apiValidation;
+          }
+          const { error: saveErr } = await admin
+            .from("qa_case_versions")
+            .update({ content: updatedContent })
+            .eq("case_id", item.id)
+            .eq("version", item.current_version);
+          if (saveErr) {
+            return problem("Unable to update API validation on one or more test cases.", 500);
+          }
+          updatedCount += 1;
+        }
+        return Response.json({ updatedCount }, { headers: privateHeaders });
+      }
+
       if (body.action === "save") {
         if (typeof body.key !== "string" || !body.key.trim() || body.key.trim().length > 150 || /[\r\n]/.test(body.key)) {
           return problem("Enter a case ID of 1 to 150 characters.");
@@ -381,6 +443,10 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           typeof body.zendeskOAuthKey === "string" && body.zendeskOAuthKey.trim()
             ? body.zendeskOAuthKey.trim()
             : null;
+        let zendeskSubdomain =
+          typeof body.zendeskSubdomain === "string" && body.zendeskSubdomain.trim()
+            ? body.zendeskSubdomain.trim().toLowerCase()
+            : null;
         if (
           !zendeskOAuthKey
           && typeof body.zendeskOAuthSessionId === "string"
@@ -390,11 +456,15 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           if (!isValidUuid(sessionId)) {
             return problem("Invalid Zendesk OAuth session identifier.");
           }
-          const sessionToken = getZendeskOAuthSessionToken(sessionId, auth.user.id);
-          if (!sessionToken) {
+          const oauthSession = getZendeskOAuthSession(sessionId, auth.user.id);
+          if (oauthSession) {
+            zendeskOAuthKey = oauthSession.accessToken;
+            if (!zendeskSubdomain) {
+              zendeskSubdomain = oauthSession.subdomain;
+            }
+          } else if (body.requiresOAuthStrictly === true) {
             return problem("Your Zendesk OAuth session expired. Please reconnect and retry.", 401);
           }
-          zendeskOAuthKey = sessionToken;
         }
 
         const allowedOrigins =
@@ -409,7 +479,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           ...(body.previous ? { previous: body.previous } : {}),
           ...(environmentId ? { target_environment: environmentId } : {}),
         };
-        runOptions = { interactionId, allowedOrigins, zendeskOAuthKey };
+        runOptions = { interactionId, allowedOrigins, zendeskOAuthKey, zendeskSubdomain };
       } else {
         return problem("Unsupported project action.");
       }
@@ -473,6 +543,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         interactionId: runOptions.interactionId,
         allowedOrigins: runOptions.allowedOrigins,
         zendeskOAuthKey: runOptions.zendeskOAuthKey,
+        zendeskSubdomain: runOptions.zendeskSubdomain,
       });
       return Response.json({ data, ...(run ? { run } : {}) }, { headers: privateHeaders });
     }

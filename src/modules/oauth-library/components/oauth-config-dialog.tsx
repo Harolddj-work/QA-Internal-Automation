@@ -549,7 +549,7 @@ export function OAuthConfigDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!isSaving) onOpenChange(next); }}>
-      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] w-[min(94vw,600px)] max-w-[600px] overflow-x-hidden overflow-y-auto qa-scrollbar">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="h-5 w-5 text-[var(--gold-primary)]" aria-hidden="true" />

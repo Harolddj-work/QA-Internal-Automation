@@ -262,8 +262,19 @@ export async function observe(page: Page, assertion: PlannedAssertion, timeout: 
     if (prose) return observeMessage(page, prose, assertion.locator.value, captureText);
     const target = resolveLocator(page, assertion.locator);
     const count = await target.count();
-    if (count > 1)
+    if (count > 1) {
+        // Non-prose text visibility assertions (e.g. a trigger or group identifier that
+        // legitimately appears in both a sidebar and Event Logs) pass when at least one
+        // matching text occurrence is visible instead of failing as ambiguous.
+        if (assertion.type === "visible" && assertion.locator.strategy === "text") {
+            const visibleCount = await target.filter({ visible: true }).count();
+            return observation(
+                visibleCount > 0,
+                `Element visible: ${visibleCount > 0} (${visibleCount} of ${count} matching text occurrence(s) visible).`,
+            );
+        }
         throw new Error("Assertion locator matched more than one element.");
+    }
     if (count === 0)
         return observation(assertion.type === "hidden", "No matching element observed.");
     switch (assertion.type) {

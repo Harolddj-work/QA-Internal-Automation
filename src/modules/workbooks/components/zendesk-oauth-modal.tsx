@@ -45,8 +45,8 @@ export function ZendeskOAuthModal({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onCancel(); }}>
-      <DialogContent>
-        <DialogHeader>
+      <DialogContent className="max-h-[88dvh] w-[min(94vw,600px)] max-w-[600px] overflow-x-hidden overflow-y-auto qa-scrollbar">
+        <DialogHeader className="min-w-0">
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="h-5 w-5 text-[var(--gold-primary)]" aria-hidden="true" />
             Connect Your Zendesk Account
@@ -57,7 +57,7 @@ export function ZendeskOAuthModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           {matchedSignals.length > 0 ? (
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 p-3 text-xs text-[var(--text-secondary)]">
               <p className="font-medium text-[var(--text-primary)]">Detected in workbook:</p>

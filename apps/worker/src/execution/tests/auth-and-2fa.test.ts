@@ -8,11 +8,16 @@ import {
   isZendeskAgentUrl,
   isZendeskApiUrl,
   isZendeskHost,
+  isZendeskOAuthUrl,
   MissingZendeskAccountSessionError,
   MissingZendeskOAuthError,
   requiresZendeskAccountSession,
   resolveOAuthPlaceholders,
 } from "../oauth.js";
+import {
+  extractTicketIdFromUrl,
+  runOptionalCaseApiValidation,
+} from "../api-validation.js";
 import { isTransientError } from "../attempt-policy.js";
 import { classify, type AttemptResult } from "../results.js";
 import {
@@ -33,6 +38,9 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     assert.equal(isZendeskHost("not-a-url"), false);
 
     assert.equal(isZendeskApiUrl("https://con-blinkcx1.zendesk.com/api/v2/tickets.json"), true);
+    assert.equal(isZendeskApiUrl("https://con-blinkcx1.zendesk.com/api/oauth/zendesk/start"), false);
+    assert.equal(isZendeskOAuthUrl("https://con-blinkcx1.zendesk.com/oauth/authorizations/new?client_id=abc"), true);
+    assert.equal(isZendeskOAuthUrl("https://con-blinkcx1.zendesk.com/api/v2/tickets.json"), false);
     assert.equal(isZendeskApiUrl("https://harayabank.zendesk.com/hc/en-us/requests/new"), false);
     assert.equal(isZendeskApiUrl("https://evil-zendesk.com/api/v2/tickets.json"), false);
     assert.equal(isZendeskAgentUrl("https://con-blinkcx1.zendesk.com/agent/tickets/123"), true);
@@ -88,6 +96,28 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     };
     assert.equal(isDirectZendeskApiCase(agentCase), false);
     assert.equal(requiresZendeskAccountSession(agentCase), true);
+
+    const explicitLoginAgentCase = {
+      actions: [
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/access/normal",
+          description: "Open Zendesk login page",
+        },
+        {
+          type: "fill",
+          description: "Fill Password field",
+          sourceStep: '3. Enter "secret" into "Password" field',
+        },
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+          description: "Open ticket after explicit login",
+        },
+      ],
+    };
+    assert.equal(isDirectZendeskApiCase(explicitLoginAgentCase), false);
+    assert.equal(requiresZendeskAccountSession(explicitLoginAgentCase), false);
 
     assert.equal(isTransientError(new MissingZendeskAccountSessionError()), false);
   });
@@ -280,6 +310,56 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("extracts ticket IDs from Zendesk URLs and applies guardrails when API is not set up", async () => {
+    assert.equal(
+      extractTicketIdFromUrl("https://harayabank.zendesk.com/hc/en-us/requests/1072639"),
+      "1072639",
+    );
+    assert.equal(
+      extractTicketIdFromUrl("https://con-blinkcx1.zendesk.com/agent/tickets/1072639"),
+      "1072639",
+    );
+    assert.equal(
+      extractTicketIdFromUrl("https://con-blinkcx1.zendesk.com/api/v2/tickets/1072639.json"),
+      "1072639",
+    );
+
+    const baseContent = {
+      title: "Submit Fraud Form",
+      precondition: "Form is active",
+      testData: "URL: https://harayabank.zendesk.com/hc/en-us/requests/new",
+      steps: '1. Navigate to the URL in Test Data\n2. Click button "Submit"',
+      expected: 'The text "Your request was successfully submitted" is displayed',
+      method: "exact" as const,
+      assertionMethods: {},
+      draft: false,
+      apiValidation: {
+        enabled: true,
+        fields: [{ key: "brand_id" as const, expected: "18624861136399" }],
+      },
+    };
+
+    // Guardrail: when API credentials are not configured, skip API validation cleanly without throwing.
+    const skippedNoAuth = await runOptionalCaseApiValidation({
+      caseContent: baseContent,
+      caseResult: { status: "PASS", disposition: "EXECUTED" },
+      captured: null,
+      zendeskOAuthToken: undefined,
+      storageStatePath: undefined,
+    });
+    assert.equal(skippedNoAuth?.status, "SKIPPED");
+    assert.equal(skippedNoAuth?.beta, true);
+    assert.match(skippedNoAuth?.guardrailReason ?? "", /not set up/i);
+
+    // Disabled checkbox returns undefined (no API validation executed).
+    const disabledRes = await runOptionalCaseApiValidation({
+      caseContent: { ...baseContent, apiValidation: { enabled: false, fields: [] } },
+      caseResult: { status: "PASS", disposition: "EXECUTED" },
+      captured: null,
+    });
+    assert.equal(disabledRes, undefined);
   });
 
   it("classifies a 2FA timeout attempt as FAIL immediately", () => {

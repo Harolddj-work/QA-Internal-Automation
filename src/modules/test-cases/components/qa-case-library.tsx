@@ -68,7 +68,16 @@ import {
 } from "@/modules/test-cases/components/case-details-drawer";
 import type { CaseEnvironmentVariable } from "@/modules/projects/services/project-environment-settings";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
-import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
+import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
+import {
+  ApiValidationBadge,
+  ApiValidationDetailsCard,
+} from "@/modules/automation/components/api-validation-result-view";
+import { ApiValidationFieldsModal } from "@/modules/test-cases/components/api-validation-fields-modal";
+import {
+  detectPredefinedApiFieldHints,
+  formatApiValidationSubtext,
+} from "@/modules/test-cases/services/api-validation-hints";
 import { QaCaseCertificationLink } from "@/modules/test-cases/components/qa-case-certification-link";
 import { currentCaseOutcome, type CaseOutcomeMap, type CaseRunCertifications } from "@/modules/test-cases/services/qa-case-certification";
 import { ColumnMappingPanel } from "@/modules/workbooks/components/column-mapping-panel";
@@ -116,6 +125,7 @@ import {
   qaRequest,
   type CasePreparation,
   type LibraryCase,
+  type QaCaseApiValidationConfig,
   type QaCaseContent,
   type QaResultCase,
   type QaReviewCase,
@@ -137,6 +147,7 @@ import {
 import {
   detectCaseListAuthRequirements,
   detectWorkbookAuthRequirements,
+  resolveMissingAuthPrompts,
 } from "@/modules/workbooks/services/auth-requirements";
 import {
   fetchAutomationChallenge,
@@ -397,6 +408,7 @@ export function QaCaseLibrary({
 }) {
   const router = useRouter();
   const path = `/api/projects/${projectId}/qa`;
+  const { startActiveRun, finishActiveRun } = useActiveAutomation();
 
   // Editable case state & filters
   const [editor, setEditor] = useState<LibraryCase | "new" | null>(() =>
@@ -457,6 +469,11 @@ export function QaCaseLibrary({
   // Inline execution results & latest per-case outcomes
   const [liveOutcomes, setLiveOutcomes] = useState<{ base: CaseOutcomeMap; outcomes: CaseOutcomeMap } | null>(null);
   const [inlineRun, setInlineRun] = useState<InlineRunResult | null>(null);
+  const [apiFieldsModalCaseId, setApiFieldsModalCaseId] = useState<string | null>(null);
+  const [togglingApiCaseId, setTogglingApiCaseId] = useState<string | null>(null);
+  const [apiConfigOverrides, setApiConfigOverrides] = useState<
+    Record<string, { baseVersion: number; config: QaCaseApiValidationConfig | undefined }>
+  >({});
 
   // Zendesk OAuth + Zendesk Account (direct API call) session state
   const [connectedOAuth, setConnectedOAuth] = useState<ConnectedZendeskOAuth | null>(null);
@@ -625,7 +642,25 @@ export function QaCaseLibrary({
   const effectiveSheetFilter =
     sheetFilter === "all" || availableWorksheets.includes(sheetFilter) ? sheetFilter : "all";
 
-  const active = useMemo(() => cases.filter((item) => !item.retired), [cases]);
+  const effectiveCases = useMemo(
+    () =>
+      cases.map((item) => {
+        const override = apiConfigOverrides[item.id];
+        if (!override || override.baseVersion !== item.current_version) {
+          return item;
+        }
+        const nextContent: QaCaseContent = { ...item.content };
+        if (override.config) {
+          nextContent.apiValidation = override.config;
+        } else {
+          delete nextContent.apiValidation;
+        }
+        return { ...item, content: nextContent };
+      }),
+    [cases, apiConfigOverrides],
+  );
+
+  const active = useMemo(() => effectiveCases.filter((item) => !item.retired), [effectiveCases]);
   const retiredCount = cases.length - active.length;
   const scopedCasesForCounts = useMemo(
     () => (showRetired ? cases.filter((item) => item.retired) : active),
@@ -640,7 +675,7 @@ export function QaCaseLibrary({
 
   const visible = useMemo(() => {
     const query = filter.trim().toLowerCase();
-    return cases.filter((item) => {
+    return effectiveCases.filter((item) => {
       // "Show retired only" shows ONLY retired cases; unchecked shows ONLY active cases.
       if (showRetired ? !item.retired : item.retired) return false;
 
@@ -685,7 +720,7 @@ export function QaCaseLibrary({
 
       return true;
     });
-  }, [cases, showRetired, filter, fileFilter, effectiveSheetFilter, outcomeFilter, outcomes, prepFor]);
+  }, [effectiveCases, showRetired, filter, fileFilter, effectiveSheetFilter, outcomeFilter, outcomes, prepFor]);
 
   const visibleActive = useMemo(() => visible.filter((item) => !item.retired), [visible]);
   const caseBounds = getPaginationBounds(casePage, casePageSize, visible.length);
@@ -1009,6 +1044,13 @@ export function QaCaseLibrary({
       const interactionId = crypto.randomUUID();
       const effectiveKey = (oauthOverrides?.oauthKey ?? manualOAuthKey).trim();
       const effectiveSession = (oauthOverrides?.oauthSessionId ?? connectedOAuth?.sessionId ?? "").trim();
+      const effectiveSubdomain = (
+        connectedOAuth?.subdomain
+        ?? zendeskAccountSession?.subdomain
+        ?? projectAuthRequirements.zendeskApiSubdomain
+        ?? projectAuthRequirements.zendeskSubdomain
+        ?? ""
+      ).trim();
       const targetIds = payload.selected?.length
         ? payload.selected
         : ready.map((item) => item.id);
@@ -1023,6 +1065,12 @@ export function QaCaseLibrary({
       setActiveTwoFactorChallenge(null);
       setError("");
       setMessage("");
+      startActiveRun({
+        interactionId,
+        fileName: payload.label,
+        totalCases: targetIds.length,
+        projectId,
+      });
 
       try {
         const response = await qaRequest<{ data: string; run?: InlineRunResult }>(path, {
@@ -1031,9 +1079,10 @@ export function QaCaseLibrary({
           ...(payload.previous ? { previous: payload.previous } : {}),
           ...(!payload.previous && environmentId ? { environmentId } : {}),
           interactionId,
-          ...(!environmentId && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
-          ...(!environmentId && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
-          ...(!environmentId && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
+          ...(!requiresEnvironment && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
+          ...(!requiresEnvironment && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
+          ...(!requiresEnvironment && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
+          ...(!requiresEnvironment && effectiveSubdomain ? { zendeskSubdomain: effectiveSubdomain } : {}),
         });
 
         const run = response.run;
@@ -1042,7 +1091,12 @@ export function QaCaseLibrary({
           setLiveOutcomes((current) => {
             const next = { ...(current?.base === initialOutcomes ? current.outcomes : {}) };
             for (const row of run.cases) {
-              next[row.caseId] = { version: row.version, status: row.status, runId: run.runId };
+              next[row.caseId] = {
+                version: row.version,
+                status: row.status,
+                runId: run.runId,
+                ...(row.apiValidation ? { apiValidation: row.apiValidation } : {}),
+              };
             }
             return { base: initialOutcomes, outcomes: next };
           });
@@ -1069,9 +1123,122 @@ export function QaCaseLibrary({
         setActiveInteractionId(null);
         setActiveProgress(null);
         setActiveTwoFactorChallenge(null);
+        finishActiveRun(interactionId);
       }
     },
-    [path, allowedOrigins, environmentId, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
+    [path, projectId, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, zendeskAccountSession, projectAuthRequirements, router, ready, initialOutcomes, startActiveRun, finishActiveRun],
+  );
+
+  const allApiEnabledCases = useMemo(
+    () => active.filter((item) => item.content.apiValidation?.enabled === true),
+    [active],
+  );
+
+  const selectedApiEnabledCases = useMemo(
+    () =>
+      allApiEnabledCases.filter((item) => selectedActive.includes(item.id)),
+    [allApiEnabledCases, selectedActive],
+  );
+
+  const showSeparateApiResultColumn = useMemo(
+    () =>
+      allApiEnabledCases.length > 0
+      || active.some((item) => Boolean(currentCaseOutcome(item, outcomes)?.apiValidation?.enabled))
+      || Boolean(inlineRun?.cases.some((c) => c.apiValidation?.enabled)),
+    [allApiEnabledCases.length, active, outcomes, inlineRun],
+  );
+
+  const apiFieldsModalCase = useMemo(
+    () =>
+      apiFieldsModalCaseId
+        ? effectiveCases.find((item) => item.id === apiFieldsModalCaseId && !item.retired) ?? null
+        : null,
+    [apiFieldsModalCaseId, effectiveCases],
+  );
+
+  const handleToggleCaseApiValidation = useCallback(
+    async (item: LibraryCase, nextEnabled: boolean) => {
+      if (isBusy || togglingApiCaseId) return;
+      const existingCfg = item.content.apiValidation;
+      const hints = detectPredefinedApiFieldHints(item.content);
+      const nextConfig: QaCaseApiValidationConfig | undefined = nextEnabled
+        ? {
+            enabled: true,
+            ...(existingCfg?.subdomain ? { subdomain: existingCfg.subdomain } : {}),
+            fields:
+              existingCfg?.fields && existingCfg.fields.length > 0
+                ? existingCfg.fields
+                : hints.suggestedRules,
+          }
+        : existingCfg?.fields?.length || existingCfg?.subdomain
+          ? {
+              ...existingCfg,
+              enabled: false,
+            }
+          : undefined;
+
+      setApiConfigOverrides((prev) => ({
+        ...prev,
+        [item.id]: { baseVersion: item.current_version, config: nextConfig },
+      }));
+      setTogglingApiCaseId(item.id);
+      setError("");
+      try {
+        await qaRequest(path, {
+          action: "bulk_update_api_validation",
+          caseIds: [item.id],
+          apiValidation: nextConfig ?? null,
+        });
+        router.refresh();
+      } catch (cause) {
+        setApiConfigOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[item.id];
+          return copy;
+        });
+        setError(
+          cause instanceof Error ? cause.message : "Unable to update API validation toggle.",
+        );
+      } finally {
+        setTogglingApiCaseId(null);
+      }
+    },
+    [isBusy, togglingApiCaseId, path, router],
+  );
+
+  const handleSaveApiValidationFields = useCallback(
+    async ({
+      caseIds,
+      config,
+    }: {
+      caseIds: string[];
+      config: QaCaseApiValidationConfig;
+    }) => {
+      setError("");
+      setMessage("");
+      setApiConfigOverrides((prev) => {
+        const next = { ...prev };
+        for (const id of caseIds) {
+          const found = effectiveCases.find((c) => c.id === id);
+          if (found) {
+            next[id] = { baseVersion: found.current_version, config };
+          }
+        }
+        return next;
+      });
+      await qaRequest(path, {
+        action: "bulk_update_api_validation",
+        caseIds,
+        apiValidation: config,
+      });
+      setMessage(
+        caseIds.length > 1
+          ? `Saved predefined API validation fields across ${caseIds.length} test cases.`
+          : "Saved predefined API validation fields.",
+      );
+      router.refresh();
+    },
+    [effectiveCases, path, router],
   );
 
   function startRun(payload: {
@@ -1082,7 +1249,7 @@ export function QaCaseLibrary({
   }) {
     if (isBusy) return;
     const targetCases = payload.selected
-      ? cases.filter((item) => payload.selected!.includes(item.id))
+      ? effectiveCases.filter((item) => payload.selected!.includes(item.id))
       : active.filter((item) => !item.content.draft);
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
@@ -1096,20 +1263,22 @@ export function QaCaseLibrary({
       return;
     }
     const authReq = detectCaseListAuthRequirements(targetCases.map((item) => item.content));
-    const needsAccountLogin = authReq.requiresZendeskAccountLogin && !zendeskAccountSession;
-    const needsOAuth =
-      authReq.requiresZendeskOAuth && !connectedOAuth && !manualOAuthKey.trim();
-    if (needsAccountLogin || needsOAuth) {
+    // Prevent double login across OAuth and Zendesk Account Sign-In
+    const prompts = resolveMissingAuthPrompts(authReq, {
+      hasOAuthConnection: Boolean(connectedOAuth || manualOAuthKey.trim()),
+      hasAccountSession: Boolean(zendeskAccountSession),
+    });
+    if (prompts.needsAccountLogin || prompts.needsOAuth) {
       setPendingRunPayload({
         ...payload,
         matchedSignals: authReq.matchedSignals,
         detectedSubdomain: authReq.zendeskSubdomain,
-        requiresOAuth: authReq.requiresZendeskOAuth,
-        requiresAccountLogin: authReq.requiresZendeskAccountLogin,
+        requiresOAuth: prompts.needsOAuth,
+        requiresAccountLogin: prompts.needsAccountLogin,
         apiCallSignals: authReq.apiCallSignals,
         apiSubdomain: authReq.zendeskApiSubdomain ?? authReq.zendeskSubdomain,
       });
-      setPendingAccountModalOpen(needsAccountLogin);
+      setPendingAccountModalOpen(prompts.needsAccountLogin);
       return;
     }
     void executeRunDirect(payload);
@@ -1150,15 +1319,13 @@ export function QaCaseLibrary({
     );
   }).length;
 
-  const missingAccountConn =
-    projectAuthRequirements.requiresZendeskAccountLogin && !zendeskAccountSession;
-  const missingOAuthConn =
-    !requiresEnvironment &&
-    projectAuthRequirements.requiresZendeskOAuth &&
-    !connectedOAuth &&
-    !manualOAuthKey.trim();
+  const missingPromptsForBadge = resolveMissingAuthPrompts(projectAuthRequirements, {
+    hasOAuthConnection: Boolean(requiresEnvironment || connectedOAuth || manualOAuthKey.trim()),
+    hasAccountSession: Boolean(zendeskAccountSession),
+  });
   const missingConnCount =
-    (missingAccountConn ? 1 : 0) + (missingOAuthConn ? 1 : 0);
+    (missingPromptsForBadge.needsAccountLogin ? 1 : 0) +
+    (missingPromptsForBadge.needsOAuth ? 1 : 0);
   const hasAnyConnection = Boolean(
     zendeskAccountSession || connectedOAuth || manualOAuthKey.trim(),
   );
@@ -1717,10 +1884,10 @@ export function QaCaseLibrary({
                     aria-hidden="true"
                   />
                   <span>
-                    {missingAccountConn && missingOAuthConn
+                    {missingPromptsForBadge.needsAccountLogin && missingPromptsForBadge.needsOAuth
                       ? "Zendesk Account Sign-In and Zendesk OAuth are required by test cases in this project."
-                      : missingAccountConn
-                        ? "Zendesk Account Sign-In is required for direct Zendesk API test cases."
+                      : missingPromptsForBadge.needsAccountLogin
+                        ? "Zendesk Account Sign-In is required for direct Zendesk API or Agent UI test cases."
                         : "Zendesk OAuth connection is required by test cases in this project."}
                   </span>
                 </span>
@@ -1989,12 +2156,25 @@ export function QaCaseLibrary({
                   />
                 </TableHead>
               )}
-              <TableHead className="w-[34%]" scope="col">Case</TableHead>
-              <TableHead className="w-[10%] whitespace-nowrap" scope="col">Version</TableHead>
-              <TableHead className="w-[12%] whitespace-nowrap" scope="col">Status</TableHead>
-              <TableHead className="w-[13%] whitespace-nowrap" scope="col">Result</TableHead>
-              <TableHead className="w-[16%] whitespace-nowrap" scope="col">Certification</TableHead>
-              <TableHead className="w-[15%] whitespace-nowrap text-right" scope="col">Actions</TableHead>
+              <TableHead className={showSeparateApiResultColumn ? "w-[26%]" : "w-[30%]"} scope="col">Case</TableHead>
+              <TableHead className="w-[8%] whitespace-nowrap" scope="col">Version</TableHead>
+              <TableHead className="w-[14%] whitespace-nowrap" scope="col">
+                <span className="inline-flex items-center gap-1">
+                  API Check
+                  <Badge variant="gold" className="px-1 py-0 text-[9.5px]">
+                    Beta
+                  </Badge>
+                </span>
+              </TableHead>
+              <TableHead className="w-[11%] whitespace-nowrap" scope="col">Status</TableHead>
+              <TableHead className="w-[11%] whitespace-nowrap" scope="col">Result</TableHead>
+              {showSeparateApiResultColumn && (
+                <TableHead className="w-[12%] whitespace-nowrap" scope="col">
+                  API Result
+                </TableHead>
+              )}
+              <TableHead className={showSeparateApiResultColumn ? "w-[11%] whitespace-nowrap" : "w-[14%] whitespace-nowrap"} scope="col">Certification</TableHead>
+              <TableHead className={showSeparateApiResultColumn ? "w-[12%] whitespace-nowrap text-right" : "w-[12%] whitespace-nowrap text-right"} scope="col">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -2158,6 +2338,51 @@ export function QaCaseLibrary({
                     </Tooltip>
                   </TableCell>
 
+                  {/* Optional API Validation Checkbox + Predefined Fields Modal Trigger Below */}
+                  <TableCell className="align-middle py-2">
+                    {(() => {
+                      const apiCfg = item.content.apiValidation;
+                      const apiEnabled = apiCfg?.enabled === true;
+                      const hints = detectPredefinedApiFieldHints(item.content);
+                      const subtext = formatApiValidationSubtext(apiCfg, hints);
+                      const isTogglingThis = togglingApiCaseId === item.id;
+                      return (
+                        <div className="flex flex-col items-start gap-0.5">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] select-none">
+                            <input
+                              type="checkbox"
+                              aria-label={`Enable API validation for ${item.case_key}`}
+                              className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--primary)]"
+                              disabled={!canEdit || item.retired || isBusy || isTogglingThis}
+                              checked={apiEnabled}
+                              onChange={(event) => {
+                                void handleToggleCaseApiValidation(item, event.currentTarget.checked);
+                              }}
+                            />
+                            <span className="truncate">
+                              {isTogglingThis ? "Saving…" : "API Verify"}
+                            </span>
+                          </label>
+                          {(apiEnabled || hints.neededLabels.length > 0) && !item.retired && (
+                            <button
+                              type="button"
+                              disabled={!canEdit || isBusy}
+                              title={subtext.tooltip}
+                              onClick={() => setApiFieldsModalCaseId(item.id)}
+                              className={
+                                subtext.highlightNeeded && apiEnabled
+                                  ? "max-w-[140px] truncate pl-5 text-left text-[11px] font-medium text-[var(--gold-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ring)]"
+                                  : "max-w-[140px] truncate pl-5 text-left text-[11px] text-[var(--text-secondary)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ring)]"
+                              }
+                            >
+                              {subtext.text}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </TableCell>
+
                   {/* Status: Case Readiness ONLY */}
                   <TableCell className="whitespace-nowrap align-middle">
                     <Badge variant={prepBadge.variant} title={prepBadge.title}>
@@ -2204,6 +2429,38 @@ export function QaCaseLibrary({
                       </span>
                     )}
                   </TableCell>
+
+                  {/* Separate Conditional API Validation Result Column (Beta — Does not affect UI Result) */}
+                  {showSeparateApiResultColumn && (
+                    <TableCell className="whitespace-nowrap align-middle">
+                      {!item.retired && item.content.apiValidation?.enabled ? (
+                        latest?.apiValidation?.enabled && latest.runId ? (
+                          <Link
+                            href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
+                            className="inline-flex items-center hover:opacity-85"
+                            title={latest.apiValidation.summary}
+                          >
+                            <ApiValidationBadge result={latest.apiValidation} compact />
+                          </Link>
+                        ) : (
+                          <Badge
+                            variant="muted"
+                            className="text-[10.5px]"
+                            title="API validation is enabled for this test case and will run on the next execution."
+                          >
+                            Enabled
+                          </Badge>
+                        )
+                      ) : (
+                        <span
+                          className="text-xs text-[var(--text-muted)]"
+                          aria-label="API validation disabled"
+                        >
+                          —
+                        </span>
+                      )}
+                    </TableCell>
+                  )}
 
                   {/* Certification: Independent Certification State */}
                   <TableCell className="whitespace-nowrap align-middle">
@@ -2724,23 +2981,23 @@ export function QaCaseLibrary({
         </DialogContent>
       </Dialog>
 
-      {/* Live Execution Progress & 2FA Modals */}
-      {isRunning && (
-        <AutomationProgressModal
-          fileName={runningLabel}
-          progress={activeProgress}
-          totalCasesOverride={selectedReady.length || ready.length}
-          suspended={Boolean(activeTwoFactorChallenge)}
-        />
-      )}
+      {/* Live Execution Progress & 2FA Modals are rendered globally by ActiveAutomationProvider so they stay fixed while scrolling and persist across page navigation */}
 
-      {activeTwoFactorChallenge && (
-        <TwoFactorModal
-          challenge={activeTwoFactorChallenge}
-          onSubmitCode={handleSubmitTwoFactorCode}
-          onCancelChallenge={handleCancelTwoFactorChallenge}
-        />
-      )}
+      <ApiValidationFieldsModal
+        open={apiFieldsModalCase !== null}
+        targetCase={apiFieldsModalCase}
+        selectedApiEnabledCases={selectedApiEnabledCases}
+        allApiEnabledCases={allApiEnabledCases}
+        detectedSubdomain={
+          connectedOAuth?.subdomain
+          ?? zendeskAccountSession?.subdomain
+          ?? projectAuthRequirements.zendeskApiSubdomain
+          ?? projectAuthRequirements.zendeskSubdomain
+        }
+        busy={isBusy}
+        onClose={() => setApiFieldsModalCaseId(null)}
+        onSave={handleSaveApiValidationFields}
+      />
 
       <ZendeskAccountModal
         open={pendingRunPayload !== null && pendingAccountModalOpen}
@@ -2755,11 +3012,8 @@ export function QaCaseLibrary({
         onConfirm={() => {
           if (!pendingRunPayload) return;
           setPendingAccountModalOpen(false);
-          const stillNeedsOAuth =
-            pendingRunPayload.requiresOAuth && !connectedOAuth && !manualOAuthKey.trim();
-          if (stillNeedsOAuth) {
-            return;
-          }
+          // Once signed in to Zendesk Account, do NOT chain a second OAuth prompt unless
+          // a step strictly requires a raw {{ZENDESK_OAUTH_KEY}} placeholder.
           const next = pendingRunPayload;
           setPendingRunPayload(null);
           void executeRunDirect(
@@ -2946,6 +3200,47 @@ function InlineRunResultsPanel({
           ))}
         </dl>
 
+        {/* Conditional Summary Table with Separate API Validation Column when enabled on any case */}
+        {run.cases.some((c) => c.apiValidation?.enabled) && (
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)]">
+            <table className="w-full min-w-[540px] text-left text-xs">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 font-semibold text-[var(--text-secondary)]">
+                <tr>
+                  <th className="px-3 py-2">Case</th>
+                  <th className="px-3 py-2">UI Result</th>
+                  <th className="px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      API Validation
+                      <Badge variant="gold" className="px-1 py-0 text-[9.5px]">
+                        Beta
+                      </Badge>
+                    </span>
+                  </th>
+                  <th className="px-3 py-2">API Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {run.cases.map((row) => (
+                  <tr key={`api-summary-${row.caseId}`}>
+                    <td className="px-3 py-2 font-medium text-[var(--text-primary)]">
+                      {row.key}
+                    </td>
+                    <td className="px-3 py-2">{renderCaseOutcomeBadge(row.status)}</td>
+                    <td className="px-3 py-2">
+                      <ApiValidationBadge result={row.apiValidation} compact />
+                    </td>
+                    <td className="px-3 py-2 text-[var(--text-secondary)]">
+                      {row.apiValidation?.enabled
+                        ? maskText(row.apiValidation.summary)
+                        : "Not enabled for this case"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         <div className="space-y-2.5">
           {run.cases.map((item) => {
             const sourceCase = casesById.get(item.caseId);
@@ -2954,7 +3249,7 @@ function InlineRunResultsPanel({
             const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
             return (
               <details key={item.caseId} className="rounded-lg border p-3.5" open={item.status !== "PASS"}>
-                <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
+                  <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
                   <span>{item.key}</span>
                   <span>·</span>
                   <span>{maskText(item.title)}</span>
@@ -2964,6 +3259,9 @@ function InlineRunResultsPanel({
                     </Badge>
                   )}
                   {renderCaseOutcomeBadge(item.status)}
+                  {item.apiValidation?.enabled && (
+                    <ApiValidationBadge result={item.apiValidation} compact />
+                  )}
                 </summary>
                 <div className="mt-3 space-y-3 text-sm">
                   {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
@@ -3073,6 +3371,9 @@ function InlineRunResultsPanel({
                   )}
                   {item.remarks && (
                     <p className="text-xs text-muted-foreground">{maskText(item.remarks)}</p>
+                  )}
+                  {item.apiValidation?.enabled && (
+                    <ApiValidationDetailsCard result={item.apiValidation} maskText={maskText} />
                   )}
                   {item.attempts.map((attempt) => (
                     <section className="space-y-2 rounded border p-3" key={attempt.attempt}>

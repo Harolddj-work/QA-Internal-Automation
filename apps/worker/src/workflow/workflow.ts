@@ -79,23 +79,43 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const runMetadata = resolveTargetMetadata(env, [...runnerOptions.origins][0] ?? null);
     const results: CaseResult[] = prepared.cases.map(c => {
         const key = sourceKey(c);
-        const skipReason = validation?.caseValidation.get(c.testCaseId)?.skipReason;
-        if (skipReason) return blocked(c, "NOT_SELECTED", `Skipped: ${skipReason}`);
+        const caseCfg = validation?.caseValidation.get(c.testCaseId);
+        const withBlockedApiGuardrail = (res: CaseResult, guardrailReason: string): CaseResult => {
+            if (!caseCfg?.apiValidation?.enabled || res.apiValidation) return res;
+            return {
+                ...res,
+                apiValidation: {
+                    enabled: true,
+                    beta: true,
+                    status: "SKIPPED",
+                    ticketId: null,
+                    ticketSource: null,
+                    authMode: "none",
+                    subdomain: caseCfg.apiValidation.subdomain ?? null,
+                    summary: `Skipped: ${guardrailReason}`,
+                    guardrailReason,
+                    checks: [],
+                    checkedAt: new Date().toISOString(),
+                },
+            };
+        };
+        const skipReason = caseCfg?.skipReason;
+        if (skipReason) return withBlockedApiGuardrail(blocked(c, "NOT_SELECTED", `Skipped: ${skipReason}`), "Case was skipped.");
         if (c.classification === "SKIPPED_ALREADY_PASSED")
-            return alreadyPassed(c);
+            return withBlockedApiGuardrail(alreadyPassed(c), "Case was already marked passed.");
         const blockedContext = {
-            expectedOutput: validation?.caseValidation.get(c.testCaseId)?.expected ?? c.expectedOutput ?? null,
+            expectedOutput: caseCfg?.expected ?? c.expectedOutput ?? null,
             metadata: runMetadata,
         };
         if (c.classification === "NEEDS_MANUAL_REVIEW")
-            return blocked(c, "PIPELINE_BLOCKED", c.issues.map(i => i.message).join(" | ") || "Manual review required by data pipeline.", blockedContext);
+            return withBlockedApiGuardrail(blocked(c, "PIPELINE_BLOCKED", c.issues.map(i => i.message).join(" | ") || "Manual review required by data pipeline.", blockedContext), "UI test was blocked before execution.");
         const result = runMap.get(key);
         if (result)
             return result;
         const entry = reportMap.get(key);
         if (entry)
-            return blocked(c, "CONVERSION_BLOCKED", `${entry.status}: ${[...(entry.issues ?? []), ...(entry.clarificationQuestions ?? [])].filter(Boolean).join(" | ") || "Resolve conversion blockers before execution."}`, blockedContext);
-        return blocked(c, "NOT_SELECTED", "Case was not selected for this conversion run. Reconvert without --limit to include it.");
+            return withBlockedApiGuardrail(blocked(c, "CONVERSION_BLOCKED", `${entry.status}: ${[...(entry.issues ?? []), ...(entry.clarificationQuestions ?? [])].filter(Boolean).join(" | ") || "Resolve conversion blockers before execution."}`, blockedContext), "UI test conversion required clarification before execution.");
+        return withBlockedApiGuardrail(blocked(c, "NOT_SELECTED", "Case was not selected for this conversion run. Reconvert without --limit to include it."), "Case was not selected.");
     });
     const resultPath = path.join(dir, `${base}.execution-results.json`);
     const output = path.join(dir, `${base}.results.xlsx`);
@@ -132,7 +152,9 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
 }
 const AttemptFailureLogSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["FAIL", "ERROR"]), reason: z.string().min(1), transient: z.boolean() });
 const ScreenshotSchema = z.object({ attempt: z.literal(RECORDED_ATTEMPT_NUMBERS), status: z.enum(["PASS", "FAIL", "ERROR"]), filename: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/), maskedCategories: z.array(z.enum(screenshotMaskCategories)).optional() });
-const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), passedAfterRetry: z.boolean().optional(), retryCount: z.number().int().nonnegative().optional(), attemptFailureReasons: z.array(AttemptFailureLogSchema).optional(), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
+const ApiValidationCheckSchema = z.object({ key: z.string().min(1), label: z.string().min(1), expected: z.string(), observed: z.string(), passed: z.boolean(), detail: z.string() });
+const ApiValidationResultSchema = z.object({ enabled: z.literal(true), beta: z.literal(true), status: z.enum(["PASSED", "FAILED", "SKIPPED"]), ticketId: z.string().nullable(), ticketSource: z.enum(["network_response", "page_url", "page_dom", "api_correlation", "test_data"]).nullable().optional(), authMode: z.enum(["oauth", "account_session", "none"]).optional(), subdomain: z.string().nullable().optional(), summary: z.string(), guardrailReason: z.string().optional(), checks: z.array(ApiValidationCheckSchema), checkedAt: z.string() });
+const WritebackSchema = z.object({ version: z.literal(1), contract: z.literal("qa-execution-results-v1"), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/), cases: z.array(z.object({ testCaseId: z.string().min(1), sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), status: z.enum(["PASS", "FAIL", "FLAKY", "CANNOT RUN"]), passedAfterRetry: z.boolean().optional(), retryCount: z.number().int().nonnegative().optional(), attemptFailureReasons: z.array(AttemptFailureLogSchema).optional(), apiValidation: ApiValidationResultSchema.optional(), disposition: z.enum(["EXECUTED", "PREFLIGHT_BLOCKED", "CONVERSION_BLOCKED", "PIPELINE_BLOCKED", "NOT_SELECTED", "ALREADY_PASSED"]), actualResult: z.string(), remarks: z.string(), screenshots: z.array(ScreenshotSchema).max(MAX_RECORDED_ATTEMPTS).optional(), screenshotWarnings: z.array(z.string()).optional() })) });
 export async function writeback(original: string, resultFile: string, output: string): Promise<string> {
     if (path.extname(original).toLowerCase() !== ".xlsx" || path.extname(output).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");

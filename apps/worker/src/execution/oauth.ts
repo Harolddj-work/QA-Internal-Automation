@@ -11,7 +11,7 @@ export class MissingZendeskOAuthError extends Error {
 export class MissingZendeskAccountSessionError extends Error {
   constructor() {
     super(
-      "This test case calls a Zendesk API directly and requires a signed-in Zendesk account (not OAuth). Sign in to Zendesk in the workbench and run again.",
+      "This test case calls a Zendesk API directly and requires an active Zendesk Account Sign-In or Zendesk OAuth connection. Connect once in the workbench and run again.",
     );
     this.name = "MissingZendeskAccountSessionError";
   }
@@ -38,14 +38,32 @@ export function isZendeskHost(rawUrl: string): boolean {
 }
 
 /**
- * Returns true only for Zendesk REST API endpoints (`https://*.zendesk.com/api/...`),
- * avoiding injecting OAuth Bearer headers onto Help Center `/hc/...` web forms.
+ * Returns true only for Zendesk REST API endpoints (`https://*.zendesk.com/api/...`,
+ * excluding `/api/oauth/...`), avoiding injecting OAuth Bearer headers onto Help
+ * Center `/hc/...` web forms or OAuth handshake endpoints.
  */
 export function isZendeskApiUrl(rawUrl: string): boolean {
   if (!isZendeskHost(rawUrl)) return false;
   try {
     const parsed = new URL(rawUrl);
-    return parsed.pathname.toLocaleLowerCase().startsWith("/api/");
+    const pathname = parsed.pathname.toLocaleLowerCase();
+    return pathname.startsWith("/api/") && !pathname.startsWith("/api/oauth/");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true for Zendesk OAuth authorization/token URLs (`https://*.zendesk.com/oauth/...`
+ * or `/api/oauth/zendesk...`), preventing OAuth handshake links from being misclassified
+ * as regular UI logins or unauthenticated API calls.
+ */
+export function isZendeskOAuthUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname.toLocaleLowerCase();
+    if (pathname.startsWith("/api/oauth/zendesk")) return true;
+    return isZendeskHost(rawUrl) && (pathname === "/oauth" || pathname.startsWith("/oauth/"));
   } catch {
     return false;
   }
@@ -121,19 +139,55 @@ export function isDirectZendeskApiCase(item: ApiCaseClassificationInput): boolea
   if (hasOAuthPlaceholder(combinedText)) {
     return false;
   }
+  if (item.actions.some((action) => action.type === "navigate" && typeof action.url === "string" && isZendeskOAuthUrl(action.url))) {
+    return false;
+  }
 
   return true;
+}
+
+const LOGIN_PATH_PATTERN = /\/(?:access\/(?:normal|login|unauthenticated|two_factor)|auth\/v2\/login|verification\/|login|signin|sign-in)(?:\/|$|\?)/i;
+
+export function isExplicitLoginUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return LOGIN_PATH_PATTERN.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true if the test case itself explicitly logs in (starts on a login URL
+ * such as `/access/normal` or `/login`, or fills a password field). Such cases
+ * must run in a fresh unauthenticated browser context so an existing saved session
+ * does not redirect past the login form.
+ */
+export function isExplicitLoginCase(item: ApiCaseClassificationInput): boolean {
+  const firstAction = item.actions[0];
+  if (firstAction?.type === "navigate" && typeof firstAction.url === "string" && isExplicitLoginUrl(firstAction.url)) {
+    return true;
+  }
+  return item.actions.some((action) => {
+    if (action.type !== "fill") return false;
+    const hint = `${action.description ?? ""} ${action.sourceStep ?? ""}`;
+    return /\b(?:password|passwd|pwd)\b|#user_password/i.test(hint);
+  });
 }
 
 /**
  * Returns true if the test case should load the QA user's logged-in Zendesk
  * account browser session (`storageState`): either a direct Zendesk API call
- * or an Agent workspace (`/agent/...`) case. Public Help Center forms (`/hc/...`)
- * stay in a fresh anonymous context so end-user fields remain visible.
+ * or an Agent workspace (`/agent/...`) case that does NOT perform its own login.
+ * Public Help Center forms (`/hc/...`) and explicit login flows stay in a fresh
+ * anonymous context.
  */
 export function requiresZendeskAccountSession(item: ApiCaseClassificationInput): boolean {
   if (isDirectZendeskApiCase(item)) {
     return true;
+  }
+  if (isExplicitLoginCase(item)) {
+    return false;
   }
   return item.actions.some(
     (action) => action.type === "navigate" && typeof action.url === "string" && isZendeskAgentUrl(action.url),

@@ -5,7 +5,7 @@ import { QaCaseLibrary } from "@/modules/test-cases/components/qa-case-library";
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
-import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
+import type { ApiValidationResult, LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
 import { indexCaseOutcomes } from "@/modules/test-cases/services/qa-case-certification";
 import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
 import { projectCaseEnvironmentOptions, projectEnvironmentColumns } from "@/modules/projects/services/project-environment-settings";
@@ -24,7 +24,7 @@ export default async function ProjectUploadPage({
   if (!isValidUuid(projectId)) notFound();
 
   const supabase = await createSupabaseServerClient();
-  const [project, cases, membership, snapshot, latestReview, runCertification, environments] = await Promise.all([
+  const [project, cases, membership, snapshot, latestReview, runCertification, environments, recentRuns] = await Promise.all([
     supabase.from("projects").select("name,qa_source_base_url").eq("id", projectId).maybeSingle(),
     supabase
       .from("qa_case_library")
@@ -44,6 +44,13 @@ export default async function ProjectUploadPage({
       .maybeSingle(),
     loadQaCaseCertifications(supabase, projectId),
     supabase.from("qa_project_environments").select(projectEnvironmentColumns).eq("project_id", projectId).order("name"),
+    supabase
+      .from("execution_runs")
+      .select("id")
+      .eq("project_id", projectId)
+      .eq("status", "COMPLETED")
+      .order("completed_at", { ascending: false })
+      .limit(15),
   ]);
   if (project.error || cases.error || membership.error || environments.error) {
     throw new Error("Unable to load the project workbook and test cases.");
@@ -60,6 +67,35 @@ export default async function ProjectUploadPage({
   const initialOutcomes = indexCaseOutcomes(
     !snapshot.error && Array.isArray(snapshot.data) ? snapshot.data as QaReviewCase[] : [],
   );
+
+  // Hydrate latest per-case Beta API validation results from completed qa_jobs
+  const recentRunIds = (!recentRuns.error && Array.isArray(recentRuns.data))
+    ? recentRuns.data.map((r) => String(r.id))
+    : [];
+  if (recentRunIds.length > 0) {
+    const { data: jobRows } = await supabase
+      .from("qa_jobs")
+      .select("run_id,result")
+      .in("run_id", recentRunIds);
+    if (Array.isArray(jobRows)) {
+      const jobByRunId = new Map(jobRows.map((j) => [String(j.run_id), j.result]));
+      for (const runId of recentRunIds) {
+        const resObj = jobByRunId.get(runId) as { cases?: Array<{ caseId?: string; version?: number; apiValidation?: ApiValidationResult }> } | null | undefined;
+        if (!Array.isArray(resObj?.cases)) continue;
+        for (const c of resObj.cases) {
+          if (!c?.caseId || !c.apiValidation?.enabled) continue;
+          const existingOutcome = initialOutcomes[c.caseId];
+          if (
+            existingOutcome
+            && !existingOutcome.apiValidation
+            && (existingOutcome.runId === runId || existingOutcome.version === c.version)
+          ) {
+            existingOutcome.apiValidation = c.apiValidation;
+          }
+        }
+      }
+    }
+  }
 
   return (
     <PageContainer className="space-y-4 pt-3">
