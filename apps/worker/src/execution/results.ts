@@ -1,6 +1,7 @@
 import type { ScreenshotEvidence } from "./screenshots.js";
 import { MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.ts";
 import type { AssertionEvidence } from "../qa/matching.ts";
+import type { conversationTurnLabels, MatchingMethod } from "../qa/contracts.ts";
 import {
     buildFailureEvidence,
     type AttemptLogEntry,
@@ -27,6 +28,19 @@ export interface AttemptFailureLog {
     reason: string;
     transient: boolean;
 }
+export interface ConversationTurnResult {
+    number: number;
+    input: string;
+    expected: string[];
+    actual: string | null;
+    method: MatchingMethod;
+    status: keyof typeof conversationTurnLabels;
+    explanation: string;
+    /** Match / semantic similarity score from 0 to 100 when available. */
+    score?: number | undefined;
+    /** Approved reference answer that matched when multiple references were provided. */
+    matchedAnswer?: string | undefined;
+}
 export interface AttemptResult extends SourceIdentity {
     attempt: AttemptNumber;
     startedAt: string;
@@ -34,6 +48,7 @@ export interface AttemptResult extends SourceIdentity {
     status: StepStatus;
     actions: StepResult[];
     assertions: StepResult[];
+    turns?: ConversationTurnResult[];
     runtime: Record<string, unknown>;
     errors: string[];
     logs?: AttemptLogEntry[];

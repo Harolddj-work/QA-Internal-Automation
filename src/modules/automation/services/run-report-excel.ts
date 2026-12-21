@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import {
+  conversationTurnLabels,
   outcomeLabels,
   outcomeStatuses,
 } from "../../../../apps/worker/src/qa/contracts.ts";
@@ -426,9 +427,16 @@ export async function buildRunReportExcelBuffer(
         .map((assertion) => {
           const lines = [assertion.detail];
           if (assertion.method) {
-            lines.push(`Method: ${assertion.method}`);
+            lines.push(
+              assertion.score !== undefined
+                ? `Method: ${assertion.method} (${assertion.score}%)`
+                : `Method: ${assertion.method}`,
+            );
             lines.push(`Expected: ${assertion.expected || "—"}`);
             lines.push(`Observed: ${assertion.observed || "No observation"}`);
+            if (assertion.explanation && assertion.explanation !== assertion.detail) {
+              lines.push(`Reason: ${assertion.explanation}`);
+            }
           }
           return lines.join("\n");
         })
@@ -452,6 +460,34 @@ export async function buildRunReportExcelBuffer(
       );
       applyOutcomeBadgeStyle(row.getCell(5), attempt.status);
       detailIndex += 1;
+    }
+  }
+
+  if (report.cases.some((item) => item.attempts.some((attempt) => attempt.turns?.length))) {
+    const sheet = workbook.addWorksheet(RUN_REPORT_SHEET_NAMES.turns);
+    const widths = [18, 10, 8, 32, 38, 38, 14, 10, 23, 52];
+    sheet.columns = widths.map((width) => ({ width }));
+    sheet.views = [{ state: "frozen", ySplit: 1 }];
+    addWrappedRow(sheet, ["Test Case ID", "Attempt", "Turn", "Input", "Expected", "Actual", "Method", "Score", "Check result", "Explanation"], widths, {
+      bold: true, fill: HEADER_FILL, fontColor: "FFFFFFFF",
+    });
+    for (const item of report.cases) {
+      for (const attempt of item.attempts) {
+        for (const turn of attempt.turns ?? []) {
+          addWrappedRow(sheet, [
+            item.key,
+            attempt.attempt,
+            turn.number,
+            turn.input,
+            turn.expected.join("\n"),
+            turn.actual ?? "No reply captured",
+            turn.method,
+            turn.score !== undefined ? `${turn.score}%` : "—",
+            conversationTurnLabels[turn.status],
+            turn.explanation,
+          ], widths);
+        }
+      }
     }
   }
 

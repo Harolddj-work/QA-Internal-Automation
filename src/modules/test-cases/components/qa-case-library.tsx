@@ -68,7 +68,22 @@ import {
 import { ValidationPanel } from "@/modules/workbooks/components/validation-panel";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import { CaseTemplateDialog } from "./qa-case-templates";
-import { QaCaseTextField } from "./qa-case-text-field";
+import { QaCaseInputField, QaCaseTextField } from "./qa-case-text-field";
+import {
+  editableChatFields,
+  parseEditableChatDraft,
+  serializeEditableChatDraft,
+  type EditableChatDraft,
+} from "../../../../apps/worker/src/qa/conversation-fields.ts";
+import {
+  conversationTurnLabels,
+  maxApprovedAnswers,
+  maxConversationTurns,
+  type ConversationTurn,
+  type MatchingMethod,
+} from "../../../../apps/worker/src/qa/contracts.ts";
+import { caseUsesEnvironmentVariables } from "../../../../apps/worker/src/qa/project-environment.ts";
+import { buildPlainLanguageCaseSummary } from "@/modules/automation/services/run-report";
 import {
   ZendeskOAuthConnector,
   type ConnectedZendeskOAuth,
@@ -283,10 +298,10 @@ function compactPrepBadge(
   if (item.content.draft) {
     return needsCredentialReview(item.content)
       ? {
-          label: "Review",
-          title: "Draft requires credential review before running.",
-          variant: "gold",
-        }
+        label: "Review",
+        title: "Draft requires credential review before running.",
+        variant: "gold",
+      }
       : { label: "Draft", title: "Draft test case (incomplete).", variant: "muted" };
   }
   if (item.content.skipReason) {
@@ -978,9 +993,9 @@ export function QaCaseLibrary({
           ...(payload.previous ? { previous: payload.previous } : {}),
           ...(!payload.previous && environmentId ? { environmentId } : {}),
           interactionId,
-          ...(!requiresEnvironment && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
-          ...(!requiresEnvironment && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
-          ...(!requiresEnvironment && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
+          ...(!environmentId && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
+          ...(!environmentId && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
+          ...(!environmentId && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
         });
 
         const run = response.run;
@@ -1018,7 +1033,7 @@ export function QaCaseLibrary({
         setActiveTwoFactorChallenge(null);
       }
     },
-    [path, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
+    [path, allowedOrigins, environmentId, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
   );
 
   function startRun(payload: {
@@ -1028,17 +1043,20 @@ export function QaCaseLibrary({
     initiator?: "all" | "selected" | "single";
   }) {
     if (isBusy) return;
-    if (requiresEnvironment) {
-      if (!environmentId && !payload.previous) {
-        setError("Select a project environment before running test cases.");
-        return;
-      }
+    const targetCases = payload.selected
+      ? cases.filter((item) => payload.selected!.includes(item.id))
+      : active.filter((item) => !item.content.draft);
+    const targetUsesEnvironmentVars = targetCases.some(
+      (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
+    );
+    if (environmentId) {
       void executeRunDirect(payload);
       return;
     }
-    const targetCases = payload.selected
-      ? cases.filter((item) => payload.selected!.includes(item.id))
-      : active;
+    if (!payload.previous && targetUsesEnvironmentVars) {
+      setError("Select a project environment before running cases that use environment variables (such as {{BASE_URL}}).");
+      return;
+    }
     const authReq = detectCaseListAuthRequirements(targetCases.map((item) => item.content));
     const needsAccountLogin = authReq.requiresZendeskAccountLogin && !zendeskAccountSession;
     const needsOAuth =
@@ -1372,9 +1390,15 @@ export function QaCaseLibrary({
       </section>
 
       {/* Section B: Dedicated Main Workflow Actions */}
-      {canEdit && requiresEnvironment && (
+      {canEdit && (requiresEnvironment || environments.length > 0) && (
         <div className="space-y-2 rounded-lg border p-4">
-          <Label htmlFor="project-run-environment">Run environment</Label>
+          <div className="space-y-0.5">
+            <Label htmlFor="project-run-environment">Run environment (optional)</Label>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Only required when selected test cases use environment variables such as{" "}
+              <code>{"{{BASE_URL}}"}</code>. Leave unselected to run cases with their literal URLs.
+            </p>
+          </div>
           {environments.length ? (
             <select
               id="project-run-environment"
@@ -1387,12 +1411,12 @@ export function QaCaseLibrary({
                 setError("");
               }}
             >
-              <option value="">Select an environment</option>
+              <option value="">No environment (use case URLs directly)</option>
               {environments.map((environment) => <option key={environment.id} value={environment.id}>{environment.name} ({environment.base_url})</option>)}
             </select>
           ) : (
             <p className="text-sm text-[var(--text-secondary)]">
-              <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> before running cases.
+              <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> to use variables like <code>{"{{BASE_URL}}"}</code>.
             </p>
           )}
         </div>
@@ -1961,14 +1985,14 @@ export function QaCaseLibrary({
                         },
                         ...(canEdit && !item.retired
                           ? [
-                              {
-                                id: "edit",
-                                label: "Edit",
-                                icon: <Pencil className="h-3.5 w-3.5" />,
-                                disabled: isBusy,
-                                onSelect: () => setEditor(item),
-                              },
-                            ]
+                            {
+                              id: "edit",
+                              label: "Edit",
+                              icon: <Pencil className="h-3.5 w-3.5" />,
+                              disabled: isBusy,
+                              onSelect: () => setEditor(item),
+                            },
+                          ]
                           : []),
                         {
                           id: "history",
@@ -1978,33 +2002,33 @@ export function QaCaseLibrary({
                         },
                         ...(canEdit && !item.retired
                           ? [
-                              {
-                                id: "retire",
-                                label: "Retire",
-                                icon: <Archive className="h-3.5 w-3.5" />,
-                                disabled: isBusy,
-                                onSelect: () => {
-                                  setError("");
-                                  setRetirement(item);
-                                },
+                            {
+                              id: "retire",
+                              label: "Retire",
+                              icon: <Archive className="h-3.5 w-3.5" />,
+                              disabled: isBusy,
+                              onSelect: () => {
+                                setError("");
+                                setRetirement(item);
                               },
-                            ]
+                            },
+                          ]
                           : []),
                         ...(canEdit
                           ? [
-                              {
-                                id: "delete",
-                                label: "Delete",
-                                icon: <Trash2 className="h-3.5 w-3.5" />,
-                                disabled: isBusy,
-                                destructive: true,
-                                onSelect: () => {
-                                  setError("");
-                                  setDeleteConfirmText("");
-                                  setDeletionTarget(item);
-                                },
+                            {
+                              id: "delete",
+                              label: "Delete",
+                              icon: <Trash2 className="h-3.5 w-3.5" />,
+                              disabled: isBusy,
+                              destructive: true,
+                              onSelect: () => {
+                                setError("");
+                                setDeleteConfirmText("");
+                                setDeletionTarget(item);
                               },
-                            ]
+                            },
+                          ]
                           : []),
                       ];
 
@@ -2134,7 +2158,7 @@ export function QaCaseLibrary({
       ) : null}
 
       {/* Zendesk OAuth Configuration Card (auto-detected from uploaded workbook or project cases) */}
-      {canEdit && !requiresEnvironment && (projectAuthRequirements.requiresZendeskOAuth || connectedOAuth || manualOAuthKey.trim()) ? (
+      {canEdit && !environmentId && (projectAuthRequirements.requiresZendeskOAuth || connectedOAuth || manualOAuthKey.trim()) ? (
         <Card>
           <CardContent className="space-y-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2813,58 +2837,188 @@ function InlineRunResultsPanel({
           {run.cases.map((item) => {
             const sourceCase = casesById.get(item.caseId);
             const screenshots = workflowScreenshotPreviews(run.runId, item.screenshots);
+            const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
+            const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
             return (
               <details key={item.caseId} className="rounded-lg border p-3.5" open={item.status !== "PASS"}>
                 <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
                   <span>{item.key}</span>
                   <span>·</span>
                   <span>{maskText(item.title)}</span>
+                  {sourceCase?.content.method && (
+                    <Badge variant="muted" className="text-[11px]">
+                      {sourceCase.content.method}
+                    </Badge>
+                  )}
                   {renderCaseOutcomeBadge(item.status)}
                 </summary>
-                <div className="mt-3 space-y-2.5 text-sm">
-                  <dl className="grid gap-3 md:grid-cols-3">
-                    <div>
-                      <dt className="font-medium">Test input</dt>
-                      <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                        {sourceCase?.content.testData
-                          ? maskText(sourceCase.content.testData)
-                          : "No test data supplied."}
-                      </dd>
+                <div className="mt-3 space-y-3 text-sm">
+                  {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
+                    <div
+                      role="note"
+                      className="rounded-md border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]/60 px-3 py-2 text-xs text-[var(--text-primary)]"
+                    >
+                      <span className="font-semibold">Summary:</span>{" "}
+                      {maskText(plainLanguageSummary)}
                     </div>
-                    <div>
-                      <dt className="font-medium">Expected result</dt>
-                      <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                        {sourceCase?.content.expected ? maskText(sourceCase.content.expected) : "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-medium">Actual result</dt>
-                      <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                        {maskText(item.actualResult)}
-                      </dd>
-                    </div>
-                  </dl>
+                  )}
+
+                  {conversationAttempts.length > 0 ? (
+                    <section aria-label="Conversation turn log" className="space-y-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+                        Conversation turn log
+                      </h4>
+                      {conversationAttempts.map((attempt) => (
+                        <div key={attempt.attempt} className="space-y-2">
+                          <p className="text-xs font-medium text-muted-foreground">
+                            Attempt {attempt.attempt}
+                          </p>
+                          {attempt.turns?.map((turn) => (
+                            <article
+                              key={turn.number}
+                              className="space-y-2 rounded-md border border-[var(--border-subtle)] p-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                  Turn {turn.number} · {conversationTurnLabels[turn.status]}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="muted" className="text-[11px]">
+                                    Method: {turn.method}
+                                  </Badge>
+                                  {turn.score !== undefined && (
+                                    <Badge variant="muted" className="tabular-nums text-[11px]">
+                                      Score: {turn.score}%
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="text-[var(--text-primary)]">
+                                {maskText(turn.explanation)}
+                              </p>
+                              <dl className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Input</dt>
+                                  <dd className="whitespace-pre-wrap break-words">
+                                    {maskText(turn.input)}
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Expected</dt>
+                                  <dd>
+                                    <ul className="space-y-0.5">
+                                      {turn.expected.map((answer, idx) => (
+                                        <li key={idx} className="whitespace-pre-wrap break-words">
+                                          {maskText(answer)}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Actual</dt>
+                                  <dd className="whitespace-pre-wrap break-words">
+                                    {turn.actual === null ? "No reply captured" : maskText(turn.actual)}
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Method &amp; Check</dt>
+                                  <dd>
+                                    {turn.method} · {conversationTurnLabels[turn.status]}
+                                    {turn.score !== undefined ? ` (${turn.score}%)` : ""}
+                                  </dd>
+                                </div>
+                              </dl>
+                            </article>
+                          ))}
+                        </div>
+                      ))}
+                    </section>
+                  ) : (
+                    <dl className="grid gap-3 md:grid-cols-3">
+                      <div>
+                        <dt className="font-medium">Test input</dt>
+                        <dd className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {sourceCase?.content.testData
+                            ? maskText(sourceCase.content.testData)
+                            : "No test data supplied."}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium">Expected result</dt>
+                        <dd className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {sourceCase?.content.expected ? maskText(sourceCase.content.expected) : "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium">Actual result</dt>
+                        <dd className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {maskText(item.actualResult)}
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
                   {item.remarks && (
                     <p className="text-xs text-muted-foreground">{maskText(item.remarks)}</p>
                   )}
                   {item.attempts.map((attempt) => (
-                    <section className="rounded border p-3" key={attempt.attempt}>
+                    <section className="space-y-2 rounded border p-3" key={attempt.attempt}>
                       <h4 className="text-xs font-semibold">
                         Attempt {attempt.attempt} · {attempt.status}
                       </h4>
-                      <ul className="mt-1.5 list-inside list-disc space-y-1 text-xs text-muted-foreground">
-                        {attempt.actions.map((action) => (
-                          <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
-                        ))}
-                        {attempt.assertions.map((assertion) => (
-                          <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
-                        ))}
-                        {attempt.errors.map((entry, idx) => (
-                          <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
-                            {maskText(entry)}
-                          </li>
-                        ))}
-                      </ul>
+                      {!attempt.turns?.length && attempt.assertions.length > 0 && (
+                        <ul className="space-y-1.5 text-xs">
+                          {attempt.assertions.map((assertion) => (
+                            <li
+                              key={`check-${assertion.index}`}
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-medium">
+                                  Check #{assertion.index + 1} · {assertion.status}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {assertion.validation?.method && (
+                                    <Badge variant="muted" className="text-[11px]">
+                                      Method: {assertion.validation.method}
+                                    </Badge>
+                                  )}
+                                  {assertion.validation?.score !== undefined && (
+                                    <Badge variant="muted" className="tabular-nums text-[11px]">
+                                      Score: {assertion.validation.score}%
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="mt-1 text-muted-foreground">
+                                {maskText(assertion.validation?.explanation || assertion.detail)}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {(attempt.actions.length > 0 || attempt.errors.length > 0) && (
+                        <details className="text-xs text-muted-foreground">
+                          <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
+                            Technical execution details ({attempt.actions.length} action
+                            {attempt.actions.length === 1 ? "" : "s"}
+                            {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
+                          </summary>
+                          <ul className="mt-1.5 list-inside list-disc space-y-1">
+                            {attempt.actions.map((action) => (
+                              <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
+                            ))}
+                            {attempt.assertions.map((assertion) => (
+                              <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
+                            ))}
+                            {attempt.errors.map((entry, idx) => (
+                              <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
+                                {maskText(entry)}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                       {screenshots.some((shot) => shot.attempt === attempt.attempt) && (
                         <div className="mt-2">
                           <WorkflowScreenshotGallery
@@ -2954,11 +3108,12 @@ function buildMaskedEditorState(initial: QaCaseContent): {
     "loginGroup",
     "skipReason",
   ];
-  const next: QaCaseContent = { ...initial };
+  const next: QaCaseContent = { ...initial, ...editableChatFields(initial) };
+  delete next.conversation;
   const tokenMaps = {} as Record<EditableTextFieldName, Array<{ mask: string; placeholder: string }>>;
 
   for (const field of fields) {
-    const raw = initial[field];
+    const raw = next[field];
     if (typeof raw === "string") {
       const { maskedText, tokenMap } = maskFieldForHiddenEditing(raw);
       (next as unknown as Record<string, unknown>)[field] = maskedText;
@@ -3009,6 +3164,44 @@ function CaseEditor({
   const [tokenMaps, setTokenMaps] = useState(initialEditorState.tokenMaps);
   const [showCredentials, setShowCredentials] = useState(false);
   const [overrides, setOverrides] = useState(Object.entries(baseContent.assertionMethods));
+  const [chatBuilderOpen, setChatBuilderOpen] = useState(() =>
+    Boolean(parseEditableChatDraft(initialEditorState.maskedContent)),
+  );
+
+  const chatDraft = useMemo<EditableChatDraft>(() => {
+    const parsed = parseEditableChatDraft({
+      ...content,
+      assertionMethods: Object.fromEntries(overrides),
+    });
+    if (parsed) return parsed;
+    return {
+      chatUrl: "",
+      otherTestData: content.testData,
+      turns: [{ input: "", method: content.method, answers: [""] }],
+    };
+  }, [content, overrides]);
+
+  function applyChatDraft(nextDraft: EditableChatDraft, clearedTurnOverride?: number) {
+    const serialized = serializeEditableChatDraft(nextDraft);
+    setContent((current) => ({
+      ...current,
+      testData: serialized.testData,
+      steps: serialized.steps,
+      expected: serialized.expected,
+    }));
+    if (clearedTurnOverride !== undefined) {
+      setOverrides((current) =>
+        current.filter(([index]) => index !== String(clearedTurnOverride)),
+      );
+    }
+  }
+
+  function updateChatTurn(turnIndex: number, updater: (turn: ConversationTurn) => ConversationTurn) {
+    const nextTurns = chatDraft.turns.map((turn, idx) =>
+      idx === turnIndex ? updater(turn) : turn,
+    );
+    applyChatDraft({ ...chatDraft, turns: nextTurns }, turnIndex + 1);
+  }
 
   async function handleToggleCredentials() {
     const fields: EditableTextFieldName[] = [
@@ -3229,6 +3422,239 @@ function CaseEditor({
             onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
           />
         ))}
+        <fieldset className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/15 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <legend className="text-sm font-medium">
+                Browser chat turns &amp; per-turn validation methods
+              </legend>
+              <p className="text-xs text-muted-foreground">
+                Build multi-turn chatbot checks with a selectable validation method per turn and up to{" "}
+                {maxApprovedAnswers} approved reference answers for semantic matching. Syncs automatically with Test data, Test steps, and Expected result.
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (!chatBuilderOpen) {
+                  setChatBuilderOpen(true);
+                  if (!parseEditableChatDraft({ ...content, assertionMethods: Object.fromEntries(overrides) })) {
+                    applyChatDraft(chatDraft);
+                  }
+                } else {
+                  setChatBuilderOpen(false);
+                }
+              }}
+            >
+              {chatBuilderOpen ? "Hide Chat Builder" : "Configure Chat Turns"}
+            </Button>
+          </div>
+
+          {chatBuilderOpen && (
+            <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
+              <QaCaseInputField
+                id={`${fieldId}-chat-url`}
+                label="Chat URL (supports {{BASE_URL}}/chat or full https:// URL)"
+                placeholder="https://sandbox.example.test/chat or {{BASE_URL}}/chat"
+                maxLength={1000}
+                value={chatDraft.chatUrl}
+                variables={environmentVariables.filter((variable) => variable.token === "{{BASE_URL}}")}
+                busy={busy}
+                onValueChange={(value) =>
+                  applyChatDraft({ ...chatDraft, chatUrl: value })
+                }
+              />
+
+              <div className="space-y-2.5">
+                {chatDraft.turns.map((turn, turnIndex) => (
+                  <div
+                    key={turnIndex}
+                    className="space-y-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                        Turn {turnIndex + 1}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <input
+                            type="checkbox"
+                            checked={turn.setupTurn === true}
+                            onChange={(event) => {
+                              const setupTurn = event.currentTarget.checked;
+                              updateChatTurn(turnIndex, (current) => ({
+                                ...current,
+                                setupTurn,
+                                ...(setupTurn
+                                  ? { method: "regex" as const, answers: ["\\S+"] }
+                                  : {
+                                      method: current.method === "regex" && current.answers[0] === "\\S+" ? content.method : current.method,
+                                      answers: current.answers[0] === "\\S+" ? [""] : current.answers,
+                                    }),
+                              }));
+                            }}
+                          />
+                          <span>Setup turn (any reply)</span>
+                        </label>
+                        {!turn.setupTurn && (
+                          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>Method</span>
+                            <select
+                              className="rounded border bg-background px-2 py-1 text-xs text-[var(--text-primary)]"
+                              aria-label={`Turn ${turnIndex + 1} validation method`}
+                              value={turn.method}
+                              onChange={(event) => {
+                                const nextMethod = event.target.value as MatchingMethod;
+                                updateChatTurn(turnIndex, (current) => ({
+                                  ...current,
+                                  method: nextMethod,
+                                  answers:
+                                    nextMethod === "semantic"
+                                      ? current.answers.slice(0, maxApprovedAnswers)
+                                      : [current.answers[0] ?? ""],
+                                }));
+                              }}
+                            >
+                              {matchingMethods.map((option) => (
+                                <option key={option} value={option}>
+                                  {option}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                        {chatDraft.turns.length > 1 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              applyChatDraft({
+                                ...chatDraft,
+                                turns: chatDraft.turns.filter((_, idx) => idx !== turnIndex),
+                              })
+                            }
+                          >
+                            Remove
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-medium">User message (Input)</span>
+                      <Input
+                        value={turn.input}
+                        placeholder="e.g. What is the refund period?"
+                        maxLength={500}
+                        onChange={(event) =>
+                          updateChatTurn(turnIndex, (current) => ({
+                            ...current,
+                            input: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+
+                    {turn.setupTurn ? (
+                      <p className="rounded border border-dashed border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 px-2.5 py-1.5 text-xs text-muted-foreground">
+                        Setup turn: verifies the bot returns any non-empty reply and logs Input &amp; Actual before continuing to the next turn.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium">
+                            {turn.method === "semantic"
+                              ? `Approved reference answer(s) (${turn.answers.length}/${maxApprovedAnswers})`
+                              : "Expected bot reply"}
+                          </span>
+                          {turn.method === "semantic" && turn.answers.length < maxApprovedAnswers && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                updateChatTurn(turnIndex, (current) => ({
+                                  ...current,
+                                  answers: [...current.answers, ""],
+                                }))
+                              }
+                            >
+                              <Plus className="h-3 w-3" aria-hidden="true" />
+                              Add Approved Answer
+                            </Button>
+                          )}
+                        </div>
+                        {turn.answers.map((answer, answerIndex) => (
+                          <div key={answerIndex} className="flex items-center gap-2">
+                            <Input
+                              value={answer}
+                              placeholder={
+                                turn.method === "regex"
+                                  ? "e.g. ^Order: QA-\\d{3}$"
+                                  : turn.method === "keyword"
+                                    ? "e.g. received order"
+                                    : "Expected or approved bot reply"
+                              }
+                              maxLength={turn.method === "regex" ? 300 : 500}
+                              aria-label={`Turn ${turnIndex + 1} expected answer ${answerIndex + 1}`}
+                              onChange={(event) =>
+                                updateChatTurn(turnIndex, (current) => ({
+                                  ...current,
+                                  answers: current.answers.map((entry, idx) =>
+                                    idx === answerIndex ? event.target.value : entry,
+                                  ),
+                                }))
+                              }
+                            />
+                            {turn.method === "semantic" && turn.answers.length > 1 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  updateChatTurn(turnIndex, (current) => ({
+                                    ...current,
+                                    answers: current.answers.filter((_, idx) => idx !== answerIndex),
+                                  }))
+                                }
+                              >
+                                Remove
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {chatDraft.turns.length < maxConversationTurns && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    applyChatDraft({
+                      ...chatDraft,
+                      turns: [
+                        ...chatDraft.turns,
+                        { input: "", method: content.method, answers: [""] },
+                      ],
+                    })
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add Chat Turn ({chatDraft.turns.length}/{maxConversationTurns})
+                </Button>
+              )}
+            </div>
+          )}
+        </fieldset>
+
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-sm">
             Default matching method
@@ -3274,7 +3700,7 @@ function CaseEditor({
         <fieldset className="space-y-2 rounded-md border p-3">
           <legend className="px-1 text-sm font-medium">Assertion overrides</legend>
           <p className="text-sm text-muted-foreground">
-            Matching methods apply to text, value, and URL assertions. Visibility and element-state
+            Matching methods apply to text, value, URL assertions, and numbered chat turns. Visibility and element-state
             checks keep their own behavior.
           </p>
           {overrides.map(([index, method], row) => (

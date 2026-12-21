@@ -39,8 +39,9 @@ import {
     type TargetEnvironmentMetadata,
 } from "./evidence.ts";
 import { writeWorkflowProgress } from "../workflow/progress.js";
-import type { QaCaseContent } from "../qa/contracts.ts";
+import { browserChatSetupRequired, type QaCaseContent } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
+import { planTurnResults, runBrowserConversation } from "./browser-conversation.ts";
 import { environmentLoginField, type EnvironmentLogin } from "../qa/project-environment.ts";
 import {
     caseInvolvesLogin,
@@ -55,6 +56,7 @@ import {
 export type InstructionCase = z.infer<typeof InstructionCaseSchema>;
 export interface RunnerOptions {
     origins: ReadonlySet<string>;
+    conversationOrigins?: ReadonlySet<string>;
     timeout: number;
     assertionTimeout: number;
     headless: boolean;
@@ -112,12 +114,15 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
+    const conversation = options.caseValidation?.get(item.testCaseId)?.conversation;
+    const origins = conversation ? options.conversationOrigins ?? options.origins : options.origins;
     if (item.status !== "READY" || item.defaultAssertionApplied !== false || item.verificationRequirements.length || item.unmappableSteps.length || item.clarificationQuestions.length)
         return "Plan is not an unblocked READY instruction.";
-    if (!item.actions.length || !item.assertions.length || item.actions.some(a => !a.sourceStep || !a.mappingSource) || item.assertions.some(a => !a.mappingSource))
+    if (!item.actions.length || (!item.assertions.length && !conversation?.turns.length) || item.actions.some(a => !a.sourceStep || !a.mappingSource) || item.assertions.some(a => !a.mappingSource))
         return "Missing executable actions, assertions or source provenance.";
     if (item.executionProfile.mode !== "browser" || item.executionProfile.conversationTransport !== null)
-        return "Conversation/hybrid adapter is not implemented.";
+        return options.caseValidation && item.executionProfile.conversationTransport !== "webrtc"
+            ? browserChatSetupRequired : "Conversation/hybrid adapter is not implemented.";
     const usesBrowserZendeskApi = item.actions.some(
         (action) => action.type === "navigate" && isZendeskApiUrl(action.url),
     );
@@ -138,7 +143,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         return "Plan requires an unavailable or undeclared execution capability.";
     if (!options.allowRepeat)
         return `Set QA_ALLOW_REPEAT=1 only after authorizing up to ${MAX_ATTEMPTS} total attempts in a test environment.`;
-    if (!options.origins.size)
+    if (!origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
     if (item.actions[0]?.type !== "navigate")
         return "A fresh browser context requires an explicit initial Navigate action; no URL is inferred from preconditions.";
@@ -149,7 +154,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     try {
         for (const action of item.actions)
             if (action.type === "navigate")
-                assertApprovedUrl(action.url, options.origins);
+                assertApprovedUrl(action.url, origins);
     }
     catch {
         return "Invalid or unapproved navigation URL.";
@@ -203,6 +208,7 @@ export async function executeAttempt(
     let blockedNavigation = false;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const origins = validation?.conversation ? options.conversationOrigins ?? options.origins : options.origins;
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
     // Direct Zendesk API-call cases must NOT use OAuth; they authenticate using
@@ -223,13 +229,14 @@ export async function executeAttempt(
         }
     }
     const logCollector = new AttemptLogCollector(sensitiveValues);
+    if (validation?.conversation) result.turns = planTurnResults(validation.conversation, sensitiveValues);
     let activeStepIndex: number | undefined;
     let suppliedTwoFactor = false;
     const twoFactorTimeoutMs = options.twoFactorTimeoutMs ?? DEFAULT_TWO_FACTOR_TIMEOUT_MS;
     const checkPage = () => { options.signal?.throwIfAborted(); if (!page || page.isClosed() || crashed)
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
-        throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), options.origins); };
+        throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
     try {
         if (isDirectApiCase && !effectiveStorageState) {
             throw new MissingZendeskAccountSessionError();
@@ -242,7 +249,7 @@ export async function executeAttempt(
             const request = route.request();
             if (request.isNavigationRequest()) {
                 try {
-                    assertApprovedUrl(request.url(), options.origins);
+                    assertApprovedUrl(request.url(), origins);
                 }
                 catch {
                     blockedNavigation = true;
@@ -258,7 +265,7 @@ export async function executeAttempt(
                     const location = response.headers().location;
                     if (location && response.status() >= 300 && response.status() < 400) {
                         try {
-                            assertApprovedUrl(new URL(location, request.url()).href, options.origins);
+                            assertApprovedUrl(new URL(location, request.url()).href, origins);
                         } catch {
                             blockedNavigation = true;
                             await route.abort();
@@ -419,6 +426,36 @@ export async function executeAttempt(
                 result.errors.push("The verification challenge remained open after submitting the code.");
                 return result;
             }
+        }
+        if (validation?.conversation && result.turns) {
+            await runBrowserConversation(page, validation.conversation, result.turns, {
+                replyTimeout: options.assertionTimeout, sensitiveValues, checkPage, semantic: options.semantic,
+            });
+            for (const turn of result.turns) {
+                if (turn.status === "NOT_RUN") continue;
+                const detail = `Turn ${turn.number}. ${turn.explanation}`;
+                const status = turn.status === "REVIEW" ? "ERROR" : turn.status;
+                result.assertions.push({ index: turn.number - 1, status, detail, evidence: detail, validation: {
+                    method: turn.method,
+                    expected: turn.expected.join("\n"),
+                    observed: turn.actual ?? "",
+                    explanation: turn.explanation,
+                    ...(turn.score !== undefined ? { score: turn.score } : {}),
+                    ...(turn.matchedAnswer ? { matchedAnswer: turn.matchedAnswer } : {}),
+                } });
+                if (status !== "PASS") logCollector.push(status === "ERROR" ? "warn" : "error", "runner", detail, turn.number - 1);
+            }
+            const decisiveTurn = result.turns.find(turn => turn.status === "ERROR")
+                ?? result.turns.find(turn => turn.status === "FAIL")
+                ?? result.turns.find(turn => turn.status === "REVIEW");
+            result.status = decisiveTurn ? decisiveTurn.status === "FAIL" ? "FAIL" : "ERROR" : "PASS";
+            if (decisiveTurn) {
+                const reason = `Turn ${decisiveTurn.number}. ${decisiveTurn.explanation}`;
+                result.failureReason = reason;
+                if (result.status === "ERROR") result.errors.push(reason);
+                if (decisiveTurn.status === "REVIEW") result.runtime.reviewRequired = true;
+            }
+            return result;
         }
         for (const [index, assertion] of item.assertions.entries()) {
             activeStepIndex = index;

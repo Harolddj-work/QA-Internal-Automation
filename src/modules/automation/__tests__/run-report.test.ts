@@ -6,6 +6,7 @@ import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
 import { compareRunResults } from "../services/run-comparison.ts";
 import {
+  buildPlainLanguageCaseSummary,
   buildRunReportModel,
   computeFailureCategoryBreakdown,
   computeRunReportTotals,
@@ -302,6 +303,32 @@ function buildSampleFixtures() {
 }
 
 describe("RPT-01 Run Report Model & Excel Export", () => {
+  it("exports conversational evidence with the attempt, turn, method, score, and failure reason", async () => {
+    const { selection, cases } = buildSampleFixtures();
+    const item = cases[1]!;
+    item.attempts[0]!.turns = [{
+      number: 1, input: "What is the return period?", expected: ["14 days", "Two weeks"],
+      actual: "30 days", method: "semantic", score: 28, status: "FAIL", explanation: "The reply gave the wrong return period.",
+    }];
+    const report = buildRunReportModel({
+      runId: "chat-run", rootRunId: "chat-run", parentRunId: null, projectName: "Test Project",
+      runStatus: "COMPLETED", selection, cases: [item], classifications: {},
+    });
+    assert.match(report.cases[0]!.plainLanguageSummary, /Turn 1 failed \[semantic \(28%\)\]: The reply gave the wrong return period\./);
+    assert.match(
+      buildPlainLanguageCaseSummary({
+        status: "PASS",
+        attempts: [{ turns: [{ number: 1, input: "Hi", expected: ["Hi"], actual: "Hi", method: "exact", status: "PASS", explanation: "Exact match passed." }] }],
+      }),
+      /All 1 conversation turn passed\./,
+    );
+    const workbook = XLSX.read(await buildRunReportExcelBuffer(report), { type: "buffer" });
+    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[RUN_REPORT_SHEET_NAMES.turns]!, { header: 1 });
+    assert.deepEqual(rows[1], [
+      item.key, 1, 1, "What is the return period?", "14 days\nTwo weeks", "30 days", "semantic", "28%", "Failed", "The reply gave the wrong return period.",
+    ]);
+  });
+
   it("1. computes exact totals and pass rate matching case results", () => {
     const { cases } = buildSampleFixtures();
     const totals = computeRunReportTotals(cases);
