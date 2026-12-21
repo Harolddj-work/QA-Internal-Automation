@@ -22,7 +22,7 @@ import {
 import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
-import type { RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
+import { caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -167,15 +167,23 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         if (ordered.length !== selected.length) {
           return problem("Some cases are unavailable. Refresh the case library and select them again.", 409);
         }
-        const { data: environment, error: environmentError } = await auth.supabase.rpc("qa_project_run_environment", {
-          project: projectId,
-          target: environmentId ?? null,
-        });
-        if (environmentError) return problem(environmentError.code === "22023" ? environmentError.message : "Unable to load the project environment.", environmentError.code === "22023" ? 400 : 500);
+        let environment: RunEnvironment | null = null;
+        if (environmentId) {
+          const { data: envData, error: environmentError } = await auth.supabase.rpc("qa_project_run_environment", {
+            project: projectId,
+            target: environmentId,
+          });
+          if (environmentError) return problem(environmentError.code === "22023" ? environmentError.message : "Unable to load the project environment.", environmentError.code === "22023" ? 400 : 500);
+          environment = (envData as RunEnvironment | null) ?? null;
+        } else if (
+          ordered.some((item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content))
+        ) {
+          return problem("Select a project environment before preparing cases that use environment variables (such as {{BASE_URL}}).");
+        }
         const { items: hydratedCases, secretValues } = environment
           ? { items: ordered, secretValues: [] }
           : await hydrateCaseContentsWithVault(projectId, ordered);
-        const rawPreparation = await prepareLibraryCases(hydratedCases, projectId, (environment as RunEnvironment | null) ?? undefined);
+        const rawPreparation = await prepareLibraryCases(hydratedCases, projectId, environment ?? undefined);
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
               ...entry,
@@ -420,6 +428,15 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       }
       if (rpc === "qa_save_case_from_template" && (error.code === "PGRST202" || error.code === "42883")) {
         return problem("Apply the template activity migration before saving cases from a template.", 503);
+      }
+      if (
+        rpc === "qa_enqueue"
+        && !args.target_environment
+        && !args.previous
+        && error.code === "22023"
+        && /Select a project environment before preparing or running cases\./i.test(error.message)
+      ) {
+        return problem("Apply Supabase migration 20261221000001_optional_environment_when_no_variables.sql to run cases without an environment on projects that have environments configured.", 503);
       }
       if (error.code === "23505") return problem("That case ID already exists in this project.", 409);
       if (error.code === "40001") return problem(error.message, 409);

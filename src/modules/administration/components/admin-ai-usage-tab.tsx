@@ -14,14 +14,15 @@ import {
   CardHeader,
   CardTitle,
 } from "@/shared/components/ui/card";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
+import { Combobox } from "@/shared/components/ui/combobox";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   Table,
   TableBody,
   TableCell,
   TableContainer,
+  TableEmptyRow,
   TableHead,
   TableHeader,
   TableRow,
@@ -353,70 +354,68 @@ export function AdminAiUsageTab({
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2">
-        <select
+        <SelectField
           aria-label="Filter by date range"
           value={dateRange}
-          onChange={(e) => {
-            setDateRange(e.target.value as DateRangeFilter);
+          onValueChange={(next) => {
+            setDateRange(next as DateRangeFilter);
             setPage(1);
           }}
-          className={`${nativeSelectClassName} text-xs`}
-        >
-          <option value="all">All dates</option>
-          <option value="7d">Last 7 days</option>
-          <option value="30d">Last 30 days</option>
-        </select>
+          className="w-36 text-xs"
+          options={[
+            { value: "all", label: "All dates" },
+            { value: "7d", label: "Last 7 days" },
+            { value: "30d", label: "Last 30 days" },
+          ]}
+        />
 
-        <select
+        <Combobox
           aria-label="Filter by project"
+          placeholder="All projects"
+          searchPlaceholder="Search projects..."
+          emptyText="No matching projects."
           value={projectFilter}
-          onChange={(e) => {
-            setProjectFilter(e.target.value);
+          onValueChange={(next) => {
+            setProjectFilter(next || "all");
             setPage(1);
           }}
-          className={`${nativeSelectClassName} text-xs`}
-        >
-          <option value="all">All projects</option>
-          {projectOptions.map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
+          className="w-52 text-xs"
+          options={[
+            { value: "all", label: "All projects" },
+            ...projectOptions.map(([id, name]) => ({
+              value: id,
+              label: name,
+            })),
+          ]}
+        />
 
-        <select
+        <SelectField
           aria-label="Filter by activity"
           value={activityFilter}
-          onChange={(e) => {
-            setActivityFilter(e.target.value);
+          onValueChange={(next) => {
+            setActivityFilter(next);
             setPage(1);
           }}
-          className={`${nativeSelectClassName} text-xs`}
-        >
-          <option value="all">All activities</option>
-          {activityOptions.map((act) => (
-            <option key={act} value={act}>
-              {act}
-            </option>
-          ))}
-        </select>
+          className="w-44 text-xs"
+          options={[
+            { value: "all", label: "All activities" },
+            ...activityOptions.map((act) => ({ value: act, label: act })),
+          ]}
+        />
 
-        <select
+        <SelectField
           aria-label="Filter by model"
           value={modelFilter}
-          onChange={(e) => {
-            setModelFilter(e.target.value);
+          onValueChange={(next) => {
+            setModelFilter(next);
             setPage(1);
           }}
-          className={`${nativeSelectClassName} text-xs`}
-        >
-          <option value="all">All models</option>
-          {modelOptions.map((mod) => (
-            <option key={mod} value={mod}>
-              {mod}
-            </option>
-          ))}
-        </select>
+          className="w-40 text-xs"
+          options={[
+            { value: "all", label: "All models" },
+            ...modelOptions.map((mod) => ({ value: mod, label: mod })),
+          ]}
+        />
 
         {isFiltered ? (
           <Button
@@ -576,90 +575,107 @@ export function AdminAiUsageTab({
           </Badge>
         </CardHeader>
         <CardContent className="space-y-4">
-          {visibleEvents.length === 0 ? (
-            <EmptyState
-              icon={<Sparkles className="h-5 w-5" aria-hidden="true" />}
-              title="No AI usage events"
-              description={
-                isFiltered
-                  ? "No usage events match the selected filters."
-                  : "Recorded OpenAI usage events will appear here."
-              }
-            />
-          ) : (
-            <>
-              <TableContainer>
-                <Table aria-label="AI usage events">
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Date (UTC)</TableHead>
-                      <TableHead>Project</TableHead>
-                      <TableHead>Activity</TableHead>
-                      <TableHead>Model</TableHead>
-                      <TableHead className="text-right">Input</TableHead>
-                      <TableHead className="text-right">Output</TableHead>
-                      <TableHead className="text-right">Total</TableHead>
-                      <TableHead className="text-right">Est. Cost</TableHead>
+          <TableContainer>
+            <Table aria-label="AI usage events">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Date (UTC)</TableHead>
+                  <TableHead>Project</TableHead>
+                  <TableHead>Activity</TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead className="text-right">Input</TableHead>
+                  <TableHead className="text-right">Output</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="text-right">Est. Cost</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visibleEvents.length === 0 ? (
+                  <TableEmptyRow
+                    colSpan={8}
+                    icon={<Sparkles className="h-5 w-5" aria-hidden="true" />}
+                    title={isFiltered ? "No results match your filters" : "No AI usage events yet"}
+                    description={
+                      isFiltered
+                        ? "No usage events match the selected filters."
+                        : "Recorded OpenAI usage events will appear here."
+                    }
+                    action={
+                      isFiltered ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setDateRange("all");
+                            setProjectFilter("all");
+                            setActivityFilter("all");
+                            setModelFilter("all");
+                            setPage(1);
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ) : (
+                  visibleEvents.map((row) => (
+                    <TableRow key={row.responseId}>
+                      <TableCell className="whitespace-nowrap text-xs tabular-nums text-[var(--text-secondary)]">
+                        {historyTimestamp(row.createdAt)}
+                      </TableCell>
+                      <TableCell className="max-w-[200px]">
+                        <Link
+                          href={`${APP_ROUTES.projects}/${row.projectId}`}
+                          className="block truncate font-medium text-[var(--link-accent)] hover:text-[var(--link-accent-hover)] hover:underline"
+                          title={row.projectName}
+                        >
+                          {row.projectName}
+                        </Link>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs">
+                        {row.activity}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs text-[var(--text-secondary)]">
+                        {row.model}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
+                        {row.inputTokens.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
+                        {row.outputTokens.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right text-xs font-semibold tabular-nums">
+                        {row.totalTokens.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right text-xs tabular-nums text-[var(--text-secondary)]">
+                        {formatCost(
+                          row.estimatedCostUsd,
+                          row.estimatedCostUsd === null ? 1 : 0,
+                        )}
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleEvents.map((row) => (
-                      <TableRow key={row.responseId}>
-                        <TableCell className="whitespace-nowrap text-xs tabular-nums text-[var(--text-secondary)]">
-                          {historyTimestamp(row.createdAt)}
-                        </TableCell>
-                        <TableCell className="max-w-[200px]">
-                          <Link
-                            href={`${APP_ROUTES.projects}/${row.projectId}`}
-                            className="block truncate font-medium text-[var(--link-accent)] hover:text-[var(--link-accent-hover)] hover:underline"
-                            title={row.projectName}
-                          >
-                            {row.projectName}
-                          </Link>
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">
-                          {row.activity}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap font-mono text-xs text-[var(--text-secondary)]">
-                          {row.model}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
-                          {row.inputTokens.toLocaleString()}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
-                          {row.outputTokens.toLocaleString()}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-right text-xs font-semibold tabular-nums">
-                          {row.totalTokens.toLocaleString()}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-right text-xs tabular-nums text-[var(--text-secondary)]">
-                          {formatCost(
-                            row.estimatedCostUsd,
-                            row.estimatedCostUsd === null ? 1 : 0,
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </TableContainer>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
 
-              {filteredEvents.length > 10 || pageSize !== 10 ? (
-                <Pagination
-                  currentPage={bounds.currentPage}
-                  totalItems={filteredEvents.length}
-                  pageSize={pageSize}
-                  itemLabel="events"
-                  ariaLabel="AI usage events pagination"
-                  onPageChange={setPage}
-                  onPageSizeChange={(nextSize) => {
-                    setPageSize(nextSize);
-                    setPage(1);
-                  }}
-                />
-              ) : null}
-            </>
-          )}
+          {filteredEvents.length > 10 || pageSize !== 10 ? (
+            <Pagination
+              currentPage={bounds.currentPage}
+              totalItems={filteredEvents.length}
+              pageSize={pageSize}
+              itemLabel="events"
+              ariaLabel="AI usage events pagination"
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+            />
+          ) : null}
         </CardContent>
       </Card>
     </div>

@@ -19,7 +19,7 @@ export default async function SettingsPage() {
   const displayedRole = qaRoles.find(role => role === qaRole);
 
   return (
-    <PageContainer className="space-y-8">
+    <PageContainer width="narrow" className="space-y-6">
       <PageHeader
         title="Settings"
         description="Manage your account details, display theme, and password."

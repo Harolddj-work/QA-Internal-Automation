@@ -32,6 +32,7 @@ import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { Progress } from "@/shared/components/ui/progress";
+import { SelectField } from "@/shared/components/ui/select-field";
 import { Skeleton } from "@/shared/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/shared/components/ui/table";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
@@ -39,6 +40,7 @@ import { QaRunCertificationCard } from "@/modules/automation/components/qa-run-c
 import { QaRunPrintReport } from "@/modules/automation/components/qa-run-print-report";
 import { emptyComparisonMessage } from "@/modules/automation/services/run-comparison";
 import {
+  buildPlainLanguageCaseSummary,
   buildRunReportModel,
   formatReportDuration,
   formatReportTimestampUtc,
@@ -66,7 +68,7 @@ import {
   type QaResultCase,
   type QaRun,
 } from "@/modules/reviews/services/qa-workflow";
-import type { OutcomeStatus } from "../../../../apps/worker/src/qa/contracts";
+import { conversationTurnLabels, type OutcomeStatus } from "../../../../apps/worker/src/qa/contracts";
 
 type StatusFilterValue = "ALL" | OutcomeStatus;
 
@@ -150,6 +152,7 @@ export function QaRunDetails({
   const [casePage, setCasePage] = useState(1);
   const [casePageSize, setCasePageSize] = useState(10);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [highlightedCaseId, setHighlightedCaseId] = useState<string | null>(null);
   const lastHandledHashRef = useRef<string>("");
 
@@ -239,6 +242,7 @@ export function QaRunDetails({
         next.add(target.caseId);
         return next;
       });
+      setSelectedCaseId(target.caseId);
       setHighlightedCaseId(target.caseId);
 
       window.requestAnimationFrame(() => {
@@ -326,6 +330,15 @@ export function QaRunDetails({
     caseBounds.currentPage,
     casePageSize,
   );
+
+  const activeDesktopCase = useMemo(() => {
+    if (paginatedCases.length === 0) return null;
+    if (selectedCaseId) {
+      const found = paginatedCases.find((item) => item.caseId === selectedCaseId);
+      if (found) return found;
+    }
+    return paginatedCases[0] ?? null;
+  }, [paginatedCases, selectedCaseId]);
 
   const toggleCase = useCallback((caseId: string) => {
     setExpandedIds((current) => {
@@ -790,8 +803,9 @@ export function QaRunDetails({
         />
       )}
 
-      {/* Failure Evidence Coverage Summary (DEF-01B) */}
+      {/* Paired Evidence Coverage & Failure Classification Summary */}
       {run.result && (
+        <div className="grid gap-4 xl:grid-cols-2">
         <Card>
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 pb-3">
             <div className="space-y-0.5">
@@ -869,10 +883,7 @@ export function QaRunDetails({
             </CardContent>
           ) : null}
         </Card>
-      )}
 
-      {/* Failures by Category Summary & Filter */}
-      {run.result && (
         <Card>
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 pb-3">
             <div className="space-y-0.5">
@@ -906,7 +917,7 @@ export function QaRunDetails({
                 aria-label={`Failure classification progress: ${classificationSummary.classifiedCount} of ${classificationSummary.totalFailures} classified`}
               />
               <div
-                className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7"
+                className="grid grid-cols-2 gap-2 sm:grid-cols-4"
                 role="group"
                 aria-label="Filter failures by classification category"
               >
@@ -924,7 +935,7 @@ export function QaRunDetails({
                       }}
                       aria-pressed={isActive}
                       className={cn(
-                        "rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                        "rounded-lg border px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
                         isActive
                           ? "border-[var(--primary)] bg-[var(--primary)]/12"
                           : "border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--primary)]/50",
@@ -933,7 +944,7 @@ export function QaRunDetails({
                       <span className="block truncate text-[11px] font-medium text-[var(--text-secondary)]">
                         {category}
                       </span>
-                      <span className="mt-0.5 block text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                      <span className="mt-0.5 block text-base font-semibold tabular-nums text-[var(--text-primary)]">
                         {count}
                       </span>
                     </button>
@@ -951,7 +962,7 @@ export function QaRunDetails({
                   }}
                   aria-pressed={categoryFilter === UNCLASSIFIED_CATEGORY}
                   className={cn(
-                    "rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                    "rounded-lg border px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
                     categoryFilter === UNCLASSIFIED_CATEGORY
                       ? "border-[var(--primary)] bg-[var(--primary)]/12"
                       : classificationSummary.unclassifiedCount > 0
@@ -962,7 +973,7 @@ export function QaRunDetails({
                   <span className="block truncate text-[11px] font-medium text-[var(--text-secondary)]">
                     {UNCLASSIFIED_CATEGORY}
                   </span>
-                  <span className="mt-0.5 block text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                  <span className="mt-0.5 block text-base font-semibold tabular-nums text-[var(--text-primary)]">
                     {classificationSummary.unclassifiedCount}
                   </span>
                 </button>
@@ -970,6 +981,7 @@ export function QaRunDetails({
             </CardContent>
           ) : null}
         </Card>
+        </div>
       )}
 
       {/* Case Results Section with Status Filters & Expand/Collapse All */}
@@ -1047,7 +1059,7 @@ export function QaRunDetails({
               </div>
 
               {filteredCases.length > 0 && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 xl:hidden">
                   <Button
                     type="button"
                     variant="outline"
@@ -1096,48 +1108,178 @@ export function QaRunDetails({
               }
             />
           ) : (
-            <div className="space-y-2.5">
-              {paginatedCases.map((item) => (
-                <ResultCase
-                  key={item.caseId}
-                  item={item}
-                  runId={runId}
-                  expanded={expandedIds.has(item.caseId)}
-                  highlighted={highlightedCaseId === item.caseId}
-                  onToggle={() => toggleCase(item.caseId)}
-                  editUrl={
-                    canRun && item.status === "BLOCKED"
-                      ? `/projects/${projectId}/cases?edit=${item.caseId}`
-                      : undefined
-                  }
-                  input={snapshots.get(item.caseId)?.testData ?? ""}
-                  expected={snapshots.get(item.caseId)?.expected ?? ""}
-                  category={run.classifications[item.caseId]}
-                  onClassify={
-                    canClassify
-                      ? (category) =>
-                          void act(async () => {
-                            await qaRequest(url, {
-                              action: "classify",
-                              caseId: item.caseId,
-                              category,
-                            });
-                            setRun(
-                              (current) =>
-                                current && {
-                                  ...current,
-                                  classifications: {
-                                    ...current.classifications,
-                                    [item.caseId]: category,
+            <>
+              {/* Desktop Master-Detail Inspector (xl+) */}
+              <div className="hidden xl:grid xl:grid-cols-[minmax(320px,390px)_minmax(0,1fr)] xl:items-start xl:gap-4">
+                <div
+                  role="listbox"
+                  aria-label="Test case results list"
+                  className="qa-scrollbar max-h-[calc(100dvh-13rem)] space-y-1.5 overflow-y-auto pr-1"
+                >
+                  {paginatedCases.map((item) => {
+                    const isSelected = activeDesktopCase?.caseId === item.caseId;
+                    const itemCategory = run.classifications[item.caseId];
+                    const shotCount = workflowScreenshotPreviews(runId, item.screenshots).length;
+                    return (
+                      <button
+                        key={item.caseId}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedCaseId(item.caseId)}
+                        className={cn(
+                          "flex w-full flex-col gap-1.5 rounded-lg border border-l-4 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                          outcomeRowBorder(item.status),
+                          isSelected
+                            ? "border-[var(--primary)] bg-[var(--primary)]/10 shadow-xs"
+                            : "border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:bg-[var(--surface-secondary)]/50",
+                          highlightedCaseId === item.caseId && "ring-2 ring-[var(--gold-primary)]/80",
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="shrink-0 text-xs font-semibold text-[var(--text-primary)]">
+                              {item.key}
+                            </span>
+                            <Badge variant="muted" className="shrink-0 px-1.5 py-0 text-[10px]">
+                              v{item.version}
+                            </Badge>
+                          </div>
+                          <StatusBadge status={outcomeToBadgeStatus(item.status)} />
+                        </div>
+                        <p className="line-clamp-2 text-xs text-[var(--text-primary)]">
+                          {item.title}
+                        </p>
+                        {(itemCategory || shotCount > 0 || item.passedAfterRetry) && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {itemCategory ? (
+                              <Badge variant="gold" className="px-1.5 py-0 text-[10px]">
+                                {itemCategory}
+                              </Badge>
+                            ) : null}
+                            {item.passedAfterRetry ? (
+                              <Badge variant="gold" className="px-1.5 py-0 text-[10px]">
+                                Retry pass
+                              </Badge>
+                            ) : null}
+                            {shotCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                                <Camera className="h-3 w-3" aria-hidden="true" />
+                                <span className="tabular-nums">{shotCount}</span>
+                              </span>
+                            ) : null}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeDesktopCase ? (
+                  <div className="qa-scrollbar sticky top-3 max-h-[calc(100dvh-13rem)] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)]">
+                    <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/95 px-4 py-3 backdrop-blur-sm">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {activeDesktopCase.key}
+                        </span>
+                        <span className="min-w-0 truncate text-sm text-[var(--text-primary)]">
+                          {activeDesktopCase.title}
+                        </span>
+                        <Badge variant="muted" className="shrink-0 text-[11px]">
+                          v{activeDesktopCase.version}
+                        </Badge>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {run.classifications[activeDesktopCase.caseId] ? (
+                          <Badge variant="gold" className="text-[11px]">
+                            {run.classifications[activeDesktopCase.caseId]}
+                          </Badge>
+                        ) : null}
+                        <StatusBadge status={outcomeToBadgeStatus(activeDesktopCase.status)} />
+                      </div>
+                    </div>
+                    <ResultCaseBody
+                      item={activeDesktopCase}
+                      runId={runId}
+                      editUrl={
+                        canRun && activeDesktopCase.status === "BLOCKED"
+                          ? `/projects/${projectId}/cases?edit=${activeDesktopCase.caseId}`
+                          : undefined
+                      }
+                      input={snapshots.get(activeDesktopCase.caseId)?.testData ?? ""}
+                      expected={snapshots.get(activeDesktopCase.caseId)?.expected ?? ""}
+                      category={run.classifications[activeDesktopCase.caseId]}
+                      onClassify={
+                        canClassify
+                          ? (category) =>
+                              void act(async () => {
+                                await qaRequest(url, {
+                                  action: "classify",
+                                  caseId: activeDesktopCase.caseId,
+                                  category,
+                                });
+                                setRun(
+                                  (current) =>
+                                    current && {
+                                      ...current,
+                                      classifications: {
+                                        ...current.classifications,
+                                        [activeDesktopCase.caseId]: category,
+                                      },
+                                    },
+                                );
+                              })
+                          : undefined
+                      }
+                    />
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Tablet/Mobile Accordion View (< xl) */}
+              <div className="space-y-2.5 xl:hidden">
+                {paginatedCases.map((item) => (
+                  <ResultCase
+                    key={item.caseId}
+                    item={item}
+                    runId={runId}
+                    expanded={expandedIds.has(item.caseId)}
+                    highlighted={highlightedCaseId === item.caseId}
+                    onToggle={() => toggleCase(item.caseId)}
+                    editUrl={
+                      canRun && item.status === "BLOCKED"
+                        ? `/projects/${projectId}/cases?edit=${item.caseId}`
+                        : undefined
+                    }
+                    input={snapshots.get(item.caseId)?.testData ?? ""}
+                    expected={snapshots.get(item.caseId)?.expected ?? ""}
+                    category={run.classifications[item.caseId]}
+                    onClassify={
+                      canClassify
+                        ? (category) =>
+                            void act(async () => {
+                              await qaRequest(url, {
+                                action: "classify",
+                                caseId: item.caseId,
+                                category,
+                              });
+                              setRun(
+                                (current) =>
+                                  current && {
+                                    ...current,
+                                    classifications: {
+                                      ...current.classifications,
+                                      [item.caseId]: category,
+                                    },
                                   },
-                                },
-                            );
-                          })
-                      : undefined
-                  }
-                />
-              ))}
-            </div>
+                              );
+                            })
+                        : undefined
+                    }
+                  />
+                ))}
+              </div>
+            </>
           )}
 
           {filteredCases.length > 10 || casePageSize !== 10 ? (
@@ -1245,29 +1387,12 @@ function ResultCase({
   onClassify?: ((value: string) => void) | undefined;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
+  const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
+  const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
   const passedAfterRetry =
     item.passedAfterRetry === true
     || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
   const passingAttempt = passedAfterRetry ? item.attempts.at(-1)?.attempt : undefined;
-  const failedAttemptLogs =
-    item.attemptFailureReasons && item.attemptFailureReasons.length > 0
-      ? item.attemptFailureReasons
-      : item.attempts
-          .filter((attempt) => attempt.status !== "PASS")
-          .map((attempt) => ({
-            attempt: attempt.attempt,
-            status: attempt.status as "FAIL" | "ERROR",
-            reason:
-              attempt.failureReason
-              || attempt.errors.join(" | ")
-              || [...attempt.actions, ...attempt.assertions]
-                  .filter((step) => step.status !== "PASS")
-                  .map((step) => step.detail)
-                  .join(" | ")
-              || "Attempt failed without additional details.",
-            transient:
-              attempt.transientError === true || attempt.runtime?.transientError === true,
-          }));
 
   return (
     <div
@@ -1332,8 +1457,214 @@ function ResultCase({
       </button>
 
       {expanded && (
-        <div className="space-y-4 border-t border-[var(--border-subtle)] px-4 py-4 text-sm">
-          <dl className="grid gap-3 md:grid-cols-3">
+        <ResultCaseBody
+          item={item}
+          runId={runId}
+          input={input}
+          expected={expected}
+          category={category}
+          editUrl={editUrl}
+          onClassify={onClassify}
+          borderedTop
+        />
+      )}
+    </div>
+  );
+}
+
+function ResultCaseBody({
+  item,
+  runId,
+  input,
+  expected,
+  category,
+  editUrl,
+  onClassify,
+  borderedTop = false,
+}: {
+  item: QaResultCase;
+  runId: string;
+  input: string;
+  expected: string;
+  category?: string | undefined;
+  editUrl?: string | undefined;
+  onClassify?: ((value: string) => void) | undefined;
+  borderedTop?: boolean;
+}) {
+  const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
+  const passedAfterRetry =
+    item.passedAfterRetry === true
+    || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
+  const failedAttemptLogs =
+    item.attemptFailureReasons && item.attemptFailureReasons.length > 0
+      ? item.attemptFailureReasons
+      : item.attempts
+          .filter((attempt) => attempt.status !== "PASS")
+          .map((attempt) => ({
+            attempt: attempt.attempt,
+            status: attempt.status as "FAIL" | "ERROR",
+            reason:
+              attempt.failureReason
+              || attempt.errors.join(" | ")
+              || [...attempt.actions, ...attempt.assertions]
+                  .filter((step) => step.status !== "PASS")
+                  .map((step) => step.detail)
+                  .join(" | ")
+              || "Attempt failed without additional details.",
+            transient:
+              attempt.transientError === true || attempt.runtime?.transientError === true,
+          }));
+
+  return (
+    <div
+      className={cn(
+        "space-y-4 px-4 py-4 text-sm",
+        borderedTop && "border-t border-[var(--border-subtle)]",
+      )}
+    >
+      {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
+        <div
+          role="note"
+          aria-label="Plain-language failure summary"
+          className={cn(
+            "rounded-lg border px-3.5 py-2.5 text-sm",
+            item.status === "FAIL" || item.status === "ERROR"
+              ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]"
+              : "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[var(--text-primary)]",
+          )}
+        >
+          <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+            {item.status === "BLOCKED"
+              ? "Why review or clarification is needed"
+              : item.status === "FLAKY"
+                ? "Why an attempt failed before passing"
+                : "Why this test failed"}
+          </p>
+          <p className="mt-1 font-medium text-[var(--text-primary)]">
+            {formatCredentialsForDisplay(plainLanguageSummary)}
+          </p>
+        </div>
+      )}
+
+      {conversationAttempts.length > 0 ? (
+        <section aria-label="Conversation turn log" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+              Conversation turn log
+            </h3>
+            <span className="text-xs text-[var(--text-secondary)]">
+              Plain-language turn-by-turn validation results
+            </span>
+          </div>
+          {conversationAttempts.map((attempt) => (
+            <section key={attempt.attempt} className="space-y-2.5" aria-label={`Attempt ${attempt.attempt}`}>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                Attempt {attempt.attempt}
+              </h4>
+              {attempt.turns?.map((turn) => {
+                const turnTone =
+                  turn.status === "PASS"
+                    ? "border-l-[var(--status-pass-fg)] bg-[var(--surface-primary)]"
+                    : turn.status === "FAIL" || turn.status === "ERROR"
+                      ? "border-l-[var(--status-fail-fg)] bg-[var(--status-fail-bg)]/35"
+                      : turn.status === "REVIEW"
+                        ? "border-l-[var(--status-flaky-fg)] bg-[var(--status-flaky-bg)]/45"
+                        : "border-l-[var(--border-subtle)] bg-[var(--surface-secondary)]/20";
+                return (
+                  <article
+                    key={turn.number}
+                    className={cn(
+                      "space-y-2.5 rounded-md border border-l-4 border-[var(--border-subtle)] p-3",
+                      turnTone,
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h5 className="font-semibold text-[var(--text-primary)]">
+                        Turn {turn.number} · {conversationTurnLabels[turn.status]}
+                      </h5>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="muted" className="text-[11px]">
+                          Method: {turn.method}
+                        </Badge>
+                        {turn.score !== undefined && (
+                          <Badge variant="muted" className="tabular-nums text-[11px]">
+                            Score: {turn.score}%
+                          </Badge>
+                        )}
+                        <Badge
+                          variant={
+                            turn.status === "PASS"
+                              ? "emerald"
+                              : turn.status === "REVIEW"
+                                ? "gold"
+                                : "muted"
+                          }
+                          className={cn(
+                            "text-[11px]",
+                            (turn.status === "FAIL" || turn.status === "ERROR") &&
+                              "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]",
+                          )}
+                        >
+                          {conversationTurnLabels[turn.status]}
+                        </Badge>
+                      </div>
+                    </div>
+                    <p className="text-sm text-[var(--text-primary)]">
+                      {formatCredentialsForDisplay(turn.explanation)}
+                    </p>
+                    <dl className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                      <div className="min-w-0 rounded border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-2.5">
+                        <dt className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">Input</dt>
+                        <dd className="mt-1 whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                          {formatCredentialsForDisplay(turn.input)}
+                        </dd>
+                      </div>
+                      <div className="min-w-0 rounded border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-2.5">
+                        <dt className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                          Expected{turn.expected.length > 1 ? ` (${turn.expected.length} approved)` : ""}
+                        </dt>
+                        <dd className="mt-1">
+                          <ul className="space-y-1 text-[var(--text-primary)]">
+                            {turn.expected.map((answer, index) => {
+                              const isMatched = Boolean(turn.matchedAnswer && turn.matchedAnswer === answer && turn.expected.length > 1);
+                              return (
+                                <li key={index} className="whitespace-pre-wrap break-words">
+                                  {formatCredentialsForDisplay(answer)}
+                                  {isMatched ? (
+                                    <span className="ml-1.5 inline-block rounded bg-[var(--status-pass-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-pass-fg)]">
+                                      Matched
+                                    </span>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </dd>
+                      </div>
+                      <div className="min-w-0 rounded border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-2.5">
+                        <dt className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">Actual</dt>
+                        <dd className="mt-1 whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                          {turn.actual === null ? "No reply captured" : formatCredentialsForDisplay(turn.actual)}
+                        </dd>
+                      </div>
+                      <div className="min-w-0 rounded border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-2.5">
+                        <dt className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">Check &amp; Method</dt>
+                        <dd className="mt-1 space-y-1 text-[var(--text-primary)]">
+                          <div>{turn.method}</div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            {conversationTurnLabels[turn.status]}
+                            {turn.score !== undefined ? ` · ${turn.score}%` : ""}
+                          </div>
+                        </dd>
+                      </div>
+                    </dl>
+                  </article>
+                );
+              })}
+            </section>
+          ))}
+        </section>
+      ) : <dl className="grid gap-3 md:grid-cols-3">
             <div className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
               <dt className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                 Test Input
@@ -1358,7 +1689,7 @@ function ResultCase({
                 {formatCredentialsForDisplay(item.actualResult)}
               </dd>
             </div>
-          </dl>
+          </dl>}
 
           {item.remarks && (
             <p className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 px-3 py-2 text-xs text-[var(--text-secondary)]">
@@ -1590,23 +1921,20 @@ function ResultCase({
             {item.status !== "PASS" &&
               item.status !== "SKIPPED" &&
               (onClassify ? (
-                <label className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
                   <span>Failure classification</span>
-                  <select
-                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  <SelectField
+                    aria-label={`Failure classification for ${item.key}`}
                     value={category ?? ""}
-                    onChange={(event) => onClassify(event.target.value)}
-                  >
-                    <option value="" disabled>
-                      Select category
-                    </option>
-                    {failureCategories.map((option) => (
-                      <option key={option} value={option}>
-                        {option}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    onValueChange={onClassify}
+                    placeholder="Select category"
+                    className="h-8 w-44 text-xs"
+                    options={failureCategories.map((option) => ({
+                      value: option,
+                      label: option,
+                    }))}
+                  />
+                </div>
               ) : (
                 category && (
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -1653,37 +1981,108 @@ function ResultCase({
                   </p>
                 )}
 
-                {(attempt.actions.length > 0 ||
-                  attempt.assertions.length > 0 ||
-                  attempt.errors.length > 0) && (
-                  <ul className="list-inside list-disc space-y-1 text-xs text-[var(--text-primary)]">
-                    {attempt.actions.map((action) => (
-                      <li key={`action-${action.index}`}>{action.detail}</li>
-                    ))}
-                    {attempt.assertions.map((assertion) => (
-                      <li key={`assertion-${assertion.index}`}>
-                        {assertion.detail}
-                        {assertion.validation && (
-                          <dl className="ml-5 mt-1 space-y-0.5 text-[11px] text-[var(--text-secondary)]">
-                            <div>Method: {assertion.validation.method}</div>
-                            <div>Expected: {assertion.validation.expected}</div>
-                            <div>
-                              Observed:{" "}
-                              {assertion.validation.observed || "No observation"}
+                {!attempt.turns?.length && attempt.assertions.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                      Validation Checks ({attempt.assertions.length})
+                    </p>
+                    <ul className="space-y-2">
+                      {attempt.assertions.map((assertion) => (
+                        <li
+                          key={`assertion-${assertion.index}`}
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-[var(--text-primary)]">
+                              Check #{assertion.index + 1} · {assertion.status === "PASS" ? "Passed" : assertion.status === "FAIL" ? "Failed" : "Error"}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {assertion.validation?.method && (
+                                <Badge variant="muted" className="text-[11px]">
+                                  Method: {assertion.validation.method}
+                                </Badge>
+                              )}
+                              {assertion.validation?.score !== undefined && (
+                                <Badge variant="muted" className="tabular-nums text-[11px]">
+                                  Score: {assertion.validation.score}%
+                                </Badge>
+                              )}
                             </div>
-                          </dl>
-                        )}
-                      </li>
-                    ))}
-                    {attempt.errors.map((entry, index) => (
-                      <li
-                        key={`error-${index}`}
-                        className="text-[var(--status-fail-fg)]"
-                      >
-                        {entry}
-                      </li>
-                    ))}
-                  </ul>
+                          </div>
+                          <p className="mt-1 text-[var(--text-primary)]">
+                            {formatCredentialsForDisplay(assertion.validation?.explanation || assertion.detail)}
+                          </p>
+                          {assertion.validation && (
+                            <dl className="mt-2 grid gap-2 text-[11px] text-[var(--text-secondary)] sm:grid-cols-2">
+                              <div className="min-w-0">
+                                <dt className="font-semibold">Expected</dt>
+                                <dd className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                                  {formatCredentialsForDisplay(assertion.validation.expected)}
+                                </dd>
+                              </div>
+                              <div className="min-w-0">
+                                <dt className="font-semibold">Observed</dt>
+                                <dd className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                                  {assertion.validation.observed
+                                    ? formatCredentialsForDisplay(assertion.validation.observed)
+                                    : "No observation"}
+                                </dd>
+                              </div>
+                            </dl>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(attempt.actions.length > 0 ||
+                  attempt.errors.length > 0 ||
+                  (attempt.turns?.length && attempt.assertions.length > 0)) && (
+                  <details className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)]">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)]/30 hover:text-[var(--text-primary)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                        Technical execution details ({attempt.actions.length} action{attempt.actions.length === 1 ? "" : "s"}
+                        {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
+                      </span>
+                    </summary>
+                    <div className="border-t border-[var(--border-subtle)] px-3 py-2">
+                      <ul className="list-inside list-disc space-y-1 text-xs text-[var(--text-primary)]">
+                        {attempt.actions.map((action) => (
+                          <li key={`action-${action.index}`}>{formatCredentialsForDisplay(action.detail)}</li>
+                        ))}
+                        {attempt.assertions.map((assertion) => (
+                          <li key={`tech-assertion-${assertion.index}`}>
+                            {formatCredentialsForDisplay(assertion.detail)}
+                            {assertion.validation && (
+                              <dl className="ml-5 mt-1 space-y-0.5 text-[11px] text-[var(--text-secondary)]">
+                                <div>
+                                  Method: {assertion.validation.method}
+                                  {assertion.validation.score !== undefined ? ` (${assertion.validation.score}%)` : ""}
+                                </div>
+                                <div>Expected: {formatCredentialsForDisplay(assertion.validation.expected)}</div>
+                                <div>
+                                  Observed:{" "}
+                                  {assertion.validation.observed
+                                    ? formatCredentialsForDisplay(assertion.validation.observed)
+                                    : "No observation"}
+                                </div>
+                              </dl>
+                            )}
+                          </li>
+                        ))}
+                        {attempt.errors.map((entry, index) => (
+                          <li
+                            key={`error-${index}`}
+                            className="text-[var(--status-fail-fg)]"
+                          >
+                            {formatCredentialsForDisplay(entry)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </details>
                 )}
 
                 {attemptShots.length > 0 && (
@@ -1707,7 +2106,5 @@ function ResultCase({
             </p>
           )}
         </div>
-      )}
-    </div>
   );
 }

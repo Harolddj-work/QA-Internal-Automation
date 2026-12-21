@@ -52,6 +52,16 @@ export function normalizeEnvironmentBaseUrl(value: string): string | null {
 const caseFields = ["steps", "testData", "expected", "precondition"] as const;
 const absoluteUrl = /https?:\/\/[^\s"'<>`)\]},]+/gi;
 const oauthVariable = /\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY)\s*\}\}/i;
+const environmentVariablePattern = /\{\{\s*(?:BASE_URL|TICKET_FORM_[A-Z0-9_]+|ENV_USERNAME|ENV_PASSWORD)\s*\}\}/i;
+
+export function caseUsesEnvironmentVariables(
+    content: Pick<QaCaseContent, "steps" | "testData" | "expected" | "precondition" | "conversation">,
+): boolean {
+    if (content.conversation?.url && environmentVariablePattern.test(content.conversation.url)) {
+        return true;
+    }
+    return caseFields.some((field) => environmentVariablePattern.test(content[field] ?? ""));
+}
 
 function resolveUrl(value: string, environment: RunEnvironment, oldForms: ReadonlyMap<string, string>): string {
     const trailing = value.match(/[.;]+$/)?.[0] ?? "";
@@ -116,6 +126,15 @@ export function applyProjectEnvironment(content: QaCaseContent, environment: Run
         if (oauthVariable.test(resolved[field]) && environment.auth_mode !== "zendesk_oauth") {
             throw new ProjectEnvironmentError("Set the selected environment's authentication to Zendesk OAuth and enter its access token.");
         }
+    }
+    if (content.conversation) {
+        const url = content.conversation.url;
+        resolved.conversation = {
+            ...content.conversation,
+            url: url.startsWith("{{BASE_URL}}")
+                ? environment.base_url + url.slice("{{BASE_URL}}".length)
+                : resolveUrl(url, environment, oldForms),
+        };
     }
     return resolved;
 }

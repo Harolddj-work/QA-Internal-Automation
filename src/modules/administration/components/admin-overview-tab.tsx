@@ -210,7 +210,7 @@ export function AdminOverviewTab({
         : usd.format(aiOverview.estimatedCostUsd);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {usersError ? (
         <Alert variant="destructive">
           <AlertTriangle className="h-4 w-4" aria-hidden="true" />
@@ -218,81 +218,71 @@ export function AdminOverviewTab({
         </Alert>
       ) : null}
 
-      {/* KPI Row */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs font-medium text-[var(--text-muted)]">
-              Total Users
-            </p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-              {usersLoading ? "—" : totalUsers.toLocaleString()}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-              {projectsCount !== null
-                ? `${projectsCount.toLocaleString()} projects`
-                : "Directory total"}
-            </p>
-          </CardContent>
-        </Card>
+      {/* Unified High-Density KPI Strip */}
+      <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--card-shadow)] lg:grid-cols-5 lg:divide-x lg:divide-y-0">
+        <div className="px-4 py-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Total Users
+          </p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+            {usersLoading ? "—" : totalUsers.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+            {projectsCount !== null
+              ? `${projectsCount.toLocaleString()} projects`
+              : "Directory total"}
+          </p>
+        </div>
 
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs font-medium text-[var(--text-muted)]">
-              Active Users
-            </p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--status-pass-fg)]">
-              {usersLoading ? "—" : activeUsers.toLocaleString()}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-              {inactiveUsers} inactive
-            </p>
-          </CardContent>
-        </Card>
+        <div className="border-l border-[var(--border-subtle)] px-4 py-3 lg:border-l-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Active Users
+          </p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--status-pass-fg)]">
+            {usersLoading ? "—" : activeUsers.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+            {inactiveUsers} inactive
+          </p>
+        </div>
 
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs font-medium text-[var(--text-muted)]">
-              Pending Invites
-            </p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--gold-primary)]">
-              {usersLoading ? "—" : pendingInvites.toLocaleString()}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-              Awaiting setup or email
-            </p>
-          </CardContent>
-        </Card>
+        <div className="px-4 py-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Pending Invites
+          </p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--gold-primary)]">
+            {usersLoading ? "—" : pendingInvites.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+            Awaiting setup or email
+          </p>
+        </div>
 
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs font-medium text-[var(--text-muted)]">
-              OpenAI Tokens
-            </p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-              {aiOverview.loadError
-                ? "Unavailable"
-                : aiOverview.totalTokens.toLocaleString()}
-            </p>
-            <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
-              {aiOverview.requests.toLocaleString()} requests · {costLabel}
-            </p>
-          </CardContent>
-        </Card>
+        <div className="border-l border-[var(--border-subtle)] px-4 py-3 lg:border-l-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            OpenAI Tokens
+          </p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+            {aiOverview.loadError
+              ? "Unavailable"
+              : aiOverview.totalTokens.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
+            {aiOverview.requests.toLocaleString()} requests · {costLabel}
+          </p>
+        </div>
 
-        <Card className="col-span-2 lg:col-span-1">
-          <CardContent className="p-4">
-            <p className="text-xs font-medium text-[var(--text-muted)]">
-              Automation Runs
-            </p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-              {runsCount === null ? "Unavailable" : runsCount.toLocaleString()}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-              Total recorded runs
-            </p>
-          </CardContent>
-        </Card>
+        <div className="col-span-2 px-4 py-3 lg:col-span-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Automation Runs
+          </p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+            {runsCount === null ? "Unavailable" : runsCount.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+            Total recorded runs
+          </p>
+        </div>
       </div>
 
       {/* Quick Actions */}

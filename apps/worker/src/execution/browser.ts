@@ -1,9 +1,9 @@
 import { messagePattern } from "./message-match.js";
-import { resolveOAuthPlaceholders } from "./oauth.js";
+import { isZendeskApiUrl, resolveOAuthPlaceholders, ZendeskOAuthAccessError } from "./oauth.js";
 import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
-import { evaluateMatch, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
+import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
 export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "waitFor"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
@@ -26,6 +26,7 @@ export function assertApprovedUrl(value: string, origins: ReadonlySet<string>): 
 }
 export interface ActionRuntimeSecrets {
     zendeskOAuthToken?: string | undefined;
+    managedEnvironment?: boolean | undefined;
     overrideValue?: string | undefined;
 }
 export async function runAction(
@@ -38,7 +39,11 @@ export async function runAction(
     if (action.type === "navigate") {
         const targetUrl = resolveOAuthPlaceholders(action.url, runtimeSecrets?.zendeskOAuthToken);
         assertApprovedUrl(targetUrl, origins);
-        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
+        const response = await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
+        if (runtimeSecrets?.managedEnvironment && runtimeSecrets.zendeskOAuthToken && response && isZendeskApiUrl(response.url())) {
+            const status = response.status();
+            if (status === 401 || status === 403) throw new ZendeskOAuthAccessError(status);
+        }
         return;
     }
     if (!('locator' in action))
@@ -320,11 +325,32 @@ async function observeConfigured(page: Page, assertion: PlannedAssertion, timeou
     }
     if (method === "semantic") {
         const result = semantic ? await semantic(safe(expected), safe(observed)) : { passed: false, reviewRequired: true, explanation: "Semantic validation is unavailable. Review this assertion manually." };
-        return { passed: result.passed, reviewRequired: result.reviewRequired, detail: result.explanation, structured: { method, expected: safe(expected), observed: safe(observed), explanation: result.explanation } };
+        return {
+            passed: result.passed,
+            reviewRequired: result.reviewRequired,
+            detail: result.explanation,
+            structured: {
+                method,
+                expected: safe(expected),
+                observed: safe(observed),
+                explanation: result.explanation,
+                ...(result.score !== undefined ? { score: result.score } : {}),
+                ...(result.matchedAnswer ? { matchedAnswer: safe(result.matchedAnswer) } : {}),
+            },
+        };
     }
-    const passed = evaluateMatch(observed, expected, method);
-    const explanation = passed ? `Observed result matched using ${method} validation.` : `Observed result did not match using ${method} validation.`;
-    return { passed, detail: explanation, structured: { method, expected: safe(expected), observed: safe(observed), explanation } };
+    const evaluation = evaluateMatchDetailed(observed, expected, method);
+    return {
+        passed: evaluation.passed,
+        detail: evaluation.explanation,
+        structured: {
+            method,
+            expected: safe(expected),
+            observed: safe(observed),
+            explanation: evaluation.explanation,
+            score: evaluation.score,
+        },
+    };
 }
 
 export async function runAssertion(page: Page, assertion: PlannedAssertion, timeout: number, captureText = false, configured?: ConfiguredAssertion): Promise<Observation> {

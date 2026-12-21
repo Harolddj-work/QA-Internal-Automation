@@ -28,6 +28,23 @@ import { currentCaseOutcome, indexCaseOutcomes, indexCaseRunCertifications } fro
 import { fillCaseTemplate, getTemplateCaseChanges, parseTemplateDefinition, prefillCaseTemplateInputs } from "../services/qa-case-templates.ts";
 import { mapStrictBrowserCase } from "../../../../apps/worker/src/conversion/utils/strict-browser.registry.ts";
 
+it("saves versioned browser conversation settings and rejects a malformed check", () => {
+  const turns = [
+    { input: "Hello", method: "exact", answers: ["Hello!"] },
+    { input: "Tell me the return policy", method: "semantic", answers: ["14 days", "Two weeks"] },
+  ];
+  const draft = {
+    title: "Return policy", precondition: "", testData: "", steps: "", expected: "", method: "exact", draft: false,
+    conversation: { url: "{{BASE_URL}}/chat", inputSelector: "#message", sendSelector: "#send", replySelector: ".reply", turns },
+  };
+  const content = parseCaseContent(draft);
+  assert.deepEqual(content.conversation?.turns, turns);
+  assert.equal(content.steps, "Navigate to {{BASE_URL}}/chat");
+  assert.throws(() => parseCaseContent({ ...draft, conversation: { ...draft.conversation, turns: [
+    { input: "Hello", method: "regex", answers: ["["] },
+  ] } }), /Turn 1 has an invalid regular expression/);
+});
+
 describe("Case version certification", () => {
   it("keeps an earlier certificate beside a later failure and separates edited versions", () => {
     const certified = indexCaseRunCertifications([{

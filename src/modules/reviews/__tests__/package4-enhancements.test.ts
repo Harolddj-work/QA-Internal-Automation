@@ -4,11 +4,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { sanitizeAuditMetadata } from "../../../infrastructure/supabase/audit-metadata.ts";
 import {
+  evaluateCertificateReadiness,
   MAX_SIGNATURE_BYTES,
   selectCurrentCycleSignatures,
   validateSignatureDataUrl,
   type QaReviewSignatureRecord,
 } from "../services/qa-signature.ts";
+import {
+  formatRelativeTimestamp,
+  isSafeNotificationHref,
+} from "../../notifications/services/notifications.ts";
 
 function buildFakePngDataUrl(width: number, height: number, extraBytes = 32): string {
   const buf = Buffer.alloc(33 + extraBytes);
@@ -167,4 +172,150 @@ test("sanitizeAuditMetadata recursively strips nested sensitive keys and redacts
   assert.equal("signature_data" in nested, false);
   assert.equal(nested.header, "[Redacted]");
   assert.deepEqual(nested.deep, [{ safeLabel: "ok" }]);
+});
+
+test("evaluateCertificateReadiness distinguishes certified_signed, preliminary, legacy_unsigned, and incomplete_signatures", () => {
+  const seniorPng = buildFakePngDataUrl(640, 200, 32);
+  const managerPng = buildFakePngDataUrl(640, 200, 48);
+  const seniorSig: QaReviewSignatureRecord = {
+    id: "sig-senior",
+    review_id: "rev-1",
+    action: "approve",
+    revision: 2,
+    signer_id: "senior-1",
+    signer_name: "Original Senior",
+    signer_role: "qa_senior",
+    signature_data: seniorPng,
+    signed_at: "2026-12-20T09:00:00Z",
+  };
+  const managerSig: QaReviewSignatureRecord = {
+    id: "sig-manager",
+    review_id: "rev-1",
+    action: "release",
+    revision: 3,
+    signer_id: "manager-1",
+    signer_name: "Original Manager",
+    signer_role: "qa_manager",
+    signature_data: managerPng,
+    signed_at: "2026-12-20T10:00:00Z",
+  };
+
+  // Certified with both valid signatures -> official certificate enabled
+  const ready = evaluateCertificateReadiness({
+    reviewStatus: "certified",
+    signatures: [seniorSig, managerSig],
+  });
+  assert.equal(ready.status, "certified_signed");
+  assert.equal(ready.canPrintOfficial, true);
+  assert.equal(ready.canPrintPreview, true);
+  assert.equal(ready.senior?.signer_name, "Original Senior");
+  assert.equal(ready.senior?.signature_data, seniorPng);
+  assert.equal(ready.manager?.signer_name, "Original Manager");
+  assert.equal(ready.manager?.signature_data, managerPng);
+
+  // Non-certified review -> preliminary preview only
+  const preliminary = evaluateCertificateReadiness({
+    reviewStatus: "approved",
+    signatures: [seniorSig],
+  });
+  assert.equal(preliminary.status, "preliminary");
+  assert.equal(preliminary.canPrintOfficial, false);
+  assert.equal(preliminary.canPrintPreview, true);
+
+  // Certified with zero signatures -> legacy unsigned record
+  const legacy = evaluateCertificateReadiness({
+    reviewStatus: "certified",
+    signatures: [],
+  });
+  assert.equal(legacy.status, "legacy_unsigned");
+  assert.equal(legacy.canPrintOfficial, false);
+  assert.equal(legacy.canPrintPreview, true);
+
+  // Certified with only Senior signature -> incomplete_signatures (blocks printing)
+  const missingManager = evaluateCertificateReadiness({
+    reviewStatus: "certified",
+    signatures: [seniorSig],
+  });
+  assert.equal(missingManager.status, "incomplete_signatures");
+  assert.equal(missingManager.canPrintOfficial, false);
+  assert.equal(missingManager.canPrintPreview, false);
+  assert.deepEqual(missingManager.missingRoles, ["qa_manager"]);
+
+  // Certified with corrupted Manager PNG -> incomplete_signatures (blocks printing)
+  const corruptManager = evaluateCertificateReadiness({
+    reviewStatus: "certified",
+    signatures: [seniorSig, { ...managerSig, signature_data: "data:image/png;base64,not-a-png" }],
+  });
+  assert.equal(corruptManager.status, "incomplete_signatures");
+  assert.equal(corruptManager.canPrintPreview, false);
+  assert.deepEqual(corruptManager.missingRoles, ["qa_manager"]);
+});
+
+test("SIG-1 to SIG-6 migration enforces notification RLS, dedupe, senior signature guard, and no fabricated certificate_issued event", () => {
+  const migrationPath = path.resolve(
+    process.cwd(),
+    "supabase/migrations/20261221000001_qa_notifications_and_signature_integrity.sql",
+  );
+  const sql = fs.readFileSync(migrationPath, "utf8");
+
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.qa_notifications/);
+  assert.match(sql, /CONSTRAINT qa_notifications_recipient_dedupe_unique UNIQUE \(recipient_id, dedupe_key\)/);
+  assert.match(sql, /ALTER TABLE public\.qa_notifications ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /GRANT UPDATE \(read_at\) ON TABLE public\.qa_notifications TO authenticated/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.qa_create_notification/);
+  assert.match(sql, /A valid QA Senior approval signature for the current revision is required before certification\./);
+  assert.match(sql, /WHERE s\.review_id = item\.id/);
+  assert.doesNotMatch(sql, /WHERE s\.review_id = review_id/);
+  assert.match(sql, /qa_project_senior_candidates\(project\)/);
+  assert.match(sql, /INSERT INTO public\.project_members \(project_id, user_id\) VALUES \(project, senior\)\s+ON CONFLICT DO NOTHING/);
+  assert.match(sql, /PERFORM public\.qa_create_notification\([\s\S]*?'review_resubmitted'[\s\S]*?'review_submitted'/);
+  assert.doesNotMatch(sql, /'certificate_issued'/);
+  assert.match(sql, /NOTIFY pgrst, 'reload schema'/);
+});
+
+test("every local Supabase migration file has a unique version prefix", () => {
+  const migrationsDir = path.resolve(process.cwd(), "supabase/migrations");
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+  assert.ok(files.length > 0);
+
+  const seenVersions = new Map<string, string>();
+  for (const file of files) {
+    const match = /^(\d+)_/.exec(file);
+    assert.ok(match?.[1], `Migration filename must start with a numeric version prefix: ${file}`);
+    const version = match[1];
+    assert.equal(
+      seenVersions.has(version),
+      false,
+      `Duplicate migration version ${version}: ${seenVersions.get(version)} and ${file}`,
+    );
+    seenVersions.set(version, file);
+  }
+});
+
+test("POST /api/qa/reviews removes silent signature-drop env gate and fails loudly on missing migration", () => {
+  const routePath = path.resolve(process.cwd(), "src/app/api/qa/reviews/route.ts");
+  const source = fs.readFileSync(routePath, "utf8");
+
+  assert.doesNotMatch(source, /QA_SIGNATURES_MIGRATION_APPLIED/);
+  assert.match(source, /signature_data:\s*validatedSignature/);
+  assert.match(source, /error\.code === "PGRST202" \|\| error\.code === "42P01"/);
+  assert.match(source, /status:\s*503/);
+});
+
+test("notification helpers validate safe relative hrefs and format relative timestamps deterministically", () => {
+  assert.equal(isSafeNotificationHref("/projects/123/reviews/456"), true);
+  assert.equal(isSafeNotificationHref("//evil.example.com"), false);
+  assert.equal(isSafeNotificationHref("https://evil.example.com"), false);
+  assert.equal(isSafeNotificationHref("javascript:alert(1)"), false);
+  assert.equal(isSafeNotificationHref("/projects\n/bad"), false);
+
+  const now = Date.parse("2026-12-21T10:00:00Z");
+  assert.equal(formatRelativeTimestamp("2026-12-21T09:59:40Z", now), "Just now");
+  assert.equal(formatRelativeTimestamp("2026-12-21T09:55:00Z", now), "5 minutes ago");
+  assert.equal(formatRelativeTimestamp("2026-12-21T08:00:00Z", now), "2 hours ago");
+  assert.equal(formatRelativeTimestamp("2026-12-19T10:00:00Z", now), "2 days ago");
+  assert.equal(formatRelativeTimestamp("2026-12-01T10:00:00Z", now), "Dec 1, 2026");
 });

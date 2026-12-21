@@ -33,19 +33,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/components/ui/dialog";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
-import { Skeleton } from "@/shared/components/ui/skeleton";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   Table,
   TableBody,
   TableCell,
   TableContainer,
+  TableEmptyRow,
   TableHead,
   TableHeader,
   TableRow,
+  TableSkeletonRows,
 } from "@/shared/components/ui/table";
 import { useAuthSession } from "@/modules/auth/components/auth-context";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
@@ -340,116 +340,76 @@ export function AdminUsersTab() {
               />
             </div>
 
-            <select
+            <SelectField
               aria-label="Filter by system role"
               value={systemRoleFilter}
-              onChange={(e) => {
-                setSystemRoleFilter(
-                  e.target.value as "all" | "admin" | "user",
-                );
+              onValueChange={(next) => {
+                setSystemRoleFilter(next as "all" | "admin" | "user");
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="all">All system roles</option>
-              <option value="admin">Admin</option>
-              <option value="user">User</option>
-            </select>
+              className="w-40 text-xs"
+              options={[
+                { value: "all", label: "All system roles" },
+                { value: "admin", label: "Admin" },
+                { value: "user", label: "User" },
+              ]}
+            />
 
-            <select
+            <SelectField
               aria-label="Filter by QA role"
               value={qaRoleFilter}
-              onChange={(e) => {
-                setQaRoleFilter(e.target.value as "all" | QaRole);
+              onValueChange={(next) => {
+                setQaRoleFilter(next as "all" | QaRole);
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="all">All QA roles</option>
-              {qaRoles.map((r) => (
-                <option key={r} value={r}>
-                  {qaRoleLabels[r]}
-                </option>
-              ))}
-            </select>
+              className="w-36 text-xs"
+              options={[
+                { value: "all", label: "All QA roles" },
+                ...qaRoles.map((r) => ({ value: r, label: qaRoleLabels[r] })),
+              ]}
+            />
 
-            <select
+            <SelectField
               aria-label="Filter by account status"
               value={statusFilter}
-              onChange={(e) => {
+              onValueChange={(next) => {
                 setStatusFilter(
-                  e.target.value as "all" | "active" | "inactive" | "pending",
+                  next as "all" | "active" | "inactive" | "pending",
                 );
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="all">All statuses</option>
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
-              <option value="pending">Pending setup</option>
-            </select>
+              className="w-36 text-xs"
+              options={[
+                { value: "all", label: "All statuses" },
+                { value: "active", label: "Active" },
+                { value: "inactive", label: "Inactive" },
+                { value: "pending", label: "Pending setup" },
+              ]}
+            />
 
-            <select
+            <SelectField
               aria-label="Sort employees"
               value={sort}
-              onChange={(e) => {
-                setSort(e.target.value as SortOrder);
+              onValueChange={(next) => {
+                setSort(next as SortOrder);
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="newest">Newest created</option>
-              <option value="oldest">Oldest created</option>
-              <option value="name_asc">Name (A–Z)</option>
-              <option value="email_asc">Email (A–Z)</option>
-            </select>
+              className="w-40 text-xs"
+              options={[
+                { value: "newest", label: "Newest created" },
+                { value: "oldest", label: "Oldest created" },
+                { value: "name_asc", label: "Name (A–Z)" },
+                { value: "email_asc", label: "Email (A–Z)" },
+              ]}
+            />
           </div>
 
-          {loading && users.length === 0 ? (
-            <div className="space-y-2">
-              <Skeleton className="h-12 w-full rounded-lg" />
-              <Skeleton className="h-12 w-full rounded-lg" />
-              <Skeleton className="h-12 w-full rounded-lg" />
-            </div>
-          ) : error ? (
+          {error ? (
             <Alert variant="destructive">
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />
               <AlertTitle>Failed to Load Employees</AlertTitle>
               <AlertDescription>{error}</AlertDescription>
             </Alert>
-          ) : visibleUsers.length === 0 ? (
-            <EmptyState
-              icon={<Users className="h-5 w-5" aria-hidden="true" />}
-              title={
-                users.length === 0
-                  ? "No employees yet"
-                  : "No matching employees"
-              }
-              description={
-                users.length === 0
-                  ? "Send an invitation from the Invitations tab to add colleagues."
-                  : "Try adjusting your search or filter criteria."
-              }
-              action={
-                users.length > 0 ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setQuery("");
-                      setSystemRoleFilter("all");
-                      setQaRoleFilter("all");
-                      setStatusFilter("all");
-                      setPage(1);
-                    }}
-                  >
-                    Reset
-                  </Button>
-                ) : undefined
-              }
-            />
           ) : (
             <>
               <TableContainer>
@@ -467,9 +427,45 @@ export function AdminUsersTab() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visibleUsers.map((employee) => {
-                      const isSelf = currentUser?.id === employee.id;
-                      const nextRole: "user" | "admin" =
+                    {loading && users.length === 0 ? (
+                      <TableSkeletonRows columns={6} rows={6} />
+                    ) : visibleUsers.length === 0 ? (
+                      <TableEmptyRow
+                        colSpan={6}
+                        icon={<Users className="h-5 w-5" aria-hidden="true" />}
+                        title={
+                          users.length === 0
+                            ? "No employees yet"
+                            : "No results match your filters"
+                        }
+                        description={
+                          users.length === 0
+                            ? "Send an invitation from the Invitations tab to add colleagues."
+                            : "Try adjusting your search or filter criteria."
+                        }
+                        action={
+                          users.length > 0 ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setQuery("");
+                                setSystemRoleFilter("all");
+                                setQaRoleFilter("all");
+                                setStatusFilter("all");
+                                setPage(1);
+                              }}
+                            >
+                              Clear filters
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+                    ) : (
+                      visibleUsers.map((employee) => {
+                        const isSelf = currentUser?.id === employee.id;
+                        const nextRole: "user" | "admin" =
                         employee.role === "admin" ? "user" : "admin";
                       const canResend =
                         employee.is_active &&
@@ -619,7 +615,8 @@ export function AdminUsersTab() {
                           </TableCell>
                         </TableRow>
                       );
-                    })}
+                    })
+                    )}
                   </TableBody>
                 </Table>
               </TableContainer>
@@ -727,22 +724,20 @@ function QaRoleInlineControl({
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-1.5">
-        <select
+        <SelectField
           aria-label={`QA role for ${user.email}`}
-          className={`${nativeSelectClassName} h-8 rounded-md px-2 text-xs`}
+          className="h-8 w-32 rounded-md px-2 text-xs"
           value={role}
           disabled={busy}
-          onChange={(event) => {
-            setRole(event.target.value as QaRole);
+          onValueChange={(next) => {
+            setRole(next as QaRole);
             setError("");
           }}
-        >
-          {qaRoles.map((option) => (
-            <option key={option} value={option}>
-              {qaRoleLabels[option]}
-            </option>
-          ))}
-        </select>
+          options={qaRoles.map((option) => ({
+            value: option,
+            label: qaRoleLabels[option],
+          }))}
+        />
         {role !== saved ? (
           <Button
             type="button"

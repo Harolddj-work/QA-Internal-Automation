@@ -9,6 +9,7 @@ import { Alert, AlertDescription } from "@/shared/components/ui/alert";
 import { Badge, StatusBadge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
+import { Combobox } from "@/shared/components/ui/combobox";
 import {
   Dialog,
   DialogContent,
@@ -487,35 +488,36 @@ export function QaProjectReview({
                     >
                       Assign QA Senior
                     </label>
-                    <select
+                    <Combobox
                       id={`${fieldId}-reviewer`}
-                      className="block h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                      aria-label="Assign QA Senior"
+                      placeholder="Select QA Senior..."
+                      searchPlaceholder="Search QA Seniors by name or email..."
+                      emptyText="No eligible QA Seniors found."
                       value={selectedSenior}
-                      aria-describedby={`${fieldId}-access-help`}
-                      onChange={(event) =>
-                        setSelectedSenior(event.currentTarget.value)
-                      }
+                      onValueChange={(next) => setSelectedSenior(next)}
                       disabled={busy}
-                    >
-                      <option value="" disabled={seniorReviewOpen}>
-                        Unassigned
-                      </option>
-                      {assignee &&
-                      !eligibleCandidates.some(
-                        (senior) => senior.id === assignee,
-                      ) ? (
-                        <option disabled value={assignee}>
-                          Previously assigned QA Senior unavailable
-                        </option>
-                      ) : null}
-                      {eligibleCandidates.map((senior) => (
-                        <option key={senior.id} value={senior.id}>
-                          {senior.name === senior.email
-                            ? senior.name
-                            : `${senior.name} (${senior.email})`}
-                        </option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: "", label: "Unassigned", disabled: seniorReviewOpen },
+                        ...(assignee &&
+                        !eligibleCandidates.some((senior) => senior.id === assignee)
+                          ? [
+                              {
+                                value: assignee,
+                                label: "Previously assigned QA Senior unavailable",
+                                disabled: true,
+                              },
+                            ]
+                          : []),
+                        ...eligibleCandidates.map((senior) => ({
+                          value: senior.id,
+                          label: senior.name,
+                          description:
+                            senior.name !== senior.email ? senior.email : undefined,
+                          keywords: `${senior.name} ${senior.email}`,
+                        })),
+                      ]}
+                    />
                   </div>
                   <Button
                     type="submit"

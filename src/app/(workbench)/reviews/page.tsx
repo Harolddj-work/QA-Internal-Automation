@@ -11,12 +11,12 @@ import {
 import { Badge, StatusBadge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import {
   Table,
   TableBody,
   TableCell,
   TableContainer,
+  TableEmptyRow,
   TableHead,
   TableHeader,
   TableRow,
@@ -97,30 +97,35 @@ export default async function ReviewQueuePage({
           ) : null}
         </CardHeader>
         <CardContent className="space-y-4">
-          {items.length === 0 ? (
-            <EmptyState
-              icon={<ClipboardCheck className="h-5 w-5" aria-hidden="true" />}
-              title="No pending submissions"
-              description={
-                manager
-                  ? "No projects are waiting for QA Manager review."
-                  : "No projects are waiting for you. A submitted project assigned to you will appear here."
-              }
-            />
-          ) : (
-            <TableContainer>
-              <Table aria-label="Pending submissions">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>Project</TableHead>
-                    <TableHead>Scope</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Submitted (UTC)</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((item) => {
+          <TableContainer>
+            <Table aria-label="Pending submissions">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Project</TableHead>
+                  <TableHead>Scope</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Submitted (UTC)</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.length === 0 ? (
+                  <TableEmptyRow
+                    colSpan={5}
+                    icon={<ClipboardCheck className="h-5 w-5" aria-hidden="true" />}
+                    title={
+                      manager
+                        ? "No projects awaiting certification"
+                        : "No pending reviews"
+                    }
+                    description={
+                      manager
+                        ? "Approved projects ready for QA Manager certification will appear here."
+                        : "Submitted projects assigned to you for QA Senior review will appear here."
+                    }
+                  />
+                ) : (
+                  items.map((item) => {
                     const rootRunId = runIdByReviewId.get(item.id) ?? null;
                     return (
                     <TableRow key={item.id}>
@@ -164,11 +169,11 @@ export default async function ReviewQueuePage({
                       </TableCell>
                     </TableRow>
                     );
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
           <HistoryPageLinks
             page={page}
             count={count ?? 0}

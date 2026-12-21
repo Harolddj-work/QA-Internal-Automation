@@ -17,7 +17,6 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/shared/components/ui/alert";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
-import { Card, CardContent } from "@/shared/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -26,8 +25,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/components/ui/dialog";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
+import {
+  DataSurface,
+  DataToolbar,
+  Table,
+  TableBody,
+  TableCell,
+  TableEmptyRow,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableSkeletonRows,
+} from "@/shared/components/ui/table";
 import { OAuthConfigDialog } from "@/modules/oauth-library/components/oauth-config-dialog";
 import { OAuthMembersDialog } from "@/modules/oauth-library/components/oauth-members-dialog";
 import type { OAuthLibraryConfig } from "@/modules/oauth-library/services/oauth-library-core";
@@ -127,9 +137,11 @@ export function OAuthLibraryWorkbench({
     }
   };
 
+  const filtersActive = Boolean(searchQuery.trim() || scopeTab !== "all");
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 px-4 py-3 text-xs text-[var(--text-secondary)]">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 text-xs text-[var(--text-secondary)]">
         <div className="flex items-start gap-2.5">
           <ShieldCheck
             className="mt-0.5 h-4 w-4 shrink-0 text-[var(--gold-primary)]"
@@ -156,233 +168,264 @@ export function OAuthLibraryWorkbench({
         </Alert>
       ) : null}
 
-      {/* Filter bar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div
-          role="tablist"
-          aria-label="OAuth Library scope"
-          className="inline-flex w-fit items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-1"
-        >
-          {(
-            [
-              { id: "all", label: `All (${configs.length})` },
-              { id: "personal", label: `Personal (${personalCount})` },
-              { id: "shared", label: `Shared with Me (${sharedCount})` },
-            ] as const
-          ).map((tab) => {
-            const active = scopeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setScopeTab(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]"
-              aria-hidden="true"
-            />
-            <Input
-              type="search"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder="Filter by name or subdomain…"
-              className="h-9 pl-9 text-xs"
-            />
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isRefreshing}
-            onClick={() => void handleRefresh()}
+      {/* Persistent Enterprise Table Surface */}
+      <DataSurface>
+        <DataToolbar>
+          <div
+            role="tablist"
+            aria-label="OAuth Library scope"
+            className="inline-flex w-fit items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-1"
           >
-            {isRefreshing ? (
-              <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            {(
+              [
+                { id: "all", label: `All (${configs.length})` },
+                { id: "personal", label: `Personal (${personalCount})` },
+                { id: "shared", label: `Shared with Me (${sharedCount})` },
+              ] as const
+            ).map((tab) => {
+              const active = scopeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setScopeTab(tab.id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? "bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-xs"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full sm:w-64">
+              <Search
+                className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]"
+                aria-hidden="true"
+              />
+              <Input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Filter by name or subdomain…"
+                className="h-9 pl-9 text-xs"
+              />
+            </div>
+            {filtersActive ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSearchQuery("");
+                  setScopeTab("all");
+                }}
+              >
+                Clear filters
+              </Button>
             ) : null}
-            Refresh
-          </Button>
-        </div>
-      </div>
-
-      {/* Config List */}
-      {filteredConfigs.length === 0 ? (
-        <EmptyState
-          icon={<KeyRound className="h-6 w-6" aria-hidden="true" />}
-          title={
-            configs.length === 0
-              ? "No saved OAuth connections yet"
-              : "No matching OAuth connections"
-          }
-          description={
-            configs.length === 0
-              ? "Add your Zendesk OAuth connection once and projects will automatically pick it whenever your test cases need Zendesk."
-              : "Try a different search or filter, or add a new Zendesk OAuth connection."
-          }
-          action={
-            <Button type="button" onClick={() => setIsAddOpen(true)}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Add OAuth
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isRefreshing}
+              onClick={() => void handleRefresh()}
+            >
+              {isRefreshing ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : null}
+              Refresh
             </Button>
-          }
-        />
-      ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {filteredConfigs.map((cfg) => (
-            <Card key={cfg.id} className="flex flex-col justify-between">
-              <CardContent className="flex h-full flex-col justify-between gap-4 p-5">
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                          {cfg.name}
-                        </h3>
-                        <Badge variant="default" className="text-[11px] uppercase">
-                          {cfg.provider}
-                        </Badge>
-                        {cfg.isOwner ? (
-                          <Badge variant="emerald" className="text-[11px]">
-                            <User className="mr-1 h-3 w-3" aria-hidden="true" />
-                            Personal
-                          </Badge>
-                        ) : (
-                          <Badge variant="gold" className="text-[11px]">
-                            <Users className="mr-1 h-3 w-3" aria-hidden="true" />
-                            Shared with Me
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                        <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                        <span className="font-mono">{cfg.subdomain}.zendesk.com</span>
-                      </p>
-                    </div>
-                  </div>
+          </div>
+        </DataToolbar>
 
-                  {/* Protected non-copyable OAuth credentials box */}
-                  <div
-                    className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-3 text-xs select-none"
-                    onCopy={(event) => event.preventDefault()}
-                    onCut={(event) => event.preventDefault()}
-                    onContextMenu={(event) => event.preventDefault()}
-                    draggable={false}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--text-muted)]">Client ID</span>
-                      <span className="font-mono text-[var(--text-primary)]">
-                        {cfg.clientId}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1 text-[var(--text-muted)]">
-                        <Lock className="h-3 w-3 text-[var(--gold-primary)]" aria-hidden="true" />
-                        Client Secret
-                      </span>
-                      <span className="font-mono text-[var(--text-primary)]">
-                        {cfg.hasClientSecret
-                          ? `Saved & hidden (${cfg.secretMaskedPreview || "••••••••••••"})`
-                          : "No secret required"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--text-muted)]">Permissions</span>
-                      <span className="font-mono text-[var(--text-secondary)]">
-                        {cfg.scopes}
-                      </span>
-                    </div>
-                    {cfg.brandSubdomains.length > 0 ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[var(--text-muted)]">Also matches</span>
-                        <span className="font-mono text-[var(--text-secondary)]">
-                          {cfg.brandSubdomains.join(", ")}
-                        </span>
-                      </div>
-                    ) : null}
-                    <p className="border-t border-[var(--border-subtle)] pt-1.5 text-[11px] text-[var(--text-muted)]">
-                      Hidden for security · Saved credentials cannot be revealed or copied.
-                    </p>
-                  </div>
-
-                  {/* Ownership & member access info */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-                    {cfg.isOwner ? (
-                      <span className="flex items-center gap-1.5">
-                        <Users className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-                        {cfg.members.length === 0
-                          ? "Private — only visible to you"
-                          : `Shared with ${cfg.members.length} ${cfg.members.length === 1 ? "member" : "members"}`}
-                      </span>
+        <div className="w-full overflow-x-auto qa-scrollbar">
+          <Table aria-label="Saved OAuth connections">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Connection</TableHead>
+                <TableHead>Subdomain</TableHead>
+                <TableHead>Credentials</TableHead>
+                <TableHead>Access</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isRefreshing && filteredConfigs.length === 0 ? (
+                <TableSkeletonRows columns={5} rows={4} />
+              ) : filteredConfigs.length === 0 ? (
+                <TableEmptyRow
+                  colSpan={5}
+                  icon={<KeyRound className="h-5 w-5" aria-hidden="true" />}
+                  title={
+                    configs.length === 0
+                      ? "No OAuth connections yet"
+                      : "No results match your filters"
+                  }
+                  description={
+                    configs.length === 0
+                      ? "Add your Zendesk OAuth connection once so projects can automatically authenticate test cases."
+                      : "Try adjusting your search query or scope filter to view saved connections."
+                  }
+                  action={
+                    configs.length === 0 ? (
+                      <Button type="button" size="sm" onClick={() => setIsAddOpen(true)}>
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        Add OAuth
+                      </Button>
                     ) : (
-                      <span className="flex items-center gap-1.5">
-                        <User className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-                        Shared by{" "}
-                        <span className="font-medium text-[var(--text-primary)]">
-                          {cfg.owner?.displayName || cfg.owner?.email || "Owner"}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setScopeTab("all");
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    )
+                  }
+                />
+              ) : (
+                filteredConfigs.map((cfg) => (
+                  <TableRow key={cfg.id}>
+                    <TableCell className="min-w-[180px]">
+                      <div className="space-y-1">
+                        <p className="font-semibold text-[var(--text-primary)]">
+                          {cfg.name}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="default" className="text-[10px] uppercase">
+                            {cfg.provider}
+                          </Badge>
+                          {cfg.isOwner ? (
+                            <Badge variant="emerald" className="text-[10px]">
+                              <User className="mr-1 h-2.5 w-2.5" aria-hidden="true" />
+                              Personal
+                            </Badge>
+                          ) : (
+                            <Badge variant="gold" className="text-[10px]">
+                              <Users className="mr-1 h-2.5 w-2.5" aria-hidden="true" />
+                              Shared with Me
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="min-w-[180px]">
+                      <div className="space-y-0.5 text-xs">
+                        <p className="flex items-center gap-1.5 font-mono text-[var(--text-primary)]">
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          <span>{cfg.subdomain}.zendesk.com</span>
+                        </p>
+                        {cfg.brandSubdomains.length > 0 ? (
+                          <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                            Also: {cfg.brandSubdomains.join(", ")}
+                          </p>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="min-w-[230px]">
+                      {/* Protected non-copyable OAuth credentials box */}
+                      <div
+                        className="space-y-0.5 text-xs select-none"
+                        onCopy={(event) => event.preventDefault()}
+                        onCut={(event) => event.preventDefault()}
+                        onContextMenu={(event) => event.preventDefault()}
+                        draggable={false}
+                      >
+                        <p className="font-mono text-[11px] text-[var(--text-primary)]">
+                          ID: {cfg.clientId}
+                        </p>
+                        <p className="flex items-center gap-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                          <Lock className="h-3 w-3 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
+                          {cfg.hasClientSecret
+                            ? `Hidden (${cfg.secretMaskedPreview || "••••••••"})`
+                            : "No secret required"}
+                        </p>
+                        <p className="font-mono text-[10px] text-[var(--text-muted)]">
+                          Scopes: {cfg.scopes}
+                        </p>
+                      </div>
+                    </TableCell>
+                    <TableCell className="min-w-[160px] text-xs text-[var(--text-secondary)]">
+                      {cfg.isOwner ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Users className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          {cfg.members.length === 0
+                            ? "Private"
+                            : `${cfg.members.length} ${cfg.members.length === 1 ? "member" : "members"}`}
                         </span>
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Actions */}
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-                  {cfg.isOwner ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setMembersConfig(cfg)}
-                      >
-                        <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                        Access ({cfg.members.length})
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setEditingConfig(cfg)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        Edit
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="text-red-500 hover:text-red-400"
-                        onClick={() => setDeletingConfig(cfg)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Delete
-                      </Button>
-                    </>
-                  ) : (
-                    <span className="text-xs text-[var(--text-muted)]">
-                      Read-only shared access · Ready for use in Projects
-                    </span>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          <User className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          <span className="truncate">
+                            {cfg.owner?.displayName || cfg.owner?.email || "Owner"}
+                          </span>
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-right">
+                      {cfg.isOwner ? (
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setMembersConfig(cfg)}
+                          >
+                            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                            Access ({cfg.members.length})
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setEditingConfig(cfg)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="text-[var(--status-fail-fg)] hover:text-[var(--status-fail-fg)]"
+                            onClick={() => setDeletingConfig(cfg)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Delete
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-[var(--text-muted)]">
+                          Read-only
+                        </span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
         </div>
-      )}
+
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
+          <span className="tabular-nums">
+            Showing {filteredConfigs.length} of {configs.length}{" "}
+            {configs.length === 1 ? "connection" : "connections"}
+          </span>
+          <span>Encrypted at rest</span>
+        </div>
+      </DataSurface>
 
       {/* Add OAuth Dialog */}
       <OAuthConfigDialog

@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "Create Project" };
 export default async function CreateProjectPage() {
   await requireUser();
   return (
-    <PageContainer className="space-y-8">
+    <PageContainer width="narrow" className="space-y-6">
       <PageHeader title="Create Project" actions={<Button variant="outline" asChild><Link href={`${APP_ROUTES.projects}?scope=created&tab=active`}>Back to Projects</Link></Button>} />
       <ProjectForm />
     </PageContainer>

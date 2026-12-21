@@ -9,7 +9,10 @@ import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import type { QaReviewSignatureRecord } from "@/modules/reviews/services/qa-signature";
-import type { QaReview } from "@/modules/reviews/services/qa-workflow";
+import type {
+  QaProjectReviewEvent,
+  QaReview,
+} from "@/modules/reviews/services/qa-workflow";
 import type { FailureEvidence } from "@/modules/automation/services/failure-evidence";
 
 export const metadata: Metadata = {
@@ -36,7 +39,7 @@ export default async function ReviewPage({
   const { projectId, reviewId } = await params;
   if (!isValidUuid(projectId) || !isValidUuid(reviewId)) notFound();
   const db = await createSupabaseServerClient();
-  const [review, project, role, member, people, signaturesRes] = await Promise.all([
+  const [review, project, role, member, people, signaturesRes, eventsRes] = await Promise.all([
     db
       .from("qa_reviews")
       .select("*")
@@ -57,6 +60,7 @@ export default async function ReviewPage({
       .eq("review_id", reviewId)
       .order("revision", { ascending: false })
       .order("signed_at", { ascending: false }),
+    db.rpc("qa_project_review_events", { project: projectId }),
   ]);
   if (review.error || project.error || role.error || member.error) {
     throw new Error("Unable to load the review.");
@@ -149,6 +153,15 @@ export default async function ReviewPage({
     ? formatPersonName(personById.get(reviewerId))
     : null;
 
+  const allEvents = (!eventsRes.error && Array.isArray(eventsRes.data)
+    ? eventsRes.data
+    : []) as QaProjectReviewEvent[];
+  const reviewEvents = allEvents.filter(
+    (entry) =>
+      entry.review_id === reviewId ||
+      entry.action === "qa.project_reviewer_changed",
+  );
+
   return (
     <PageContainer className="space-y-6 print:max-w-none print:p-0">
       <PageHeader
@@ -170,9 +183,11 @@ export default async function ReviewPage({
         reviewerName={reviewerName}
         viewerName={viewerName}
         signatures={signatures}
+        events={reviewEvents}
         failureClassifications={failureClassifications}
         failureEvidenceByKey={failureEvidenceByKey}
         review={detail}
+        isSubmitter={detail.submitted_by === user.id}
         canClaim={canActAsSenior && detail.status === "submitted"}
         canReview={
           canActAsSenior &&
