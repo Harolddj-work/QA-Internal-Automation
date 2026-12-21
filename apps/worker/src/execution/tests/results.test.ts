@@ -219,7 +219,7 @@ test("orders linked Submission case before dependent Agent case and substitutes 
         sourceRow: 3,
     };
 
-    assert.equal(preflight(agentCase, { ...options, origins: zdOrigins }), null);
+    assert.equal(preflight(agentCase, { ...options, origins: zdOrigins, storageState: "/tmp/zendesk-agent-session.json" }), null);
 
     // Even when AGENT comes first alphabetically, SUBMIT is ordered before AGENT
     const ordered = orderCasesBySubmissionDependency([agentCase, submitCase]);
