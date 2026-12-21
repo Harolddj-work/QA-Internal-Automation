@@ -23,7 +23,102 @@ export type ScreenshotMaskCategory = typeof screenshotMaskCategories[number];
 
 export class ScreenshotWithheld extends Error {}
 
-export async function captureZendeskUatPage(page: Page, timeout: number, ticket?: { id: number; requesterId?: number; requesterEmail?: string }): Promise<{
+async function captureCredentialMaskedScreenshot(
+    page: Page, remaining: () => number, sensitiveValues: readonly string[], style?: string,
+): Promise<{ bytes: Buffer; maskedCategories: ScreenshotMaskCategory[] }> {
+    const marker = `data-qa-credential-${randomUUID()}`;
+    const checked = `${marker}-checked`;
+    const frames = page.frames().map(frame => ({ frame, url: frame.url() }));
+    const secrets = [...new Set(sensitiveValues.map(value => value.trim()).filter(Boolean))];
+    try {
+        const categoriesByFrame = await Promise.all(frames.map(({ frame }) =>
+            frame.locator(":root").evaluate((root, { marker, checked, secrets }) => {
+                const categories = new Set<ScreenshotMaskCategory>();
+                const passwordHint = /password|passphrase|passwd|\bpwd\b/i;
+                const codeHint = /one[\s_-]*time[\s_-]*(?:code|password)|(?:verification|security|recovery|backup|authenticator|2fa|mfa)[\s_-]*code|\b(?:otp|totp|passcode|pin)\b/i;
+                const credentialHint = /(?:api|access|refresh|auth|session|id)[\s_-]*(?:key|token|secret)|client[\s_-]*secret|private[\s_-]*key/i;
+                const labelledSecret = /\b(?:password|passphrase|passwd|pwd|otp|totp|passcode|pin|(?:verification|security|recovery|backup)[\s_-]*code|(?:api|access|refresh|auth|session|id)[\s_-]*(?:key|token|secret)|client[\s_-]*secret|private[\s_-]*key)["']?\s*[:=]\s*["']?[^"'\s,;}]+/i;
+                const hasSecret = (text: string) =>
+                    secrets.some(secret => secret.length >= 4 ? text.includes(secret) : text.trim() === secret) ||
+                    labelledSecret.test(text) || /\b(?:Bearer|Basic)\s+[\w.+/~=-]{6,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/i.test(text);
+                const roots: (Document | ShadowRoot)[] = [root.ownerDocument];
+                for (const tree of roots) {
+                    for (const node of tree.querySelectorAll("*")) {
+                        if (node.shadowRoot) roots.push(node.shadowRoot);
+                        if (!(node instanceof HTMLElement) || node.matches("html, script, style, template, noscript")) continue;
+                        const bounds = node.getBoundingClientRect();
+                        if (!bounds.width || !bounds.height || getComputedStyle(node).visibility !== "visible") continue;
+                        let category: ScreenshotMaskCategory | undefined;
+                        if (node.matches("[data-sensitive], [data-qa-sensitive]")) {
+                            category = "Sensitive area";
+                        } else if (node.matches('input, textarea, select, [contenteditable], [role="textbox"]')) {
+                            const input = node instanceof HTMLInputElement;
+                            const autocomplete = node.getAttribute("autocomplete") ?? "";
+                            const labels = input || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement
+                                ? Array.from(node.labels ?? [], label => label.textContent ?? "")
+                                : [];
+                            const labelledBy = (node.getAttribute("aria-labelledby") ?? "").split(/\s+/)
+                                .map(id => tree.getElementById(id)?.textContent ?? "");
+                            const hint = [node.id, node.getAttribute("name"), node.getAttribute("aria-label"),
+                                node.getAttribute("placeholder"), node.getAttribute("data-test-id"), ...labels, ...labelledBy]
+                                .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2");
+                            const value = input || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement
+                                ? node.value : node.innerText;
+                            if ((input && node.type === "password") || /\b(?:current|new)-password\b/i.test(autocomplete)) {
+                                category = "Password";
+                            } else if (/\bone-time-code\b/i.test(autocomplete) || codeHint.test(hint)) {
+                                category = "Verification code";
+                            } else if (passwordHint.test(hint)) {
+                                category = "Password";
+                            } else if (credentialHint.test(hint) || hasSecret(value)) {
+                                category = "Credential";
+                            }
+                        } else {
+                            const text = Array.from(node.childNodes)
+                                .filter(child => child.nodeType === Node.TEXT_NODE)
+                                .map(child => child.textContent ?? "").join("");
+                            if (hasSecret(text)) category = "Credential";
+                        }
+                        if (category) {
+                            node.setAttribute(marker, "");
+                            categories.add(category);
+                        }
+                    }
+                }
+                root.setAttribute(checked, "");
+                return [...categories];
+            }, { marker, checked, secrets }, { timeout: remaining() }),
+        ));
+        const bytes = await page.screenshot({
+            type: "png", timeout: remaining(), caret: "hide", scale: "css",
+            mask: frames.map(({ frame }) => frame.locator(`[${marker}]`)), maskColor: "#d9e0e7",
+            style: `
+                input[type="password" i], input[autocomplete~="current-password" i],
+                input[autocomplete~="new-password" i], input[autocomplete~="one-time-code" i] {
+                    color: transparent !important;
+                    -webkit-text-fill-color: transparent !important;
+                    text-shadow: none !important;
+                }
+                ${style ?? ""}
+            `,
+        });
+        const current = new Set(page.frames());
+        if (page.isClosed() || current.size !== frames.length || !(await Promise.all(frames.map(async ({ frame, url }) =>
+            current.has(frame) && frame.url() === url && await frame.locator(`:root[${checked}]`).count() === 1,
+        ))).every(Boolean)) {
+            throw new ScreenshotWithheld("Screenshot withheld: the page changed during capture.");
+        }
+        return { bytes, maskedCategories: [...new Set(categoriesByFrame.flat())] };
+    } finally {
+        await Promise.allSettled(frames.map(({ frame }) =>
+            frame.locator(`[${marker}], [${checked}]`).evaluateAll((nodes, attributes) => {
+                for (const node of nodes) for (const attribute of attributes) node.removeAttribute(attribute);
+            }, [marker, checked]),
+        ));
+    }
+}
+
+export async function captureZendeskUatPage(page: Page, timeout: number, ticket?: { id: number; requesterId?: number; requesterEmail?: string }, sensitiveValues: readonly string[] = []): Promise<{
     bytes: Buffer;
     maskedCategories: ScreenshotMaskCategory[];
     missingHighlights: string[];
@@ -100,15 +195,12 @@ export async function captureZendeskUatPage(page: Page, timeout: number, ticket?
                 await delay(100);
             } while (Date.now() < highlightDeadline);
         }
-        const bytes = await page.screenshot({
-            type: "png", timeout: remaining(), caret: "hide", scale: "css",
-            ...(ticket ? { style: `
+        const evidence = await captureCredentialMaskedScreenshot(page, remaining, sensitiveValues, ticket ? `
                 [${marker}="ticket"] { outline: 3px solid #e56000 !important; outline-offset: 3px !important; }
                 [${marker}="requester"] { outline: 3px solid #176cb5 !important; outline-offset: 3px !important; }
-            ` } : {}),
-        });
+            ` : undefined);
         if (page.isClosed() || page.url() !== url) throw new ScreenshotWithheld("Screenshot withheld: the page changed during capture.");
-        return { bytes, maskedCategories: [], missingHighlights };
+        return { ...evidence, missingHighlights };
     } finally {
         if (ticket && !page.isClosed() && page.url() === url) {
             await page.locator(`[${marker}]`).evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => undefined);
@@ -122,6 +214,10 @@ export async function capturePage(page: Page, timeout: number, sensitiveValues: 
     bytes: Buffer;
     maskedCategories: ScreenshotMaskCategory[];
 }> {
+    if (!highlight && !ticket) {
+        const deadline = Date.now() + Math.min(timeout, 10000);
+        return captureCredentialMaskedScreenshot(page, () => Math.max(1, deadline - Date.now()), sensitiveValues);
+    }
     const url = page.url();
     const marker = `data-qa-${randomUUID()}`;
     const targetAttribute = `${marker}-target`;

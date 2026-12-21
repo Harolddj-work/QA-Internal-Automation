@@ -149,6 +149,50 @@ test("Zendesk UAT captures the unmasked viewport and boxes the exact ticket ID a
     }
 });
 
+test("execution screenshots keep ticket evidence visible while masking credentials", async () => {
+    const browser = await chromium.launch({ headless: true, ...(process.env.QA_TEST_CHROMIUM_EXECUTABLE ? { executablePath: process.env.QA_TEST_CHROMIUM_EXECUTABLE } : {}) });
+    try {
+        const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+        await page.setContent(`
+            <style>
+                input, p, table, [role="dialog"], iframe { position: absolute; left: 20px; width: 220px; height: 30px; border: 0; margin: 0; }
+                input, p { background: #d00000; }
+            </style>
+            <table style="top:20px;background:#234567"><tr><td>Ticket #42 · Login assistance</td></tr></table>
+            <div role="dialog" style="top:60px;background:#446688">Ticket submitted</div>
+            <input style="top:100px;background:#336699" type="email" value="requester@example.test" aria-label="Requester">
+            <input style="top:140px" type="text" value="Visible fixture password" aria-label="Password">
+            <input style="top:180px" id="otp" value="001234">
+            <p style="top:220px">Fixture credential: synthetic-secret-123</p>
+            <iframe style="top:260px" srcdoc="<input style='margin:0;width:195px;background:#d00000' type=password value=sample>"></iframe>
+        `);
+        await page.frameLocator("iframe").locator("input").waitFor();
+        const captures = [
+            await capturePage(page, 5000, ["synthetic-secret-123"]),
+            await captureZendeskUatPage(page, 5000, undefined, ["synthetic-secret-123"]),
+        ];
+        for (const evidence of captures) {
+            assert.deepEqual(new Set(evidence.maskedCategories), new Set(["Password", "Verification code", "Credential"]));
+            const pixels = await page.evaluate(async (png) => {
+                const image = new Image();
+                image.src = `data:image/png;base64,${png}`;
+                await image.decode();
+                const canvas = document.createElement("canvas");
+                canvas.width = image.width;
+                canvas.height = image.height;
+                const ctx = canvas.getContext("2d")!;
+                ctx.drawImage(image, 0, 0);
+                return [25, 65, 105, 145, 185, 225, 271].map(y => [...ctx.getImageData(210, y, 1, 1).data]);
+            }, evidence.bytes.toString("base64"));
+            const mask = [217, 224, 231, 255];
+            assert.deepEqual(pixels, [[35, 69, 103, 255], [68, 102, 136, 255], [51, 102, 153, 255], mask, mask, mask, mask]);
+        }
+        assert.equal(await page.locator("input[aria-label=Password]").inputValue(), "Visible fixture password");
+    } finally {
+        await browser.close();
+    }
+});
+
 test("real Chromium executes all nine v4 actions and seven browser assertions; errors and mismatches stay distinct", async () => {
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {

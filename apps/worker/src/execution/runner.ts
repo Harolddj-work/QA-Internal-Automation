@@ -311,13 +311,23 @@ export async function executeAttempt(
         : options.zendeskOAuthToken;
     const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
-    if (effectiveOAuthToken) sensitiveValues.push(effectiveOAuthToken);
-    if (options.environmentLogin) sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
+    const screenshotSecrets = [...sensitiveValues];
+    if (effectiveOAuthToken) {
+        sensitiveValues.push(effectiveOAuthToken);
+        screenshotSecrets.push(effectiveOAuthToken);
+    }
+    if (options.environmentLogin) {
+        sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
+        screenshotSecrets.push(options.environmentLogin.password);
+    }
     let usedEnvironmentLogin = false;
     for (const action of item.actions) {
         if (action.type === "fill" && typeof action.value === "string" && action.value.trim()) {
             const hint = `${action.description ?? ""} ${action.sourceStep ?? ""} ${JSON.stringify(action.locator ?? "")}`;
-            if (/(?:password|passwd|pwd|secret|token|otp|passcode|\bpin\b|api.?key|username|e.?mail)/i.test(hint)) {
+            if (/(?:password|passphrase|passwd|pwd|secret|token|otp|passcode|verification[\s_-]*code|\bpin\b|api.?key)/i.test(hint)) {
+                screenshotSecrets.push(action.value);
+                sensitiveValues.push(action.value);
+            } else if (/username|e.?mail/i.test(hint)) {
                 sensitiveValues.push(action.value);
             }
         }
@@ -522,6 +532,7 @@ export async function executeAttempt(
                     });
                     suppliedTwoFactor = true;
                     sensitiveValues.push(code);
+                    screenshotSecrets.push(code);
                     if (action.type === "fill" || action.type === "select") {
                         await runAction(page, action, options.origins, options.timeout, {
                             ...runtimeSecrets,
@@ -568,6 +579,7 @@ export async function executeAttempt(
                         });
                         suppliedTwoFactor = true;
                         sensitiveValues.push(code);
+                        screenshotSecrets.push(code);
                         await fillAndSubmitDetectedTwoFactor(page!, detected, code, options.timeout);
                         handledLiveTwoFactorSignature = signature;
                         checkPage();
@@ -821,18 +833,16 @@ export async function executeAttempt(
                         id: submittedTicket.id,
                         ...(typeof requesterId === "number" && Number.isSafeInteger(requesterId) && requesterId > 0 ? { requesterId } : {}),
                         ...(requesterEmail ? { requesterEmail } : {}),
-                    });
+                    }, screenshotSecrets);
                     screenshot = capture;
                     if (capture.missingHighlights.length) {
                         result.screenshotIssue = `Screenshot captured. Could not locate a visible box target for ${capture.missingHighlights.join(" and ")}.`;
                         logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
                     }
                 } else if (isSubmissionOnly) {
-                    screenshot = await captureZendeskUatPage(page!, options.timeout);
+                    screenshot = await captureZendeskUatPage(page!, options.timeout, undefined, screenshotSecrets);
                 } else {
-                    const declaredHeading = item.assertions.find(assertion => assertion.type === "visible" && assertion.locator.strategy === "role" && assertion.locator.value === "heading");
-                    const expectedHeading = checksZendeskView && declaredHeading?.type === "visible" ? declaredHeading.locator.name : undefined;
-                    screenshot = await capturePage(page!, options.timeout, sensitiveValues, expectedHeading);
+                    screenshot = await capturePage(page!, options.timeout, screenshotSecrets);
                 }
                 checkPage();
             } catch (error) {
