@@ -6,7 +6,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AlertCircle,
-  Bell,
   ChevronDown,
   KeyRound,
   Loader2,
@@ -14,14 +13,10 @@ import {
   Menu,
   Settings,
 } from "lucide-react";
+import { NotificationBell } from "@/modules/notifications/components/notification-bell";
 import { ThemeToggle } from "@/shared/components/layout/theme-toggle";
 import type { WorkbenchUserContext } from "@/shared/components/layout/workbench-sidebar";
 import { Button, IconButton } from "@/shared/components/ui/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/shared/components/ui/tooltip";
 import { useAuthSession } from "@/modules/auth/components/auth-context";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { getPublicAppConfig } from "@/config/env";
@@ -200,26 +195,9 @@ export function WorkbenchHeader({
           </div>
         </div>
 
-        {/* Right: Notification Bell (presentational) + Retained ThemeToggle + Circular Profile Avatar */}
+        {/* Right: Notification Bell + Retained ThemeToggle + Circular Profile Avatar */}
         <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="inline-flex">
-                <IconButton
-                  size="icon-sm"
-                  variant="ghost"
-                  disabled
-                  aria-label="Notifications (not enabled yet)"
-                  className="h-9 w-9 rounded-full text-[var(--text-secondary)] disabled:opacity-60"
-                >
-                  <Bell className="h-4 w-4" aria-hidden="true" />
-                </IconButton>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              Notifications are not enabled yet
-            </TooltipContent>
-          </Tooltip>
+          {hasAuthenticatedUser ? <NotificationBell /> : null}
 
           <ThemeToggle />
 

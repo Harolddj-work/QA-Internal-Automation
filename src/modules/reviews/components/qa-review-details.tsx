@@ -6,9 +6,11 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   Award,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   ExternalLink,
+  History,
   Loader2,
   PenTool,
   Printer,
@@ -50,12 +52,15 @@ import {
   UNCLASSIFIED_CATEGORY,
 } from "@/modules/automation/services/failure-classification";
 import {
-  formatMissingEvidenceField,
   summarizeRunEvidenceCoverage,
   type FailureEvidence,
 } from "@/modules/automation/services/failure-evidence";
 import {
-  selectCurrentCycleSignatures,
+  QaCertificateDocument,
+  waitForCertificateImages,
+} from "@/modules/reviews/components/qa-certificate-document";
+import {
+  evaluateCertificateReadiness,
   validateSignatureDataUrl,
   type QaReviewSignatureRecord,
 } from "@/modules/reviews/services/qa-signature";
@@ -65,6 +70,7 @@ import {
   qaRequest,
   reviewStatusLabels,
   STALE_REVIEW_CONFLICT_MESSAGE,
+  type QaProjectReviewEvent,
   type QaReview,
 } from "@/modules/reviews/services/qa-workflow";
 
@@ -111,15 +117,27 @@ function outcomeCardAccent(status: SnapshotStatus, count: number): string {
   }
 }
 
+const reviewEventLabels: Record<string, string> = {
+  "qa.review_submitted": "Submitted by",
+  "qa.review_claim": "Review started by",
+  "qa.review_approve": "Approved & signed by",
+  "qa.review_senior_return": "Revision requested by",
+  "qa.review_manager_return": "Returned to QA Senior by",
+  "qa.review_release": "Certified & signed by",
+  "qa.project_reviewer_changed": "Reviewer changed by",
+};
+
 export function QaReviewDetails({
   projectName,
   submittedByName,
   reviewerName,
   viewerName,
   signatures = [],
+  events = [],
   failureClassifications = {},
   failureEvidenceByKey = {},
   review,
+  isSubmitter = false,
   canClaim,
   canReview,
   canCertify,
@@ -129,19 +147,23 @@ export function QaReviewDetails({
   reviewerName?: string | null;
   viewerName?: string | null;
   signatures?: QaReviewSignatureRecord[];
+  events?: QaProjectReviewEvent[];
   failureClassifications?: Record<string, string>;
   failureEvidenceByKey?: Record<string, FailureEvidence>;
   review: QaReview;
+  isSubmitter?: boolean;
   canClaim: boolean;
   canReview: boolean;
   canCertify: boolean;
 }) {
   const router = useRouter();
-  const printLogoRef = useRef<HTMLImageElement | null>(null);
+  const printContainerRef = useRef<HTMLElement | null>(null);
   const submitLockRef = useRef(false);
   const [note, setNote] = useState("");
   const [waivers, setWaivers] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  const [printError, setPrintError] = useState("");
+  const [printing, setPrinting] = useState(false);
   const [staleConflict, setStaleConflict] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -151,10 +173,11 @@ export function QaReviewDetails({
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
   const [signatureError, setSignatureError] = useState<string | null>(null);
 
-  const currentSignatures = selectCurrentCycleSignatures(
+  const certificateReadiness = evaluateCertificateReadiness({
+    reviewStatus: review.status,
     signatures,
-    review.status,
-  );
+    certifiedAt: review.certified_at,
+  });
 
   const projectReview = review.root_run_id === null;
   const exceptional = review.snapshot.filter(
@@ -297,20 +320,97 @@ export function QaReviewDetails({
     setSignatureError(null);
   }
 
-  function handlePrint() {
-    const logo = printLogoRef.current;
-    if (logo && !logo.complete) {
-      const triggerPrint = () => {
-        logo.removeEventListener("load", triggerPrint);
-        logo.removeEventListener("error", triggerPrint);
-        window.print();
-      };
-      logo.addEventListener("load", triggerPrint);
-      logo.addEventListener("error", triggerPrint);
+  async function handlePrint() {
+    if (printing) return;
+    setPrintError("");
+
+    if (!certificateReadiness.canPrintPreview) {
+      setPrintError(
+        certificateReadiness.message ??
+          "Certificate cannot be printed until required electronic signatures are valid.",
+      );
       return;
     }
-    window.print();
+
+    setPrinting(true);
+    try {
+      const readiness = await waitForCertificateImages(printContainerRef.current);
+      if (!readiness.ok) {
+        setPrintError(
+          readiness.error ??
+            "Signature images failed to load. Refresh the page and retry.",
+        );
+        return;
+      }
+      window.print();
+    } finally {
+      setPrinting(false);
+    }
   }
+
+  const openEvidenceCoverage =
+    !certified && failureClassificationSummary.totalFailures > 0
+      ? summarizeRunEvidenceCoverage(
+          review.snapshot.map((row) => ({
+            caseId: row.caseId,
+            status: row.status,
+            failureEvidence: row.runId
+              ? failureEvidenceByKey[`${row.runId}:${row.caseId}`]
+              : undefined,
+          })),
+        )
+      : null;
+
+  const progressStages = [
+    {
+      key: "submitted",
+      label: "Submitted",
+      state: "completed" as const,
+      detail: submittedByName ? `By ${submittedByName}` : "Submitted",
+    },
+    {
+      key: "reviewed",
+      label: "Reviewed",
+      state:
+        review.status === "approved" || certified
+          ? ("completed" as const)
+          : review.status === "returned" || returnedByManager
+            ? ("revision" as const)
+            : ("current" as const),
+      detail:
+        review.status === "approved" || certified
+          ? "Senior QA approved"
+          : review.status === "returned"
+            ? "Revision required"
+            : returnedByManager
+              ? "Returned by Manager"
+              : "In Senior QA review",
+    },
+    {
+      key: "certified",
+      label: "Certified",
+      state: certified
+        ? ("completed" as const)
+        : review.status === "approved"
+          ? ("current" as const)
+          : ("pending" as const),
+      detail: certified
+        ? review.status === "certified_with_exceptions"
+          ? "With exceptions"
+          : "Final sign-off complete"
+        : review.status === "approved"
+          ? "Awaiting QA Manager"
+          : "Pending approval",
+    },
+  ];
+
+  const printButtonLabel = printing
+    ? "Preparing PDF…"
+    : certificateReadiness.status === "certified_signed"
+      ? "Print Certificate (PDF)"
+      : certificateReadiness.status === "legacy_unsigned"
+        ? "Print Legacy Record"
+        : "Print Preview";
 
   return (
     <div className="space-y-6" data-qa-print-report>
@@ -363,15 +463,85 @@ export function QaReviewDetails({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={handlePrint}
-                title="Print or save formal QA certification as PDF"
+                disabled={printing || !certificateReadiness.canPrintPreview}
+                onClick={() => void handlePrint()}
+                title={
+                  certificateReadiness.canPrintPreview
+                    ? "Print or save formal QA certification as PDF"
+                    : (certificateReadiness.message ?? "Required signatures are missing.")
+                }
               >
-                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                Print / Save PDF
+                {printing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {printButtonLabel}
               </Button>
             </div>
           </CardHeader>
+          <CardContent className="border-t border-[var(--border-subtle)]/70 pt-4">
+            {/* Compact Workflow Progress: Submitted → Reviewed → Certified */}
+            <ol
+              aria-label="Review workflow progress"
+              className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+            >
+              {progressStages.map((step, index) => (
+                <li
+                  key={step.key}
+                  aria-current={step.state === "current" || step.state === "revision" ? "step" : undefined}
+                  className={cn(
+                    "flex items-center gap-3 rounded-lg border px-3.5 py-2.5",
+                    step.state === "completed" &&
+                      "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)]/55",
+                    step.state === "current" &&
+                      "border-[var(--primary)]/40 bg-[var(--primary)]/[0.06]",
+                    step.state === "revision" &&
+                      "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/65",
+                    step.state === "pending" &&
+                      "border-[var(--border-subtle)] bg-[var(--surface-primary)]",
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold",
+                      step.state === "completed" &&
+                        "bg-[var(--status-pass-fg)] text-white",
+                      step.state === "current" &&
+                        "bg-[var(--primary)] text-[var(--primary-foreground)]",
+                      step.state === "revision" &&
+                        "bg-[var(--status-flaky-fg)] text-white",
+                      step.state === "pending" &&
+                        "border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-muted)]",
+                    )}
+                  >
+                    {step.state === "completed" ? (
+                      <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                    ) : (
+                      index + 1
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      {step.label}
+                    </p>
+                    <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                      {step.detail}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </CardContent>
         </Card>
+
+        {printError ? (
+          <Alert variant="destructive" role="alert">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
+            <AlertDescription>{printError}</AlertDescription>
+          </Alert>
+        ) : null}
 
         {returnedByManager ? (
           <Alert role="status">
@@ -384,7 +554,33 @@ export function QaReviewDetails({
           </Alert>
         ) : null}
 
-        {/* B. Submission Information & C. Review Decisions */}
+        {review.status === "returned" ? (
+          <Alert variant="warning" role="status">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+              <span>
+                <strong>Revision requested by QA Senior:</strong> Address the
+                feedback below and submit a revised report.
+              </span>
+              {isSubmitter ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/projects/${review.project_id}/upload`}>
+                      Open Workbook
+                    </Link>
+                  </Button>
+                  <Button asChild size="sm">
+                    <Link href={`/projects/${review.project_id}?tab=reviews`}>
+                      Revise &amp; Resubmit
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {/* B. Submitting QA Acknowledgment & C. Senior QA Assessment / Manager Certification */}
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
@@ -393,7 +589,7 @@ export function QaReviewDetails({
                   className="h-4 w-4 text-[var(--primary)]"
                   aria-hidden="true"
                 />
-                Submission Information
+                Submitting QA Acknowledgment
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-sm">
@@ -445,7 +641,7 @@ export function QaReviewDetails({
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                {showCertifiedLegacyNote ? (
+                {certified ? (
                   <Award
                     className="h-4 w-4 text-[var(--gold-primary)]"
                     aria-hidden="true"
@@ -456,7 +652,7 @@ export function QaReviewDetails({
                     aria-hidden="true"
                   />
                 )}
-                Review Decisions
+                Assessment &amp; Certification
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-sm">
@@ -960,95 +1156,58 @@ export function QaReviewDetails({
           </Card>
         )}
 
-        {/* On-Screen Electronic Signatures Summary (Approved or Certified reviews) */}
-        {(review.status === "approved" || certified) && (
+        {/* On-Screen Certificate Preview / Signatures + Review Activity Timeline */}
+        {events.length > 0 ? (
           <Card>
-            <CardHeader>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                <PenTool
-                  className="h-4 w-4 text-[var(--primary)]"
-                  aria-hidden="true"
-                />
-                Electronic Approval Signatures
+                <History className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" />
+                Review Activity &amp; Revision History
               </CardTitle>
+              <Badge variant="muted" className="tabular-nums">
+                {events.length} {events.length === 1 ? "event" : "events"}
+              </Badge>
             </CardHeader>
             <CardContent>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-4">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                    Reviewed and Approved by
-                  </p>
-                  {currentSignatures.senior ? (
-                    <div className="rounded-lg border border-[var(--border-subtle)] bg-white p-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={currentSignatures.senior.signature_data}
-                        alt={`QA Senior signature by ${currentSignatures.senior.signer_name}`}
-                        className="h-20 w-full object-contain"
-                      />
+              <ol className="relative space-y-3 border-l border-[var(--border-subtle)] pl-5 text-xs">
+                {events.map((event) => (
+                  <li key={event.id} className="relative space-y-1">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-[var(--surface-primary)]",
+                        event.action === "qa.review_release" || event.action === "qa.review_approve"
+                          ? "bg-[var(--status-pass-fg)]"
+                          : event.action.endsWith("_return")
+                            ? "bg-[var(--status-flaky-fg)]"
+                            : "bg-[var(--primary)]",
+                      )}
+                    />
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-[var(--text-primary)]">
+                        <span className="font-semibold">
+                          {reviewEventLabels[event.action] ?? "Updated by"}:
+                        </span>{" "}
+                        {event.actor}
+                      </p>
+                      <time
+                        dateTime={event.created_at}
+                        className="tabular-nums text-[var(--text-muted)]"
+                      >
+                        {historyTimestamp(event.created_at)} UTC
+                      </time>
                     </div>
-                  ) : (
-                    <p className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                      Legacy approval — electronic signature not recorded
-                    </p>
-                  )}
-                  <div className="text-xs text-[var(--text-secondary)]">
-                    <p className="font-semibold text-[var(--text-primary)]">
-                      {currentSignatures.senior?.signer_name ??
-                        reviewerName ??
-                        "Unavailable"}
-                    </p>
-                    <p>
-                      QA Senior
-                      {currentSignatures.senior?.signed_at
-                        ? ` · ${historyTimestamp(currentSignatures.senior.signed_at)} UTC`
-                        : review.reviewed_at
-                          ? ` · ${historyTimestamp(review.reviewed_at)} UTC`
-                          : ""}
-                    </p>
-                  </div>
-                </div>
-
-                {showCertifiedLegacyNote ? (
-                  <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                      Certified by
-                    </p>
-                    {currentSignatures.manager ? (
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-white p-2">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={currentSignatures.manager.signature_data}
-                          alt={`QA Manager signature by ${currentSignatures.manager.signer_name}`}
-                          className="h-20 w-full object-contain"
-                        />
-                      </div>
-                    ) : (
-                      <p className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                        Legacy certification — electronic signature not recorded
+                    {event.reason ? (
+                      <p className="whitespace-pre-wrap break-words rounded-md bg-[var(--surface-secondary)]/35 px-2.5 py-1.5 text-[var(--text-secondary)]">
+                        {event.reason}
                       </p>
-                    )}
-                    <div className="text-xs text-[var(--text-secondary)]">
-                      <p className="font-semibold text-[var(--text-primary)]">
-                        {currentSignatures.manager?.signer_name ??
-                          review.manager_name ??
-                          "Unavailable"}
-                      </p>
-                      <p>
-                        QA Manager
-                        {currentSignatures.manager?.signed_at
-                          ? ` · ${historyTimestamp(currentSignatures.manager.signed_at)} UTC`
-                          : review.certified_at
-                            ? ` · ${historyTimestamp(review.certified_at)} UTC`
-                            : ""}
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
             </CardContent>
           </Card>
-        )}
+        ) : null}
 
         {/* Signature Confirmation Dialog for QA Senior Approval & QA Manager Certification */}
         <Dialog
@@ -1146,369 +1305,21 @@ export function QaReviewDetails({
         </Dialog>
       </div>
 
-      {/* =====================================================================
-          FORMAL PRINTABLE QA CERTIFICATION (Print Preview & Exported PDF Only)
-         ===================================================================== */}
-      <article className="hidden print:block qa-cert-document">
-        {/* A & B. Official Concentrix Header */}
-        <header className="qa-cert-header print-avoid-break">
-          <div className="qa-cert-brand-row">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={printLogoRef}
-              src="/brand/concentrix-logo.png"
-              alt="Concentrix"
-              width={533}
-              height={97}
-              loading="eager"
-              decoding="sync"
-              className="qa-cert-logo"
-            />
-          </div>
-          <div className="qa-cert-divider" />
-          <div className="qa-cert-title-block">
-            <h1 className="qa-cert-title">QUALITY ASSURANCE CERTIFICATION</h1>
-            <p className="qa-cert-project">{projectName}</p>
-          </div>
-        </header>
-
-        {/* C. Certification Information */}
-        <section className="qa-cert-section print-avoid-break">
-          <h2 className="qa-cert-section-heading">Certification Information</h2>
-          <dl className="qa-cert-info-grid">
-            <div className="qa-cert-info-item">
-              <dt>Project Name</dt>
-              <dd>{projectName}</dd>
-            </div>
-            <div className="qa-cert-info-item">
-              <dt>Certification Scope</dt>
-              <dd>
-                {projectReview
-                  ? "Project Certification"
-                  : `Run Certification (Run ${review.root_run_id?.slice(0, 8)})`}
-              </dd>
-            </div>
-            <div className="qa-cert-info-item">
-              <dt>Certification Status</dt>
-              <dd>{statusLabel}</dd>
-            </div>
-            <div className="qa-cert-info-item">
-              <dt>Submission Date (UTC)</dt>
-              <dd>{historyTimestamp(review.submitted_at)}</dd>
-            </div>
-            <div className="qa-cert-info-item">
-              <dt>Total Test Cases Reviewed</dt>
-              <dd>{review.snapshot.length}</dd>
-            </div>
-            {submittedByName ? (
-              <div className="qa-cert-info-item">
-                <dt>Submitted By</dt>
-                <dd>{submittedByName}</dd>
-              </div>
-            ) : null}
-            {reviewerName ? (
-              <div className="qa-cert-info-item">
-                <dt>Assigned QA Senior / Reviewer</dt>
-                <dd>{reviewerName}</dd>
-              </div>
-            ) : null}
-            {review.reviewed_at ? (
-              <div className="qa-cert-info-item">
-                <dt>Senior Decision Date (UTC)</dt>
-                <dd>{historyTimestamp(review.reviewed_at)}</dd>
-              </div>
-            ) : null}
-            {certified && review.certified_at ? (
-              <div className="qa-cert-info-item">
-                <dt>Certification / Release Date (UTC)</dt>
-                <dd>{historyTimestamp(review.certified_at)}</dd>
-              </div>
-            ) : null}
-            {certified && review.manager_name ? (
-              <div className="qa-cert-info-item">
-                <dt>Certified / Released By</dt>
-                <dd>{review.manager_name}</dd>
-              </div>
-            ) : null}
-          </dl>
-
-          {review.submission_note ? (
-            <div className="qa-cert-note">
-              <h3>Submission Notes</h3>
-              <p>{review.submission_note}</p>
-            </div>
-          ) : null}
-          {review.review_note ? (
-            <div className="qa-cert-note">
-              <h3>Senior Review Notes</h3>
-              <p>{review.review_note}</p>
-            </div>
-          ) : null}
-          {review.decision_note ? (
-            <div className="qa-cert-note">
-              <h3>Manager Decision Notes</h3>
-              <p>{review.decision_note}</p>
-            </div>
-          ) : null}
-        </section>
-
-        {/* D. Test Results Summary */}
-        <section className="qa-cert-section print-avoid-break">
-          <h2 className="qa-cert-section-heading">Test Results Summary</h2>
-          <table className="qa-cert-summary-table">
-            <thead>
-              <tr>
-                {outcomeCounts.map(({ status, label: statusText }) => (
-                  <th key={status}>{statusText}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                {outcomeCounts.map(({ status, count }) => (
-                  <td key={status}>{count}</td>
-                ))}
-              </tr>
-            </tbody>
-          </table>
-        </section>
-
-        {/* D2. Printable Failure Classification Breakdown */}
-        {failureClassificationSummary.totalFailures > 0 ? (
-          <section className="qa-cert-section print-avoid-break">
-            <h2 className="qa-cert-section-heading">
-              Failure Classification Breakdown
-            </h2>
-            {showCertifiedLegacyNote ? (
-              <p className="text-xs text-slate-600">
-                {failureClassificationSummary.totalFailures} non-passing{" "}
-                {failureClassificationSummary.totalFailures === 1
-                  ? "case was"
-                  : "cases were"}{" "}
-                recorded in this snapshot. Historical failure categories are not
-                frozen in certification snapshots; live edits after certification
-                are omitted to preserve report integrity.
-              </p>
-            ) : (
-              <table className="qa-cert-summary-table">
-                <thead>
-                  <tr>
-                    {failureClassificationSummary.categories.map(
-                      ({ category }) => (
-                        <th key={category}>{category}</th>
-                      ),
-                    )}
-                    <th>{UNCLASSIFIED_CATEGORY}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    {failureClassificationSummary.categories.map(
-                      ({ category, count }) => (
-                        <td key={category}>{count}</td>
-                      ),
-                    )}
-                    <td>{failureClassificationSummary.unclassifiedCount}</td>
-                  </tr>
-                </tbody>
-              </table>
-            )}
-          </section>
-        ) : null}
-
-        {/* D3. Printable Failure Evidence Summary (Open Reviews Only) */}
-        {!certified && failureClassificationSummary.totalFailures > 0 ? (() => {
-          const openEvidenceCases = review.snapshot.map((row) => ({
-            caseId: row.caseId,
-            status: row.status,
-            failureEvidence: row.runId ? failureEvidenceByKey[`${row.runId}:${row.caseId}`] : undefined,
-          }));
-          const openCoverage = summarizeRunEvidenceCoverage(openEvidenceCases);
-          if (openCoverage.state !== "recorded") return null;
-          const failureRows = review.snapshot.filter(
-            (row) => row.runId && failureEvidenceByKey[`${row.runId}:${row.caseId}`],
-          );
-          return (
-            <section className="qa-cert-section print-avoid-break">
-              <h2 className="qa-cert-section-heading">
-                Failure Evidence Summary ({openCoverage.completeEvidenceCount}/{openCoverage.totalFailures} Complete · {openCoverage.coveragePercent}% Coverage)
-              </h2>
-              <table className="qa-cert-cases-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: "14%" }}>Test Case ID</th>
-                    <th style={{ width: "14%" }}>Evidence</th>
-                    <th style={{ width: "36%" }}>Failed Step</th>
-                    <th style={{ width: "18%" }}>Env / Build</th>
-                    <th style={{ width: "18%" }}>Missing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {failureRows.map((row) => {
-                    const ev = failureEvidenceByKey[`${row.runId}:${row.caseId}`]!;
-                    return (
-                      <tr key={row.caseId}>
-                        <td>{row.key}</td>
-                        <td>{ev.availability.complete ? "Complete" : "Incomplete"}</td>
-                        <td>{ev.failedStep.description}</td>
-                        <td>
-                          {ev.environment ?? "Not set"} / {ev.applicationBuild ?? "Not set"}
-                        </td>
-                        <td>
-                          {ev.availability.missingFields.length > 0
-                            ? ev.availability.missingFields.map(formatMissingEvidenceField).join(", ")
-                            : "None"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </section>
-          );
-        })() : null}
-
-        {/* E. Certified Test Cases */}
-        <section className="qa-cert-section">
-          <h2 className="qa-cert-section-heading">Certified Test Cases</h2>
-          <table className="qa-cert-cases-table">
-            <thead>
-              <tr>
-                <th style={{ width: "13%" }}>Test Case ID</th>
-                <th style={{ width: "37%" }}>Test Case</th>
-                <th style={{ width: "9%" }}>Version</th>
-                <th style={{ width: "16%" }}>Outcome</th>
-                <th style={{ width: "25%" }}>Evidence / Exceptions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {review.snapshot.map((row) => {
-                const exceptionNote = review.exceptions[row.caseId];
-                return (
-                  <tr key={row.caseId}>
-                    <td className="qa-cert-case-id">{row.key}</td>
-                    <td>{formatCredentialsForDisplay(row.title)}</td>
-                    <td className="qa-cert-center">v{row.version}</td>
-                    <td>
-                      <span
-                        className={cn(
-                          "qa-cert-outcome",
-                          row.status === "PASS" && "qa-cert-outcome-pass",
-                          (row.status === "FAIL" || row.status === "ERROR") &&
-                            "qa-cert-outcome-fail",
-                          row.status === "FLAKY" && "qa-cert-outcome-warn",
-                        )}
-                      >
-                        {label(row.status)}
-                      </span>
-                    </td>
-                    <td className="qa-cert-evidence">
-                      {row.runId ? (
-                        <div className="qa-cert-run-ref">
-                          Run: {row.runId.slice(0, 8)}
-                        </div>
-                      ) : (
-                        <div className="qa-cert-muted">No run evidence</div>
-                      )}
-                      {exceptionNote ? (
-                        <div className="qa-cert-exception">{exceptionNote}</div>
-                      ) : null}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
-
-        {/* F. Formal Electronic Approval Signatures (Print / PDF) */}
-        <section className="qa-cert-section print-avoid-break">
-          <h2 className="qa-cert-section-heading">Approval &amp; Certification Signatures</h2>
-          <div className="grid grid-cols-2 gap-6 pt-2">
-            <div className="rounded-md border border-slate-300 bg-white p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                Reviewed and Approved by
-              </p>
-              <div className="mt-3 flex h-24 items-center justify-center border-b border-slate-300 bg-white pb-2">
-                {currentSignatures.senior ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={currentSignatures.senior.signature_data}
-                    alt={`QA Senior signature by ${currentSignatures.senior.signer_name}`}
-                    className="max-h-20 max-w-full object-contain"
-                  />
-                ) : (
-                  <span className="text-[11px] italic text-slate-500">
-                    Legacy unsigned approval record
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 space-y-0.5 text-xs text-slate-800">
-                <p className="font-semibold">
-                  {currentSignatures.senior?.signer_name ??
-                    reviewerName ??
-                    "Unavailable"}
-                </p>
-                <p className="text-[11px] text-slate-600">QA Senior</p>
-                <p className="text-[11px] tabular-nums text-slate-600">
-                  Signed:{" "}
-                  {currentSignatures.senior?.signed_at
-                    ? `${historyTimestamp(currentSignatures.senior.signed_at)} UTC`
-                    : review.reviewed_at
-                      ? `${historyTimestamp(review.reviewed_at)} UTC`
-                      : "Pending"}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-md border border-slate-300 bg-white p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                Certified by
-              </p>
-              <div className="mt-3 flex h-24 items-center justify-center border-b border-slate-300 bg-white pb-2">
-                {currentSignatures.manager ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={currentSignatures.manager.signature_data}
-                    alt={`QA Manager signature by ${currentSignatures.manager.signer_name}`}
-                    className="max-h-20 max-w-full object-contain"
-                  />
-                ) : (
-                  <span className="text-[11px] italic text-slate-500">
-                    {certified
-                      ? "Legacy unsigned certification record"
-                      : "Pending QA Manager certification"}
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 space-y-0.5 text-xs text-slate-800">
-                <p className="font-semibold">
-                  {currentSignatures.manager?.signer_name ??
-                    (certified ? review.manager_name : null) ??
-                    "Pending"}
-                </p>
-                <p className="text-[11px] text-slate-600">QA Manager</p>
-                <p className="text-[11px] tabular-nums text-slate-600">
-                  Signed:{" "}
-                  {currentSignatures.manager?.signed_at
-                    ? `${historyTimestamp(currentSignatures.manager.signed_at)} UTC`
-                    : certified && review.certified_at
-                      ? `${historyTimestamp(review.certified_at)} UTC`
-                      : "Pending"}
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* G. Restrained Certification Footer */}
-        <footer className="qa-cert-footer print-avoid-break">
-          <span>{projectName}</span>
-          <span>
-            Review Ref: {review.id.slice(0, 8)} · {statusLabel}
-          </span>
-        </footer>
-      </article>
+      {/* Unified Certificate Preview & Formal Printable A4 Document */}
+      <QaCertificateDocument
+        projectName={projectName}
+        review={review}
+        statusLabel={statusLabel}
+        submittedByName={submittedByName}
+        reviewerName={reviewerName}
+        readiness={certificateReadiness}
+        outcomeCounts={outcomeCounts}
+        failureClassificationSummary={failureClassificationSummary}
+        showCertifiedLegacyNote={showCertifiedLegacyNote}
+        openCoverage={openEvidenceCoverage}
+        failureEvidenceByKey={failureEvidenceByKey}
+        printContainerRef={printContainerRef}
+      />
     </div>
   );
 }
