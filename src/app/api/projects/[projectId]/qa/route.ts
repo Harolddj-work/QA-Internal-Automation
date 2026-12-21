@@ -76,6 +76,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       sheetsProcessed: string[];
       separatedCount: number;
       otherFilesDetected: string[];
+      conversationConflicts: Array<{ key: string; resolution: string; reason: string }>;
     } | null = null;
     let runOptions: {
       interactionId: string | null;
@@ -128,6 +129,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         sheetsProcessed: parsed.sheetsProcessed,
         separatedCount: resolved.separatedCount,
         otherFilesDetected: resolved.otherFilesDetected,
+        conversationConflicts: resolved.conversationConflicts,
       };
     } else {
       const body: unknown = await request.json();

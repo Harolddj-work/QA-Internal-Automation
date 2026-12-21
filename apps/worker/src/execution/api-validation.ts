@@ -161,11 +161,11 @@ export class TicketCaptureTracker {
 
   recordAction(action: {
     type: string;
-    url?: string;
-    value?: string;
-    description?: string;
-    sourceStep?: string;
-    locator?: { value?: string; name?: string };
+    url?: string | undefined;
+    value?: string | undefined;
+    description?: string | undefined;
+    sourceStep?: string | undefined;
+    locator?: { value?: string | undefined; name?: string | undefined } | undefined;
   }): void {
     const hint = `${action.description ?? ""} ${action.sourceStep ?? ""} ${action.locator?.value ?? ""} ${action.locator?.name ?? ""}`;
     if (action.type === "navigate" && typeof action.url === "string") {
@@ -191,7 +191,7 @@ export class TicketCaptureTracker {
     }
   }
 
-  attachToPage(page: Page): void {
+  attachToPage(page: Page): void {  
     page.on("response", (response: PWResponse) => {
       const url = response.url();
       if (!isZendeskHost(url)) return;

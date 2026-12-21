@@ -2,7 +2,18 @@ import type { ScreenshotEvidence } from "./screenshots.js";
 import { MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.ts";
 import type { AssertionEvidence } from "../qa/matching.ts";
 import type { ApiValidationResult } from "../qa/contracts.ts";
-import type { conversationTurnLabels, MatchingMethod } from "../qa/contracts.ts";
+import type {
+    BehaviorCheckPolicy,
+    BehaviorCheckStatus,
+    BehaviorCheckType,
+    BehaviorValidationMethod,
+    ContextCheckStatus,
+    ContextValidationPolicy,
+    conversationTurnLabels,
+    MatchingMethod,
+    NluValidationResult,
+    RepeatedRequestClassification,
+} from "../qa/contracts.ts";
 import {
     buildFailureEvidence,
     type AttemptLogEntry,
@@ -29,7 +40,73 @@ export interface AttemptFailureLog {
     reason: string;
     transient: boolean;
 }
+export interface ConversationBranchOutcome {
+    matchedRuleId?: string | undefined;
+    destinationTurnId: string | null;
+    terminated: boolean;
+    usedDefault: boolean;
+    ambiguous: boolean;
+    matchedRuleIds?: string[] | undefined;
+    reason: string;
+}
+export interface ConversationContextSlotSnapshot {
+    slot: string;
+    suppliedAtTurn: number;
+    suppliedAtTurnId?: string | undefined;
+    updatedAtTurn?: number | undefined;
+    sensitive: boolean;
+    displayValue: string;
+}
+export interface RepeatedRequestFinding {
+    slot: string;
+    suppliedAtTurn: number;
+    suppliedAtTurnId?: string | undefined;
+    classification: RepeatedRequestClassification;
+    matchedCue?: string | undefined;
+    reason: string;
+}
+export interface ConversationContextValidationResult {
+    status: Exclude<ContextCheckStatus, "NOT_CONFIGURED">;
+    policy: ContextValidationPolicy;
+    hardFailure: boolean;
+    requiresReview: boolean;
+    activeSlots: ConversationContextSlotSnapshot[];
+    findings: RepeatedRequestFinding[];
+    summary: string;
+}
+export interface BehaviorCheckOutcome {
+    id?: string | undefined;
+    type: BehaviorCheckType;
+    policy: BehaviorCheckPolicy;
+    method: BehaviorValidationMethod;
+    expected: string;
+    observed: string | null;
+    evidenceAvailable: boolean;
+    status: BehaviorCheckStatus;
+    hardFailure: boolean;
+    requiresReview: boolean;
+    reason: string;
+    detail?: Record<string, string | boolean> | undefined;
+}
+export interface BehaviorValidationResult {
+    status: BehaviorCheckStatus;
+    hardFailure: boolean;
+    requiresReview: boolean;
+    checks: BehaviorCheckOutcome[];
+    summary: string;
+}
+export interface ConversationExecutionTrace {
+    executedTurnIds: string[];
+    executedTurnCount: number;
+    maxExecutedTurns: number;
+    terminatedReason: "completed" | "explicit_end" | "branch_error" | "loop_limit" | "turn_error";
+    activeSlots: ConversationContextSlotSnapshot[];
+    /** Optional AIV-05 initial greeting validation evaluated before Turn 1. */
+    initialGreetingValidation?: BehaviorValidationResult | undefined;
+}
 export interface ConversationTurnResult {
+    /** Optional AIV-04 stable turn ID when configured on the turn. */
+    turnId?: string | undefined;
     number: number;
     input: string;
     expected: string[];
@@ -41,6 +118,127 @@ export interface ConversationTurnResult {
     score?: number | undefined;
     /** Approved reference answer that matched when multiple references were provided. */
     matchedAnswer?: string | undefined;
+    /** Optional AIV-03 deterministic NLU validation outcome for this turn. */
+    nluValidation?: NluValidationResult | undefined;
+    /** Optional AIV-04 branch transition outcome for this turn. */
+    branchDecision?: ConversationBranchOutcome | undefined;
+    /** Optional AIV-04 repeated-data-request context validation outcome for this turn. */
+    contextValidation?: ConversationContextValidationResult | undefined;
+    /** Optional AIV-05 behavioral and policy validation outcome for this turn. */
+    behaviorValidation?: BehaviorValidationResult | undefined;
+}
+export function scrubBehaviorValidationForPersistence(
+    validation: BehaviorValidationResult,
+    scrub: (text: string) => string,
+): BehaviorValidationResult {
+    return {
+        ...validation,
+        summary: scrub(validation.summary),
+        checks: validation.checks.map((check) => ({
+            ...check,
+            ...(check.id !== undefined ? { id: scrub(check.id) } : {}),
+            expected: scrub(check.expected),
+            observed: check.observed === null ? null : scrub(check.observed),
+            reason: scrub(check.reason),
+            ...(check.detail
+                ? {
+                    detail: Object.fromEntries(
+                        Object.entries(check.detail).map(([key, value]) => [
+                            scrub(key),
+                            typeof value === "string" ? scrub(value) : value,
+                        ]),
+                    ),
+                }
+                : {}),
+        })),
+    };
+}
+export function scrubContextSlotSnapshot(
+    snapshot: ConversationContextSlotSnapshot,
+    scrub: (text: string) => string,
+): ConversationContextSlotSnapshot {
+    return {
+        ...snapshot,
+        slot: scrub(snapshot.slot),
+        ...(snapshot.suppliedAtTurnId !== undefined ? { suppliedAtTurnId: scrub(snapshot.suppliedAtTurnId) } : {}),
+        displayValue: snapshot.sensitive ? "[redacted]" : scrub(snapshot.displayValue),
+    };
+}
+export function scrubConversationTraceForPersistence(
+    trace: ConversationExecutionTrace,
+    scrub: (text: string) => string,
+): ConversationExecutionTrace {
+    return {
+        ...trace,
+        executedTurnIds: trace.executedTurnIds.map((id) => scrub(id)),
+        activeSlots: trace.activeSlots.map((slot) => scrubContextSlotSnapshot(slot, scrub)),
+        ...(trace.initialGreetingValidation
+            ? { initialGreetingValidation: scrubBehaviorValidationForPersistence(trace.initialGreetingValidation, scrub) }
+            : {}),
+    };
+}
+export function scrubTurnForPersistence(
+    turn: ConversationTurnResult,
+    scrub: (text: string) => string,
+): ConversationTurnResult {
+    const nluValidation = turn.nluValidation
+        ? {
+            ...turn.nluValidation,
+            ...(turn.nluValidation.source !== undefined ? { source: scrub(turn.nluValidation.source) } : {}),
+            ...(turn.nluValidation.observedIntent !== undefined
+                ? { observedIntent: turn.nluValidation.observedIntent === null ? null : scrub(turn.nluValidation.observedIntent) }
+                : {}),
+            summary: scrub(turn.nluValidation.summary),
+            checks: turn.nluValidation.checks.map((check) => ({
+                ...check,
+                ...(check.entityName !== undefined ? { entityName: scrub(check.entityName) } : {}),
+                expected: scrub(check.expected),
+                observed: check.observed === null ? null : scrub(check.observed),
+                reason: scrub(check.reason),
+            })),
+        }
+        : undefined;
+    const branchDecision = turn.branchDecision
+        ? {
+            ...turn.branchDecision,
+            ...(turn.branchDecision.matchedRuleId !== undefined ? { matchedRuleId: scrub(turn.branchDecision.matchedRuleId) } : {}),
+            ...(turn.branchDecision.destinationTurnId !== null ? { destinationTurnId: scrub(turn.branchDecision.destinationTurnId) } : {}),
+            ...(turn.branchDecision.matchedRuleIds !== undefined
+                ? { matchedRuleIds: turn.branchDecision.matchedRuleIds.map((id) => scrub(id)) }
+                : {}),
+            reason: scrub(turn.branchDecision.reason),
+        }
+        : undefined;
+    const contextValidation = turn.contextValidation
+        ? {
+            ...turn.contextValidation,
+            summary: scrub(turn.contextValidation.summary),
+            activeSlots: turn.contextValidation.activeSlots.map((slot) => scrubContextSlotSnapshot(slot, scrub)),
+            findings: turn.contextValidation.findings.map((finding) => ({
+                ...finding,
+                slot: scrub(finding.slot),
+                ...(finding.suppliedAtTurnId !== undefined ? { suppliedAtTurnId: scrub(finding.suppliedAtTurnId) } : {}),
+                ...(finding.matchedCue !== undefined ? { matchedCue: scrub(finding.matchedCue) } : {}),
+                reason: scrub(finding.reason),
+            })),
+        }
+        : undefined;
+    const behaviorValidation = turn.behaviorValidation
+        ? scrubBehaviorValidationForPersistence(turn.behaviorValidation, scrub)
+        : undefined;
+    return {
+        ...turn,
+        ...(turn.turnId !== undefined ? { turnId: scrub(turn.turnId) } : {}),
+        input: scrub(turn.input),
+        expected: turn.expected.map((entry) => scrub(entry)),
+        actual: turn.actual === null ? null : scrub(turn.actual),
+        explanation: scrub(turn.explanation),
+        ...(turn.matchedAnswer !== undefined ? { matchedAnswer: scrub(turn.matchedAnswer) } : {}),
+        ...(nluValidation !== undefined ? { nluValidation } : {}),
+        ...(branchDecision !== undefined ? { branchDecision } : {}),
+        ...(contextValidation !== undefined ? { contextValidation } : {}),
+        ...(behaviorValidation !== undefined ? { behaviorValidation } : {}),
+    };
 }
 export interface AttemptResult extends SourceIdentity {
     attempt: AttemptNumber;
@@ -50,6 +248,7 @@ export interface AttemptResult extends SourceIdentity {
     actions: StepResult[];
     assertions: StepResult[];
     turns?: ConversationTurnResult[];
+    conversationTrace?: ConversationExecutionTrace | undefined;
     runtime: Record<string, unknown>;
     errors: string[];
     logs?: AttemptLogEntry[];

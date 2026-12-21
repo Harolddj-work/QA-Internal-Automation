@@ -62,9 +62,13 @@ import {
     type TargetEnvironmentMetadata,
 } from "./evidence.ts";
 import { writeWorkflowProgress } from "../workflow/progress.js";
-import { browserChatSetupRequired, type QaCaseContent } from "../qa/contracts.ts";
+import { browserChatSetupRequired, type HandoverPlatformEvidence, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
+import { formatTurnBehaviorSummary } from "../qa/behavior-validation.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
-import { planTurnResults, runBrowserConversation } from "./browser-conversation.ts";
+import { formatTurnNluSummary, planTurnResults, runBrowserConversation } from "./browser-conversation.ts";
+import { formatTurnBranchSummary } from "./conversation-branching.ts";
+import { formatTurnContextSummary } from "./conversation-context.ts";
+import { parseNluCaptureSourcesFromEnv } from "./nlu-capture.ts";
 import { environmentLoginField, type EnvironmentLogin } from "../qa/project-environment.ts";
 import {
     caseInvolvesLogin,
@@ -116,6 +120,9 @@ export interface RunnerOptions {
     retryDelayMs?: number;
     caseValidation?: ReadonlyMap<string, QaCaseContent>;
     semantic?: SemanticEvaluator;
+    nluCaptureSources?: readonly NluCaptureSourceConfig[] | undefined;
+    now?: (() => Date) | undefined;
+    handoverEvidence?: HandoverPlatformEvidence | undefined;
     signal?: AbortSignal;
     targetEnvironment?: string;
     targetBuild?: string;
@@ -140,6 +147,9 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
     const zendeskSubdomain = env.QA_ZENDESK_SUBDOMAIN?.trim() || undefined;
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
+    const nluCaptureSources = env.QA_NLU_CAPTURE_SOURCES?.trim()
+        ? parseNluCaptureSourcesFromEnv(env.QA_NLU_CAPTURE_SOURCES)
+        : undefined;
     const targetMetadata = resolveTargetMetadata(env);
     return {
         origins,
@@ -152,6 +162,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
         ...(zendeskSubdomain ? { zendeskSubdomain } : {}),
         ...(interactionDirectory ? { interactionDirectory } : {}),
+        ...(nluCaptureSources ? { nluCaptureSources } : {}),
         twoFactorTimeoutMs: twoFactorTimeoutRaw,
         retryDelayMs: retryDelayRaw,
         ...(targetMetadata.environment ? { targetEnvironment: targetMetadata.environment } : {}),
@@ -693,9 +704,45 @@ export async function executeAttempt(
             }
         }
         if (validation?.conversation && result.turns) {
-            await runBrowserConversation(page, validation.conversation, result.turns, {
-                replyTimeout: options.assertionTimeout, sensitiveValues, checkPage, semantic: options.semantic,
+            const conversationTrace = await runBrowserConversation(page, validation.conversation, result.turns, {
+                replyTimeout: options.assertionTimeout,
+                sensitiveValues,
+                checkPage,
+                semantic: options.semantic,
+                allowedOrigins: origins,
+                ...(options.nluCaptureSources ? { nluCaptureSources: options.nluCaptureSources } : {}),
+                ...(options.now ? { now: options.now } : {}),
+                ...(options.handoverEvidence ? { handoverEvidence: options.handoverEvidence } : {}),
             });
+            if (conversationTrace) {
+                result.conversationTrace = conversationTrace;
+                const traceLevel = conversationTrace.terminatedReason === "branch_error" || conversationTrace.terminatedReason === "loop_limit"
+                    ? "error"
+                    : conversationTrace.terminatedReason === "turn_error"
+                        ? "warn"
+                        : "info";
+                const pathSummary = conversationTrace.executedTurnIds.length > 0
+                    ? conversationTrace.executedTurnIds.join(" -> ")
+                    : "none";
+                logCollector.push(
+                    traceLevel,
+                    "runner",
+                    `Conversation path: ${pathSummary} (${conversationTrace.executedTurnCount}/${conversationTrace.maxExecutedTurns} turns, terminated: ${conversationTrace.terminatedReason}).`,
+                );
+                if (conversationTrace.initialGreetingValidation) {
+                    const igv = conversationTrace.initialGreetingValidation;
+                    const igvLevel = igv.status === "FAIL"
+                        ? "error"
+                        : igv.status === "REVIEW" || igv.status === "UNAVAILABLE"
+                            ? "warn"
+                            : "info";
+                    logCollector.push(
+                        igvLevel,
+                        "runner",
+                        redactEvidenceValue(`Initial greeting ${formatTurnBehaviorSummary(igv)}`, sensitiveValues),
+                    );
+                }
+            }
             for (const turn of result.turns) {
                 if (turn.status === "NOT_RUN") continue;
                 const detail = `Turn ${turn.number}. ${turn.explanation}`;
@@ -709,6 +756,48 @@ export async function executeAttempt(
                     ...(turn.matchedAnswer ? { matchedAnswer: turn.matchedAnswer } : {}),
                 } });
                 if (status !== "PASS") logCollector.push(status === "ERROR" ? "warn" : "error", "runner", detail, turn.number - 1);
+                if (turn.nluValidation) {
+                    const level = turn.nluValidation.status === "FAIL"
+                        ? "error"
+                        : turn.nluValidation.status === "UNAVAILABLE"
+                            ? "warn"
+                            : "info";
+                    logCollector.push(level, "runner", `Turn ${turn.number} ${formatTurnNluSummary(turn.nluValidation)}`, turn.number - 1);
+                }
+                if (turn.branchDecision) {
+                    logCollector.push(
+                        turn.branchDecision.ambiguous ? "warn" : "info",
+                        "runner",
+                        `Turn ${turn.number} ${formatTurnBranchSummary(turn.branchDecision)}`,
+                        turn.number - 1,
+                    );
+                }
+                if (turn.contextValidation) {
+                    const level = turn.contextValidation.status === "FAIL"
+                        ? "error"
+                        : turn.contextValidation.status === "REVIEW"
+                            ? "warn"
+                            : "info";
+                    logCollector.push(
+                        level,
+                        "runner",
+                        `Turn ${turn.number} ${formatTurnContextSummary(turn.contextValidation)}`,
+                        turn.number - 1,
+                    );
+                }
+                if (turn.behaviorValidation) {
+                    const level = turn.behaviorValidation.status === "FAIL"
+                        ? "error"
+                        : turn.behaviorValidation.status === "REVIEW" || turn.behaviorValidation.status === "UNAVAILABLE"
+                            ? "warn"
+                            : "info";
+                    logCollector.push(
+                        level,
+                        "runner",
+                        redactEvidenceValue(`Turn ${turn.number} ${formatTurnBehaviorSummary(turn.behaviorValidation)}`, sensitiveValues),
+                        turn.number - 1,
+                    );
+                }
             }
             const decisiveTurn = result.turns.find(turn => turn.status === "ERROR")
                 ?? result.turns.find(turn => turn.status === "FAIL")
@@ -719,6 +808,25 @@ export async function executeAttempt(
                 result.failureReason = reason;
                 if (result.status === "ERROR") result.errors.push(reason);
                 if (decisiveTurn.status === "REVIEW") result.runtime.reviewRequired = true;
+            }
+            const igv = conversationTrace?.initialGreetingValidation;
+            if (igv) {
+                const hasErrorTurn = result.turns.some(turn => turn.status === "ERROR");
+                const hasFailTurn = result.turns.some(turn => turn.status === "FAIL");
+                const igvReason = redactEvidenceValue(`Initial greeting. ${formatTurnBehaviorSummary(igv)}`, sensitiveValues);
+                if (igv.hardFailure && !hasErrorTurn) {
+                    result.status = "FAIL";
+                    if (!result.failureReason) {
+                        result.failureReason = igvReason;
+                    }
+                } else if (igv.requiresReview && !hasErrorTurn && !hasFailTurn) {
+                    result.status = "ERROR";
+                    result.runtime.reviewRequired = true;
+                    result.errors.push(igvReason);
+                    if (!result.failureReason) {
+                        result.failureReason = igvReason;
+                    }
+                }
             }
             return result;
         }
