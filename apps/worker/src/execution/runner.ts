@@ -317,15 +317,10 @@ export async function executeAttempt(
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
-    try {
-        if (isDirectApiCase && !effectiveStorageState) {
-            throw new MissingZendeskAccountSessionError();
-        }
-        if (isDirectApiCase) {
-            result.runtime.authMode = "zendesk_account_session";
-        }
-        context = await browser.newContext({ serviceWorkers: "block", ...(effectiveStorageState ? { storageState: effectiveStorageState } : {}) });
-        await context.route("**/*", async (route) => {
+    const openBrowserPage = async (storageState?: string) => {
+        const nextContext = await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
+        context = nextContext;
+        await nextContext.route("**/*", async (route) => {
             const request = route.request();
             if (request.isNavigationRequest()) {
                 try {
@@ -351,7 +346,8 @@ export async function executeAttempt(
                     if (location && response.status() >= 300 && response.status() < 400) {
                         let redirectUrl: string | undefined;
                         try {
-                            assertApprovedUrl(new URL(location, request.url()).href, origins);
+                            redirectUrl = new URL(location, request.url()).href;
+                            assertApprovedUrl(redirectUrl, origins);
                         } catch {
                             recordBlockedNavigation(redirectUrl);
                             await route.abort();
