@@ -5,10 +5,14 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
+  CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   EyeOff,
+  Files,
   FileSpreadsheet,
   Globe,
   History,
@@ -18,10 +22,11 @@ import {
   Pencil,
   Play,
   PlayCircle,
+  Plug,
   Plus,
   RotateCcw,
+  Settings2,
   ShieldAlert,
-  ShieldCheck,
   Trash2,
   WandSparkles,
   X,
@@ -42,7 +47,7 @@ import {
 import { Input } from "@/shared/components/ui/input";
 import { Label } from "@/shared/components/ui/label";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   Table,
   TableBody,
@@ -52,6 +57,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/components/ui/table";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/shared/components/ui/tooltip";
+import {
+  CaseDetailsDrawer,
+  hasPotentialUnvaultedSecret,
+} from "@/modules/test-cases/components/case-details-drawer";
 import type { CaseEnvironmentVariable } from "@/modules/projects/services/project-environment-settings";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
@@ -133,14 +147,14 @@ const blank: QaCaseContent = {
   draft: false,
 };
 
-const fieldClass = `${nativeSelectClassName} w-full`;
-const selectClass = `${nativeSelectClassName} h-10`;
+const leftEditorFields = [
+  ["precondition", "Preconditions", 4000, 5, "min-h-[124px]"],
+  ["testData", "Test Data", 4000, 6, "min-h-[156px]"],
+] as const;
 
-const textFields = [
-  ["precondition", "Preconditions", 4000],
-  ["testData", "Test data", 4000],
-  ["steps", "Test steps", 12000],
-  ["expected", "Expected result", 8000],
+const rightEditorFields = [
+  ["steps", "Test Steps", 12000, 9, "min-h-[212px]"],
+  ["expected", "Expected Result", 8000, 5, "min-h-[124px]"],
 ] as const;
 
 const MANUAL_FILE_FILTER = "__manual__";
@@ -248,6 +262,29 @@ function needsCredentialReview(content: QaCaseContent): boolean {
 
 function getDeleteConfirmationName(item: LibraryCase): string {
   return item.content.title.trim() || item.case_key.trim();
+}
+
+function safeCaseScenarioPreview(rawTitle: string): { text: string; muted: boolean } {
+  const normalized = rawTitle.replace(/\s+/g, " ").trim();
+  if (!normalized) {
+    return { text: "No scenario summary available", muted: true };
+  }
+  if (hasPotentialUnvaultedSecret(normalized)) {
+    return {
+      text: "Scenario preview withheld pending credential review",
+      muted: true,
+    };
+  }
+  const masked = formatCredentialsForDisplay(normalized, {
+    revealed: false,
+    decryptedByToken: {},
+  });
+  const words = masked.split(/\s+/).filter(Boolean);
+  const preview = words.length > 6 ? `${words.slice(0, 6).join(" ")}…` : masked;
+  return {
+    text: preview,
+    muted: false,
+  };
 }
 
 function compactPrepBadge(
@@ -411,6 +448,7 @@ export function QaCaseLibrary({
   const [manualOAuthKey, setManualOAuthKey] = useState("");
   const [zendeskAccountSession, setZendeskAccountSession] =
     useState<SignedInZendeskAccount | null>(null);
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [pendingRunPayload, setPendingRunPayload] = useState<{
     selected?: string[];
     previous?: string;
@@ -1077,6 +1115,36 @@ export function QaCaseLibrary({
     [activeInteractionId],
   );
 
+  const currentWorkbookName =
+    fileFilter !== "all" && fileFilter !== MANUAL_FILE_FILTER
+      ? fileFilter
+      : availableSourceFiles.files.length === 1
+        ? availableSourceFiles.files[0]
+        : availableSourceFiles.files.length > 1
+          ? `${availableSourceFiles.files.length} workbooks`
+          : "No workbook";
+
+  const attentionCount = active.filter((item) => {
+    const prep = prepFor(item);
+    return (
+      item.content.draft ||
+      (prep && prep.status !== "READY" && prep.status !== "SKIPPED")
+    );
+  }).length;
+
+  const missingAccountConn =
+    projectAuthRequirements.requiresZendeskAccountLogin && !zendeskAccountSession;
+  const missingOAuthConn =
+    !requiresEnvironment &&
+    projectAuthRequirements.requiresZendeskOAuth &&
+    !connectedOAuth &&
+    !manualOAuthKey.trim();
+  const missingConnCount =
+    (missingAccountConn ? 1 : 0) + (missingOAuthConn ? 1 : 0);
+  const hasAnyConnection = Boolean(
+    zendeskAccountSession || connectedOAuth || manualOAuthKey.trim(),
+  );
+
   let fileCardStatus: UploadedFileStatus = "selected";
   let fileCardDetail = "Waiting to open file";
   if (parsingPhase === "reading") {
@@ -1308,88 +1376,156 @@ export function QaCaseLibrary({
         </Alert>
       )}
 
-      {/* Section A: Minimalist Workbook Summary */}
-      <section aria-label="Workbook summary" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            Workbook
-          </p>
-          <p className="mt-1 truncate text-sm font-semibold text-[var(--text-primary)]">
-            {fileFilter !== "all" && fileFilter !== MANUAL_FILE_FILTER
-              ? fileFilter
-              : availableSourceFiles.files.length === 1
-                ? availableSourceFiles.files[0]
-                : availableSourceFiles.files.length > 1
-                  ? `${availableSourceFiles.files.length} workbooks`
-                  : "No workbook"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            {active.length} active · {retiredCount} retired
-          </p>
-        </div>
+      {/* Section A: Five Individual Dashboard-Inspired Workbook Metric Cards */}
+      <section
+        aria-label="Workbook summary"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(0,2.25fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]"
+      >
+            {/* 1. Workbook — Teal (~36% desktop width) */}
+            <div className="workbook-metric-card workbook-metric-teal flex min-h-[106px] min-w-0 cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Workbook
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="block w-full truncate text-left text-sm font-semibold text-[var(--text-primary)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    title={currentWorkbookName}
+                    aria-label={`Current workbook: ${currentWorkbookName}`}
+                  >
+                    {currentWorkbookName}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-sm break-all">
+                  {currentWorkbookName}
+                </TooltipContent>
+              </Tooltip>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Current workbook
+              </p>
+            </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            Total Cases
-          </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-[var(--text-primary)]">
-            {cases.length}
-          </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            {visible.length} shown in table
-          </p>
-        </div>
+            {/* 2. Cases — Blue */}
+            <div className="workbook-metric-card workbook-metric-blue flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Cases
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                >
+                  <Files className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                {cases.length}
+              </p>
+              <p className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                {visible.length} shown · {active.length} active
+              </p>
+            </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            Ready
-          </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-[var(--status-pass-fg)]">
-            {ready.length}
-          </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            Eligible for execution
-          </p>
-        </div>
+            {/* 3. Ready — Emerald */}
+            <div className="workbook-metric-card workbook-metric-emerald flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Ready
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                {ready.length}
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Eligible for execution
+              </p>
+            </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            Needs Attention
-          </p>
-          <p className="mt-1 text-xl font-bold tabular-nums text-[var(--status-flaky-fg)]">
-            {active.filter((item) => {
-              const prep = prepFor(item);
-              return (
-                item.content.draft ||
-                (prep && prep.status !== "READY" && prep.status !== "SKIPPED")
-              );
-            }).length}
-          </p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            Drafts or invalid steps
-          </p>
-        </div>
-      </section>
+            {/* 4. Attention — Amber */}
+            <div className="workbook-metric-card workbook-metric-amber flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Attention
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                {attentionCount}
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Requires review
+              </p>
+            </div>
 
-      {/* Section B: Dedicated Main Workflow Actions */}
+            {/* 5. Retired — Slate */}
+            <div className="workbook-metric-card workbook-metric-slate flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Retired
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
+                {retiredCount}
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Retired test cases
+              </p>
+            </div>
+          </section>
+
+      {/* Section B: Run Environment & Compact Unified Action Toolbar */}
       {canEdit && requiresEnvironment && (
-        <div className="space-y-2 rounded-lg border p-4">
-          <Label htmlFor="project-run-environment">Run environment</Label>
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
+          <Label htmlFor="project-run-environment" className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
+            Run environment
+          </Label>
           {environments.length ? (
-            <select
+            <SelectField
               id="project-run-environment"
-              className={`${nativeSelectClassName} block max-w-xl`}
+              aria-label="Run environment"
+              placeholder="Select an environment"
+              className="max-w-md flex-1"
               value={environmentId}
               disabled={isBusy}
-              onChange={(event) => {
-                setSelectedEnvironment(event.target.value);
+              onValueChange={(next) => {
+                setSelectedEnvironment(next);
                 setPrepared({});
                 setError("");
               }}
-            >
-              <option value="">Select an environment</option>
-              {environments.map((environment) => <option key={environment.id} value={environment.id}>{environment.name} ({environment.base_url})</option>)}
-            </select>
+              options={[
+                { value: "", label: "Select an environment" },
+                ...environments.map((environment) => ({
+                  value: environment.id,
+                  label: `${environment.name} (${environment.base_url})`,
+                })),
+              ]}
+            />
           ) : (
             <p className="text-sm text-[var(--text-secondary)]">
               <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> before running cases.
@@ -1399,138 +1535,100 @@ export function QaCaseLibrary({
       )}
       {canEdit && (
         <section
-          aria-label="Main workflow actions"
-          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 shadow-[var(--card-shadow)]"
+          aria-label="Test case actions"
+          className="space-y-2.5"
         >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                Main Actions
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Prepare, run, or add test cases in this project.
-              </p>
-            </div>
-            {failedActiveIds.length > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isBusy}
-                title="Filter and select failed or blocked cases"
-                onClick={() => {
-                  setShowRetired(false);
-                  setOutcomeFilter("failed_any");
-                  setSelected(failedActiveIds);
-                }}
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                Failed ({failedActiveIds.length})
-              </Button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--surface-secondary)]/30 p-3.5">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  All Ready ({ready.length})
-                </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Execute all eligible cases
-                </p>
-              </div>
-              <Button
-                size="sm"
-                variant={ready.length > 0 ? "default" : "outline"}
-                disabled={isBusy || !ready.length}
-                title={`Run all ${ready.length} ready cases`}
-                onClick={() =>
-                  startRun({
-                    selected: ready.map((item) => item.id),
-                    label: `All ready cases (${ready.length})`,
-                    initiator: "all",
-                  })
-                }
-              >
-                {isRunning && runInitiator === "all" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 shadow-[var(--card-shadow)]">
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Test Cases
+                </h2>
+                <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                  {ready.length} ready
+                  {selectedReady.length > 0
+                    ? ` · ${selectedReady.length} selected`
+                    : ""}
+                </span>
+                {failedActiveIds.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-[var(--status-fail-fg)]"
+                    disabled={isBusy}
+                    title="Filter and select failed or blocked cases"
+                    onClick={() => {
+                      setShowRetired(false);
+                      setOutcomeFilter("failed_any");
+                      setSelected(failedActiveIds);
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Failed ({failedActiveIds.length})
+                  </Button>
                 )}
-                {isRunning && runInitiator === "all" ? "Running…" : "Run"}
-              </Button>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--surface-secondary)]/30 p-3.5">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  Preparation ({selectedActive.length || preparationIds.length})
-                </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Compile steps for Playwright
-                </p>
               </div>
-              <Button
-                size="sm"
-                variant={
-                  ready.length === 0 && preparationIds.length > 0
-                    ? "default"
-                    : "secondary"
-                }
-                disabled={isBusy || !preparationIds.length}
-                title="Prepare eligible test cases for browser automation"
-                onClick={() =>
-                  void submit({ action: "prepare", selected: preparationIds }, "")
-                }
-              >
-                <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Prepare
-              </Button>
-            </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--surface-secondary)]/30 p-3.5">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  Selected ({selectedReady.length})
-                </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Run checked eligible cases
-                </p>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isBusy || !selectedReady.length}
-                title={`Execute ${selectedReady.length} selected ready case(s)`}
-                onClick={() =>
-                  startRun({
-                    selected: selectedReady,
-                    label: `Selected cases (${selectedReady.length})`,
-                    initiator: "selected",
-                  })
-                }
-              >
-                {isRunning && runInitiator === "selected" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {isRunning && runInitiator === "selected" ? "Running…" : "Execute"}
-              </Button>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--surface-secondary)]/30 p-3.5">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  Custom Case
-                </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Author a manual test case
-                </p>
-              </div>
-              <div className="flex flex-wrap justify-end gap-2">
-                <CaseTemplateDialog projectId={projectId} />
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Utility: Connections */}
                 <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isRunning}
+                  title={
+                    missingConnCount > 0
+                      ? `${missingConnCount} required Zendesk connection${missingConnCount === 1 ? "" : "s"} missing`
+                      : "Manage Zendesk Account Sign-In and OAuth connections"
+                  }
+                  onClick={() => setConnectionsOpen(true)}
+                  className={
+                    missingConnCount > 0
+                      ? "border-[var(--status-flaky-border)] text-[var(--text-primary)]"
+                      : undefined
+                  }
+                >
+                  <Plug className="h-3.5 w-3.5" aria-hidden="true" />
+                  Connections
+                  {missingConnCount > 0 ? (
+                    <span
+                      aria-label={`${missingConnCount} required`}
+                      className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--status-flaky-fg)] px-1 text-[10px] font-bold text-[var(--bg-deep)]"
+                    >
+                      {missingConnCount}
+                    </span>
+                  ) : hasAnyConnection ? (
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 rounded-full bg-[var(--status-pass-fg)]"
+                    />
+                  ) : null}
+                </Button>
+
+                {/* Utility: Templates */}
+                <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
+
+                {/* Secondary: Prepare */}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={
+                    ready.length === 0 && preparationIds.length > 0
+                      ? "secondary"
+                      : "outline"
+                  }
+                  disabled={isBusy || !preparationIds.length}
+                  title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`}
+                  onClick={() =>
+                    void submit({ action: "prepare", selected: preparationIds }, "")
+                  }
+                >
+                  <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  Prepare
+                </Button>
+
+                {/* Secondary: Add */}
+                <Button
+                  type="button"
                   size="sm"
                   variant={cases.length === 0 ? "default" : "outline"}
                   disabled={isBusy}
@@ -1540,10 +1638,91 @@ export function QaCaseLibrary({
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   Add
                 </Button>
+
+                {/* Explicit Selected Execution Scope (shown when eligible cases are checked) */}
+                {selectedReady.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={isBusy}
+                    title={`Run ${selectedReady.length} selected eligible test case(s)`}
+                    onClick={() =>
+                      startRun({
+                        selected: selectedReady,
+                        label: `Selected cases (${selectedReady.length})`,
+                        initiator: "selected",
+                      })
+                    }
+                  >
+                    {isRunning && runInitiator === "selected" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {isRunning && runInitiator === "selected"
+                      ? "Running…"
+                      : `Selected (${selectedReady.length})`}
+                  </Button>
+                )}
+
+                {/* Primary: Run (All Eligible Cases — scope explicitly communicated) */}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={ready.length > 0 ? "default" : "outline"}
+                  disabled={isBusy || !ready.length}
+                  title={`Run all ${ready.length} eligible ready cases`}
+                  onClick={() =>
+                    startRun({
+                      selected: ready.map((item) => item.id),
+                      label: `All ready cases (${ready.length})`,
+                      initiator: "all",
+                    })
+                  }
+                >
+                  {isRunning && runInitiator === "all" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {isRunning && runInitiator === "all"
+                    ? "Running…"
+                    : `Run (${ready.length})`}
+                </Button>
               </div>
             </div>
-          </div>
-        </section>
+
+            {missingConnCount > 0 && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/70 px-3.5 py-2 text-xs text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-2">
+                  <AlertTriangle
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--status-flaky-fg)]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {missingAccountConn && missingOAuthConn
+                      ? "Zendesk Account Sign-In and Zendesk OAuth are required by test cases in this project."
+                      : missingAccountConn
+                        ? "Zendesk Account Sign-In is required for direct Zendesk API test cases."
+                        : "Zendesk OAuth connection is required by test cases in this project."}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => setConnectionsOpen(true)}
+                >
+                  Connections
+                </Button>
+              </div>
+            )}
+          </section>
       )}
 
       {/* Controlled Selection Action Bar (opens "What would you like to do?" dialog) */}
@@ -1658,7 +1837,7 @@ export function QaCaseLibrary({
       )}
 
       {/* Filter Bar: Search, Worksheet, Outcome/Failed, Show Retired Only */}
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/15 p-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2.5">
         <Input
           className="min-w-[200px] max-w-xs flex-1"
           aria-label="Search test cases"
@@ -1668,35 +1847,36 @@ export function QaCaseLibrary({
         />
 
         {availableWorksheets.length > 0 && (
-          <select
+          <SelectField
             aria-label="Filter by worksheet"
-            className={selectClass}
+            className="w-44 text-xs"
             value={effectiveSheetFilter}
-            onChange={(event) => setSheetFilter(event.target.value)}
-          >
-            <option value="all">All worksheets</option>
-            {availableWorksheets.map((sheetName) => (
-              <option key={sheetName} value={sheetName}>
-                {sheetName}
-              </option>
-            ))}
-          </select>
+            onValueChange={(next) => setSheetFilter(next)}
+            options={[
+              { value: "all", label: "All worksheets" },
+              ...availableWorksheets.map((sheetName) => ({
+                value: sheetName,
+                label: sheetName,
+              })),
+            ]}
+          />
         )}
 
-        <select
+        <SelectField
           aria-label="Filter by status or outcome"
-          className={selectClass}
+          className="w-52 text-xs"
           value={outcomeFilter}
-          onChange={(event) => setOutcomeFilter(event.target.value as OutcomeFilterValue)}
-        >
-          <option value="all">All statuses</option>
-          <option value="failed">Failed only</option>
-          <option value="failed_any">Failed / Error / Blocked / Flaky</option>
-          <option value="passed">Passed</option>
-          <option value="flaky">Flaky</option>
-          <option value="not_run">Not run yet</option>
-          <option value="needs_attention">Draft / Needs attention</option>
-        </select>
+          onValueChange={(next) => setOutcomeFilter(next as OutcomeFilterValue)}
+          options={[
+            { value: "all", label: "All statuses" },
+            { value: "failed", label: "Failed only" },
+            { value: "failed_any", label: "Failed / Error / Blocked / Flaky" },
+            { value: "passed", label: "Passed" },
+            { value: "flaky", label: "Flaky" },
+            { value: "not_run", label: "Not run yet" },
+            { value: "needs_attention", label: "Draft / Needs attention" },
+          ]}
+        />
 
         <label className="flex cursor-pointer items-center gap-2 text-sm">
           <input
@@ -1771,71 +1951,147 @@ export function QaCaseLibrary({
         </div>
       )}
 
-      {/* Unified Editable Workbook Preview & Test Cases Table */}
-      <TableContainer>
-        <Table aria-label="Test case library">
+      {/* Minimalist 7-Column Test Case Table */}
+      <TableContainer className="rounded-xl bg-[var(--surface-elevated)]">
+        <Table className="w-full min-w-[860px] table-fixed" aria-label="Test case library">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               {canEdit && (
-                <TableHead className="whitespace-nowrap" scope="col">
-                  <label className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all cases on this page"
-                      disabled={!pagedVisibleActive.length || isBusy}
-                      checked={allPageSelected}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        const ids = new Set(pagedVisibleActive.map((item) => item.id));
-                        setSelected((current) =>
-                          checked
-                            ? [...new Set([...current, ...ids])]
-                            : current.filter((id) => !ids.has(id)),
-                        );
-                      }}
-                    />
-                    <span>Select</span>
-                  </label>
+                <TableHead className="w-11 text-center" scope="col">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all cases on this page"
+                    className="h-4 w-4 cursor-pointer rounded align-middle accent-[var(--primary)]"
+                    disabled={!pagedVisibleActive.length || isBusy}
+                    checked={allPageSelected}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      const ids = new Set(pagedVisibleActive.map((item) => item.id));
+                      setSelected((current) =>
+                        checked
+                          ? [...new Set([...current, ...ids])]
+                          : current.filter((id) => !ids.has(id)),
+                      );
+                    }}
+                  />
                 </TableHead>
               )}
-              <TableHead scope="col">Case</TableHead>
-              <TableHead scope="col">Version</TableHead>
-              <TableHead scope="col">Status &amp; Last Run</TableHead>
-              <TableHead scope="col">Run Certification</TableHead>
-              <TableHead scope="col">Actions</TableHead>
+              <TableHead className="w-[34%]" scope="col">Case</TableHead>
+              <TableHead className="w-[10%] whitespace-nowrap" scope="col">Version</TableHead>
+              <TableHead className="w-[12%] whitespace-nowrap" scope="col">Status</TableHead>
+              <TableHead className="w-[13%] whitespace-nowrap" scope="col">Result</TableHead>
+              <TableHead className="w-[16%] whitespace-nowrap" scope="col">Certification</TableHead>
+              <TableHead className="w-[15%] whitespace-nowrap text-right" scope="col">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {pagedVisible.map((item) => {
               const preparation = prepFor(item);
+              const prepBadge = compactPrepBadge(item, preparation);
+              const scenarioPreview = safeCaseScenarioPreview(item.content.title);
               const latest = currentCaseOutcome(item, outcomes);
               const caseCertifications = certifications[item.id];
-              const currentCertification = caseCertifications?.find(({ version }) => version === item.current_version);
-              const previousCertification = caseCertifications?.find(({ version }) => version < item.current_version);
+              const currentCertification = caseCertifications?.find(
+                ({ version }) => version === item.current_version,
+              );
+              const isSelected = selectedActive.includes(item.id);
               const isInActiveRun = isRunning && runningCaseIds.includes(item.id);
               const isActivelyExecuting =
                 isInActiveRun &&
                 (activeProgress?.currentTestCaseId === item.case_key ||
                   activeProgress?.currentTestCaseId === item.id ||
                   (runningCaseIds.length === 1 && activeProgress?.phase === "execution"));
-              const caseTokens = collectVaultTokenIdsFromFields(
-                item.content as unknown as Record<string, unknown>,
-              );
-              const isCaseRevealed = Boolean(revealedCaseIds[item.id]);
-              const displayField = (value: string) =>
-                formatCredentialsForDisplay(value, {
-                  revealed: isCaseRevealed,
-                  decryptedByToken,
-                });
+              const canRunCase = canEdit && !item.retired && ready.includes(item);
+              const canPrepareCase =
+                canEdit &&
+                !item.retired &&
+                !ready.includes(item) &&
+                !item.content.draft &&
+                !item.content.skipReason;
+
+              const menuItems: ActionMenuItem[] = [
+                {
+                  id: "preview",
+                  label: "Details",
+                  icon: <Eye className="h-3.5 w-3.5" />,
+                  onSelect: () => setPreviewCase(item),
+                },
+                ...(preparation && !item.retired
+                  ? [
+                      {
+                        id: "prep-details",
+                        label: "Preparation",
+                        icon: <WandSparkles className="h-3.5 w-3.5" />,
+                        onSelect: () => setPrepDetailTarget({ item, preparation }),
+                      },
+                    ]
+                  : []),
+                ...(canEdit && !item.retired
+                  ? [
+                      {
+                        id: "edit",
+                        label: "Edit",
+                        icon: <Pencil className="h-3.5 w-3.5" />,
+                        disabled: isBusy,
+                        onSelect: () => setEditor(item),
+                      },
+                    ]
+                  : []),
+                {
+                  id: "history",
+                  label: "History",
+                  icon: <History className="h-3.5 w-3.5" />,
+                  href: `/projects/${projectId}/cases/${item.id}`,
+                },
+                ...(canEdit && !item.retired
+                  ? [
+                      {
+                        id: "retire",
+                        label: "Retire",
+                        icon: <Archive className="h-3.5 w-3.5" />,
+                        disabled: isBusy,
+                        onSelect: () => {
+                          setError("");
+                          setRetirement(item);
+                        },
+                      },
+                    ]
+                  : []),
+                ...(canEdit
+                  ? [
+                      {
+                        id: "delete",
+                        label: "Delete",
+                        icon: <Trash2 className="h-3.5 w-3.5" />,
+                        disabled: isBusy,
+                        destructive: true,
+                        onSelect: () => {
+                          setError("");
+                          setDeleteConfirmText("");
+                          setDeletionTarget(item);
+                        },
+                      },
+                    ]
+                  : []),
+              ];
+
               return (
-                <TableRow key={item.id}>
+                <TableRow
+                  key={item.id}
+                  className={
+                    isSelected
+                      ? "h-[66px] bg-[var(--primary)]/[0.06] transition-colors duration-150"
+                      : "h-[66px] transition-colors duration-150"
+                  }
+                >
                   {canEdit && (
-                    <TableCell className="align-top">
+                    <TableCell className="w-11 text-center align-middle">
                       <input
                         type="checkbox"
                         aria-label={`Select ${item.case_key}`}
+                        className="h-4 w-4 cursor-pointer rounded align-middle accent-[var(--primary)]"
                         disabled={item.retired || isBusy}
-                        checked={selectedActive.includes(item.id)}
+                        checked={isSelected}
                         onChange={(event) => {
                           const checked = event.currentTarget.checked;
                           setSelected((current) =>
@@ -1847,240 +2103,181 @@ export function QaCaseLibrary({
                       />
                     </TableCell>
                   )}
-                  <TableCell className="align-top">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[var(--text-primary)]">{item.case_key}</span>
-                      <span className="text-[var(--text-primary)]">{displayField(item.content.title)}</span>
-                      {caseTokens.length > 0 && (
-                        <Badge
-                          variant="muted"
-                          title={`${caseTokens.length} vaulted credential(s) masked by default`}
-                          className="inline-flex items-center gap-1 text-[11px] font-normal"
-                        >
-                          <Lock className="h-3 w-3 text-[var(--gold-primary)]" aria-hidden="true" />
-                          Vaulted
-                        </Badge>
-                      )}
-                    </div>
-                    {(item.content.sourceFile || item.content.sourceSheet) && (
-                      <p className="mt-1 truncate text-[11px] text-[var(--text-muted)]">
-                        {[item.content.sourceFile, item.content.sourceSheet]
-                          .filter(Boolean)
-                          .join(" · ")}
+
+                  {/* Case: Clickable Teal Case ID Badge + Single-Line Scenario Preview */}
+                  <TableCell className="py-2.5 pr-4 align-middle">
+                    <div className="flex min-w-0 flex-col items-start gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewCase(item)}
+                        aria-label={`Open details for ${item.case_key}`}
+                        className="workbook-case-badge max-w-full truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-elevated)]"
+                      >
+                        {item.case_key}
+                      </button>
+                      <p
+                        className={
+                          scenarioPreview.muted
+                            ? "w-full min-w-0 truncate text-[12.5px] font-normal italic leading-snug text-[var(--text-muted)]"
+                            : "w-full min-w-0 truncate text-[12.5px] font-normal leading-snug text-[var(--text-secondary)]"
+                        }
+                      >
+                        {scenarioPreview.text}
                       </p>
+                    </div>
+                  </TableCell>
+
+                  {/* Version: Clickable Soft Blue Version Badge -> Direct Version History */}
+                  <TableCell className="whitespace-nowrap align-middle tabular-nums">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Link
+                          href={`/projects/${projectId}/cases/${item.id}`}
+                          aria-label={`View version history for ${item.case_key} (v${item.current_version})`}
+                          className="workbook-version-badge focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-elevated)]"
+                        >
+                          v{item.current_version}
+                        </Link>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        View version history
+                      </TooltipContent>
+                    </Tooltip>
+                  </TableCell>
+
+                  {/* Status: Case Readiness ONLY */}
+                  <TableCell className="whitespace-nowrap align-middle">
+                    <Badge variant={prepBadge.variant} title={prepBadge.title}>
+                      {prepBadge.label}
+                    </Badge>
+                  </TableCell>
+
+                  {/* Result: Latest Execution Outcome ONLY */}
+                  <TableCell className="whitespace-nowrap align-middle">
+                    {isInActiveRun ? (
+                      isActivelyExecuting ? (
+                        <Badge
+                          variant="emerald"
+                          className="inline-flex items-center gap-1"
+                          title="Test case is currently executing"
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          Running
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="gold"
+                          className="inline-flex items-center gap-1"
+                          title="Test case is queued in the active execution run"
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          Queued
+                        </Badge>
+                      )
+                    ) : !item.retired && latest?.runId ? (
+                      <Link
+                        href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
+                        className="inline-flex items-center hover:opacity-85"
+                        title={`Open run ${latest.runId}`}
+                      >
+                        {renderCaseOutcomeBadge(latest.status)}
+                      </Link>
+                    ) : (
+                      <span
+                        className="text-xs text-[var(--text-muted)]"
+                        aria-label="No execution result"
+                      >
+                        —
+                      </span>
                     )}
                   </TableCell>
-                  <TableCell className="align-top tabular-nums text-[var(--text-secondary)]">
-                    v{item.current_version}
-                  </TableCell>
-                  <TableCell className="align-top">
-                    {(() => {
-                      const prepBadge = compactPrepBadge(item, preparation);
-                      return (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={prepBadge.variant} title={prepBadge.title}>
-                            {prepBadge.label}
-                          </Badge>
-                          {isInActiveRun ? (
-                            isActivelyExecuting ? (
-                              <Badge
-                                variant="emerald"
-                                className="inline-flex items-center gap-1"
-                                title="Test case is currently executing"
-                              >
-                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                                Running
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant="gold"
-                                className="inline-flex items-center gap-1"
-                                title="Test case is queued in the active execution run"
-                              >
-                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                                Queued
-                              </Badge>
-                            )
-                          ) : (
-                            !item.retired && (latest?.runId ? (
-                              <Link href={`/projects/${projectId}/runs/${latest.runId}`} className="inline-flex flex-wrap items-center gap-1 hover:underline" title={`Open run ${latest.runId}`}>
-                                <span className="text-xs text-[var(--text-secondary)]">Latest result:</span>
-                                {renderCaseOutcomeBadge(latest.status)}
-                                <span className="text-xs text-[var(--text-secondary)]">· run {latest.runId.slice(0, 8)}</span>
-                              </Link>
-                            ) : previousCertification && latest?.status === "NOT_RUN" ? (
-                              <span className="text-xs text-[var(--text-secondary)]">Not run for this version</span>
-                            ) : null)
-                          )}
-                          {preparation && !item.retired && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                              title="Open preparation details dialog"
-                              onClick={() => setPrepDetailTarget({ item, preparation })}
-                            >
-                              Details
-                            </Button>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </TableCell>
-                  <TableCell className="align-top">
+
+                  {/* Certification: Independent Certification State */}
+                  <TableCell className="whitespace-nowrap align-middle">
                     {certificationsUnavailable ? (
                       <span className="text-xs text-[var(--text-secondary)]">Unavailable</span>
                     ) : currentCertification ? (
-                      <QaCaseCertificationLink projectId={projectId} certification={currentCertification} />
+                      <QaCaseCertificationLink
+                        projectId={projectId}
+                        certification={currentCertification}
+                      />
                     ) : (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="muted">Not certified</Badge>
-                        {previousCertification && (
-                          <QaCaseCertificationLink projectId={projectId} certification={previousCertification} />
-                        )}
-                      </div>
+                      <Badge variant="muted">Not certified</Badge>
                     )}
                   </TableCell>
-                  <TableCell className="align-top">
-                    {(() => {
-                      const canRunCase = canEdit && !item.retired && ready.includes(item);
-                      const canPrepareCase =
-                        canEdit &&
-                        !item.retired &&
-                        !ready.includes(item) &&
-                        !item.content.draft &&
-                        !item.content.skipReason;
 
-                      const menuItems: ActionMenuItem[] = [
-                        {
-                          id: "preview",
-                          label: "Preview",
-                          icon: <Eye className="h-3.5 w-3.5" />,
-                          onSelect: () => setPreviewCase(item),
-                        },
-                        ...(canEdit && !item.retired
-                          ? [
-                              {
-                                id: "edit",
-                                label: "Edit",
-                                icon: <Pencil className="h-3.5 w-3.5" />,
-                                disabled: isBusy,
-                                onSelect: () => setEditor(item),
-                              },
-                            ]
-                          : []),
-                        {
-                          id: "history",
-                          label: "History",
-                          icon: <History className="h-3.5 w-3.5" />,
-                          href: `/projects/${projectId}/cases/${item.id}`,
-                        },
-                        ...(canEdit && !item.retired
-                          ? [
-                              {
-                                id: "retire",
-                                label: "Retire",
-                                icon: <Archive className="h-3.5 w-3.5" />,
-                                disabled: isBusy,
-                                onSelect: () => {
-                                  setError("");
-                                  setRetirement(item);
-                                },
-                              },
-                            ]
-                          : []),
-                        ...(canEdit
-                          ? [
-                              {
-                                id: "delete",
-                                label: "Delete",
-                                icon: <Trash2 className="h-3.5 w-3.5" />,
-                                disabled: isBusy,
-                                destructive: true,
-                                onSelect: () => {
-                                  setError("");
-                                  setDeleteConfirmText("");
-                                  setDeletionTarget(item);
-                                },
-                              },
-                            ]
-                          : []),
-                      ];
-
-                      return (
-                        <div className="flex items-center gap-2">
-                          {canRunCase ? (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              disabled={isBusy}
-                              title={`Run ${item.case_key}`}
-                              onClick={() =>
-                                startRun({
-                                  selected: [item.id],
-                                  label: `${item.case_key} — ${item.content.title}`,
-                                  initiator: "single",
-                                })
-                              }
-                            >
-                              {isInActiveRun ? (
-                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                              ) : (
-                                <Play className="h-3 w-3" aria-hidden="true" />
-                              )}
-                              {isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run"}
-                            </Button>
-                          ) : canPrepareCase ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={isBusy}
-                              title={`Prepare ${item.case_key}`}
-                              onClick={() =>
-                                void submit({ action: "prepare", selected: [item.id] }, "")
-                              }
-                            >
-                              <WandSparkles className="h-3 w-3" aria-hidden="true" />
-                              Prepare
-                            </Button>
-                          ) : canEdit && item.retired ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={isBusy}
-                              onClick={() =>
-                                void submit({ action: "restore", id: item.id }, "Case restored.")
-                              }
-                            >
-                              Restore
-                            </Button>
+                  {/* Actions */}
+                  <TableCell className="whitespace-nowrap text-right align-middle">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {canRunCase ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={isBusy}
+                          title={`Run ${item.case_key}`}
+                          onClick={() =>
+                            startRun({
+                              selected: [item.id],
+                              label: `${item.case_key} — ${item.content.title}`,
+                              initiator: "single",
+                            })
+                          }
+                        >
+                          {isInActiveRun ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              title={`Preview ${item.case_key}`}
-                              onClick={() => setPreviewCase(item)}
-                            >
-                              <Eye className="h-3 w-3" aria-hidden="true" />
-                              View
-                            </Button>
+                            <Play className="h-3 w-3" aria-hidden="true" />
                           )}
+                          {isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run"}
+                        </Button>
+                      ) : canPrepareCase ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          title={`Prepare ${item.case_key}`}
+                          onClick={() =>
+                            void submit({ action: "prepare", selected: [item.id] }, "")
+                          }
+                        >
+                          <WandSparkles className="h-3 w-3" aria-hidden="true" />
+                          Prepare
+                        </Button>
+                      ) : canEdit && item.retired ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void submit({ action: "restore", id: item.id }, "Case restored.")
+                          }
+                        >
+                          Restore
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          title={`Details for ${item.case_key}`}
+                          onClick={() => setPreviewCase(item)}
+                        >
+                          <Eye className="h-3 w-3" aria-hidden="true" />
+                          View
+                        </Button>
+                      )}
 
-                          <ActionMenu
-                            items={menuItems}
-                            triggerLabel={`More actions for ${item.case_key}`}
-                          />
-                        </div>
-                      );
-                    })()}
+                      <ActionMenu
+                        items={menuItems}
+                        triggerLabel={`More actions for ${item.case_key}`}
+                      />
+                    </div>
                   </TableCell>
                 </TableRow>
               );
             })}
             {!visible.length && (
               <TableRow className="hover:bg-transparent">
-                <TableCell className="p-5 text-[var(--text-muted)]" colSpan={canEdit ? 6 : 5}>
+                <TableCell className="p-6 text-center text-sm text-[var(--text-muted)]" colSpan={canEdit ? 7 : 6}>
                   {showRetired
                     ? "No retired cases match this filter."
                     : cases.length === 0
@@ -2109,70 +2306,130 @@ export function QaCaseLibrary({
         />
       ) : null}
 
-      {/* Zendesk Account Sign-In Card (auto-detected for direct Zendesk API calls — does not use OAuth) */}
-      {canEdit && (projectAuthRequirements.requiresZendeskAccountLogin || zendeskAccountSession) ? (
-        <Card>
-          <CardContent className="space-y-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                <Globe className="h-4 w-4 text-[var(--gold-primary)]" aria-hidden="true" />
-                Zendesk Account Sign-In (API Test Cases)
-              </div>
-              <Badge variant={zendeskAccountSession ? "emerald" : "gold"}>
-                {zendeskAccountSession ? "Signed in" : "API calls detected — OAuth not used"}
-              </Badge>
-            </div>
-            <ZendeskAccountConnector
-              idPrefix="zendesk-account-inline"
-              detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain}
-              accountSession={zendeskAccountSession}
-              disabled={isRunning}
-              onSessionChange={setZendeskAccountSession}
-            />
-          </CardContent>
-        </Card>
-      ) : null}
+      {/* Compact Zendesk Connections Dialog (Account Sign-In + OAuth) */}
+      {canEdit && (
+        <Dialog open={connectionsOpen} onOpenChange={setConnectionsOpen}>
+          <DialogContent
+            size="xl"
+            className="max-h-[88dvh] w-[min(94vw,680px)] max-w-[680px] overflow-x-hidden overflow-y-auto qa-scrollbar"
+          >
+            <DialogHeader className="min-w-0">
+              <DialogTitle>Connections</DialogTitle>
+              <DialogDescription>
+                Manage direct Zendesk Account Sign-In (API test cases) and Zendesk
+                OAuth connections for this project.
+              </DialogDescription>
+            </DialogHeader>
 
-      {/* Zendesk OAuth Configuration Card (auto-detected from uploaded workbook or project cases) */}
-      {canEdit && !requiresEnvironment && (projectAuthRequirements.requiresZendeskOAuth || connectedOAuth || manualOAuthKey.trim()) ? (
-        <Card>
-          <CardContent className="space-y-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                <KeyRound className="h-4 w-4 text-[var(--gold-primary)]" aria-hidden="true" />
-                Zendesk OAuth
-              </div>
-              <Badge variant={connectedOAuth ? "emerald" : "gold"}>
-                {connectedOAuth ? "Connected" : "Detected in test cases"}
-              </Badge>
+            <div className="min-w-0 space-y-4 pt-2">
+              {/* Account — Direct Zendesk API Sign-In (Does Not Use OAuth) */}
+              <section
+                aria-label="Zendesk Account Sign-In"
+                className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                    <Globe className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" />
+                    Account
+                  </div>
+                  <Badge
+                    variant={
+                      zendeskAccountSession
+                        ? "emerald"
+                        : projectAuthRequirements.requiresZendeskAccountLogin
+                          ? "gold"
+                          : "muted"
+                    }
+                  >
+                    {zendeskAccountSession
+                      ? "Signed in"
+                      : projectAuthRequirements.requiresZendeskAccountLogin
+                        ? "Required for API cases"
+                        : "Optional"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Used for direct Zendesk API calls (does not use OAuth).
+                </p>
+                <ZendeskAccountConnector
+                  idPrefix="zendesk-account-inline"
+                  detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain}
+                  accountSession={zendeskAccountSession}
+                  disabled={isRunning}
+                  onSessionChange={setZendeskAccountSession}
+                />
+              </section>
+
+              {/* OAuth — Zendesk OAuth Connections & Manual Access Token */}
+              {!requiresEnvironment ? (
+                <section
+                  aria-label="Zendesk OAuth"
+                  className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                      <KeyRound className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" />
+                      OAuth
+                    </div>
+                    <Badge
+                      variant={
+                        connectedOAuth || manualOAuthKey.trim()
+                          ? "emerald"
+                          : projectAuthRequirements.requiresZendeskOAuth
+                            ? "gold"
+                            : "muted"
+                      }
+                    >
+                      {connectedOAuth
+                        ? "Connected"
+                        : manualOAuthKey.trim()
+                          ? "Manual token set"
+                          : projectAuthRequirements.requiresZendeskOAuth
+                            ? "Detected in test cases"
+                            : "Optional"}
+                    </Badge>
+                  </div>
+                  <ZendeskOAuthConnector
+                    idPrefix="zendesk-oauth-inline"
+                    detectedSubdomain={projectAuthRequirements.zendeskSubdomain}
+                    connectedSession={connectedOAuth}
+                    manualKey={manualOAuthKey}
+                    disabled={isRunning}
+                    onConnected={(session) => {
+                      setConnectedOAuth(session);
+                      setManualOAuthKey("");
+                    }}
+                    onDisconnected={() => setConnectedOAuth(null)}
+                    onChangeManualKey={(next) => {
+                      setManualOAuthKey(next);
+                      if (next.trim()) setConnectedOAuth(null);
+                    }}
+                  />
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Used automatically for test cases that request Zendesk OAuth.
+                    Direct Zendesk API cases use Account Sign-In above instead.
+                  </p>
+                </section>
+              ) : null}
             </div>
-            <ZendeskOAuthConnector
-              idPrefix="zendesk-oauth-inline"
-              detectedSubdomain={projectAuthRequirements.zendeskSubdomain}
-              connectedSession={connectedOAuth}
-              manualKey={manualOAuthKey}
-              disabled={isRunning}
-              onConnected={(session) => {
-                setConnectedOAuth(session);
-                setManualOAuthKey("");
-              }}
-              onDisconnected={() => setConnectedOAuth(null)}
-              onChangeManualKey={(next) => {
-                setManualOAuthKey(next);
-                if (next.trim()) setConnectedOAuth(null);
-              }}
-            />
-            <p className="text-xs text-[var(--text-secondary)]">
-              Used automatically for test cases that request Zendesk OAuth. Direct Zendesk API
-              cases automatically use Zendesk Account Sign-In instead of OAuth.
-            </p>
-          </CardContent>
-        </Card>
-      ) : null}
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConnectionsOpen(false)}
+              >
+                Close
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {/* QA Allowed Origins removed from frontend display; backend & worker origin validation remains active */}
 
-      {/* Edit / Create Test Case Modal (blurs the background) */}
+      {/* Edit / Create Test Case Modal (Wide Workspace Container) */}
       <Dialog
         open={editor !== null}
         onOpenChange={(open) => {
@@ -2180,8 +2437,9 @@ export function QaCaseLibrary({
         }}
       >
         <DialogContent
-          className="max-h-[90vh] max-w-3xl overflow-y-auto"
-          overlayClassName="bg-[var(--bg-deep)]/65 backdrop-blur-md"
+          size="2xl"
+          className="flex max-h-[92dvh] w-[min(95vw,1440px)] max-w-[1440px] flex-col gap-0 overflow-hidden p-0"
+          overlayClassName="qa-drawer-overlay"
         >
           {editor && (
             <CaseEditor
@@ -2308,159 +2566,78 @@ export function QaCaseLibrary({
         </DialogContent>
       </Dialog>
 
-      {/* Preview Test Case Dialog (preserves encrypted credential masking & reveal) */}
-      <Dialog
+      {/* Right-Side Case Details Drawer (Progressive Disclosure — Details, Steps, History) */}
+      <CaseDetailsDrawer
+        projectId={projectId}
+        item={previewCase}
         open={previewCase !== null}
         onOpenChange={(open) => {
           if (!open) setPreviewCase(null);
         }}
-      >
-        <DialogContent className="max-h-[88vh] max-w-2xl overflow-y-auto">
-          {previewCase && (() => {
-            const pTokens = collectVaultTokenIdsFromFields(
-              previewCase.content as unknown as Record<string, unknown>,
-            );
-            const pHasSensitive =
-              pTokens.length > 0 ||
-              [
-                previewCase.content.title,
-                previewCase.content.precondition,
-                previewCase.content.testData,
-                previewCase.content.steps,
-                previewCase.content.expected,
-              ].some((value) => containsSensitiveCredentials(value));
-            const pRevealed = Boolean(revealedCaseIds[previewCase.id]);
-            const formatField = (value: string) =>
-              formatCredentialsForDisplay(value, {
-                revealed: pRevealed,
-                decryptedByToken,
-              });
-
-            return (
-              <>
-                <DialogHeader>
-                  <DialogTitle className="flex flex-wrap items-center gap-2">
-                    <span>{previewCase.case_key}</span>
-                    <Badge variant="muted">v{previewCase.current_version}</Badge>
-                  </DialogTitle>
-                  <DialogDescription>
-                    {formatField(previewCase.content.title)}
-                  </DialogDescription>
-                </DialogHeader>
-
-                <div className="space-y-4 text-sm">
-                  {(previewCase.content.sourceFile || previewCase.content.sourceSheet) && (
-                    <div className="flex flex-wrap gap-2 text-xs text-[var(--text-secondary)]">
-                      {previewCase.content.sourceFile && (
-                        <Badge variant="muted">
-                          File: {previewCase.content.sourceFile}
-                        </Badge>
-                      )}
-                      {previewCase.content.sourceSheet && (
-                        <Badge variant="muted">
-                          Sheet: {previewCase.content.sourceSheet}
-                        </Badge>
-                      )}
-                    </div>
-                  )}
-
-                  {pHasSensitive && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/35 px-3 py-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                        <ShieldCheck
-                          className="h-3.5 w-3.5 text-[var(--gold-primary)]"
-                          aria-hidden="true"
-                        />
-                        {pRevealed
-                          ? "Credentials visible — hide before sharing screen."
-                          : "Credentials masked with asterisks for security."}
-                      </span>
-                      {canEdit && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2.5 text-xs"
-                          disabled={revealingKey === previewCase.id}
-                          onClick={() =>
-                            void handleToggleCasePreviewCredentials(previewCase)
-                          }
-                        >
-                          {pRevealed ? (
-                            <>
-                              <EyeOff className="h-3 w-3" aria-hidden="true" />
-                              Hide
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="h-3 w-3" aria-hidden="true" />
-                              {revealingKey === previewCase.id ? "Loading…" : "Reveal"}
-                            </>
-                          )}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-
-                  {previewCase.content.precondition && (
-                    <div className="space-y-1 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 p-3">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Preconditions
-                      </p>
-                      <p className="whitespace-pre-wrap text-xs text-[var(--text-primary)]">
-                        {formatField(previewCase.content.precondition)}
-                      </p>
-                    </div>
-                  )}
-
-                  {previewCase.content.testData && (
-                    <div className="space-y-1 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 p-3">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Test Data
-                      </p>
-                      <p className="whitespace-pre-wrap text-xs text-[var(--text-primary)]">
-                        {formatField(previewCase.content.testData)}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="space-y-1 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 p-3">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Test Steps
-                    </p>
-                    <p className="whitespace-pre-wrap text-xs text-[var(--text-primary)]">
-                      {previewCase.content.steps
-                        ? formatField(previewCase.content.steps)
-                        : "Steps are missing."}
-                    </p>
-                  </div>
-
-                  <div className="space-y-1 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 p-3">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Expected Result
-                    </p>
-                    <p className="whitespace-pre-wrap text-xs text-[var(--text-primary)]">
-                      {previewCase.content.expected
-                        ? formatField(previewCase.content.expected)
-                        : "Expected result is missing."}
-                    </p>
-                  </div>
-                </div>
-
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setPreviewCase(null)}
-                  >
-                    Close
-                  </Button>
-                </DialogFooter>
-              </>
-            );
-          })()}
-        </DialogContent>
-      </Dialog>
+        readinessBadge={
+          previewCase
+            ? compactPrepBadge(previewCase, prepFor(previewCase))
+            : null
+        }
+        latestOutcome={
+          previewCase ? currentCaseOutcome(previewCase, outcomes) : undefined
+        }
+        renderOutcomeBadge={renderCaseOutcomeBadge}
+        currentCertification={
+          previewCase
+            ? certifications[previewCase.id]?.find(
+                ({ version }) => version === previewCase.current_version,
+              )
+            : undefined
+        }
+        previousCertification={
+          previewCase
+            ? certifications[previewCase.id]?.find(
+                ({ version }) => version < previewCase.current_version,
+              )
+            : undefined
+        }
+        certificationsUnavailable={certificationsUnavailable}
+        displayField={(value) =>
+          formatCredentialsForDisplay(value, {
+            revealed: previewCase ? Boolean(revealedCaseIds[previewCase.id]) : false,
+            decryptedByToken,
+          })
+        }
+        vaultTokenCount={
+          previewCase
+            ? collectVaultTokenIdsFromFields(
+                previewCase.content as unknown as Record<string, unknown>,
+              ).length
+            : 0
+        }
+        isRevealed={previewCase ? Boolean(revealedCaseIds[previewCase.id]) : false}
+        isRevealing={previewCase ? revealingKey === previewCase.id : false}
+        onToggleReveal={
+          previewCase
+            ? () => void handleToggleCasePreviewCredentials(previewCase)
+            : undefined
+        }
+        canEdit={canEdit}
+        canRun={Boolean(
+          previewCase &&
+            canEdit &&
+            !previewCase.retired &&
+            ready.includes(previewCase),
+        )}
+        isBusy={isBusy}
+        isRunningThisCase={Boolean(
+          previewCase && isRunning && runningCaseIds.includes(previewCase.id),
+        )}
+        onEdit={(target) => setEditor(target)}
+        onRun={(target) =>
+          startRun({
+            selected: [target.id],
+            label: `${target.case_key} — ${target.content.title}`,
+            initiator: "single",
+          })
+        }
+      />
 
       {/* Preparation Details Dialog */}
       <Dialog
@@ -3009,6 +3186,23 @@ function CaseEditor({
   const [tokenMaps, setTokenMaps] = useState(initialEditorState.tokenMaps);
   const [showCredentials, setShowCredentials] = useState(false);
   const [overrides, setOverrides] = useState(Object.entries(baseContent.assertionMethods));
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const hasDuplicateOverride = new Set(overrides.map(([index]) => index)).size !== overrides.length;
+  const hasEmptyOverrideIndex = overrides.some(([index]) => !index.trim());
+  const hasAdvancedValidationError = hasDuplicateOverride || hasEmptyOverrideIndex;
+  const isAdvancedExpanded = advancedOpen || hasAdvancedValidationError;
+
+  const advancedConfiguredCount =
+    (content.method !== "exact" ? 1 : 0)
+    + (content.loginGroup?.trim() ? 1 : 0)
+    + (content.skipReason?.trim() ? 1 : 0)
+    + (overrides.length > 0 ? 1 : 0);
+
+  const hasPreparationInfo = Boolean(
+    preparation
+    && (preparation.reasons.length > 0 || preparation.actions?.length || preparation.assertions?.length),
+  );
 
   async function handleToggleCredentials() {
     const fields: EditableTextFieldName[] = [
@@ -3109,249 +3303,398 @@ function CaseEditor({
   }
 
   return (
-    <div className="space-y-4">
-      <DialogHeader>
-        <DialogTitle>
-          {item ? `Edit ${item.case_key} · version ${item.current_version}` : "New Custom Test Case"}
-        </DialogTitle>
-        <DialogDescription>
+    <form
+      onSubmit={submit}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      {/* Persistent Modal Header */}
+      <DialogHeader className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-6 py-4 pr-12">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <DialogTitle className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+            {item ? "Edit Case" : "Add Case"}
+          </DialogTitle>
+          {item && (
+            <>
+              <span className="workbook-case-badge">{item.case_key}</span>
+              <span className="workbook-version-badge">v{item.current_version}</span>
+            </>
+          )}
+        </div>
+        <DialogDescription className="text-xs text-[var(--text-secondary)]">
           {item
             ? "Saving creates a new version in the project library while keeping version history intact."
-            : "Create a custom test case. Any credentials entered in steps or test data are automatically extracted and encrypted."}
+            : "Create a custom test case for this project."}
         </DialogDescription>
       </DialogHeader>
 
-      <div>
-        <CaseTemplateDialog
-          projectId={projectId}
-          disabled={busy || isRevealing}
-          editContext={item ? {
-            content: { ...content, assertionMethods: Object.fromEntries(overrides) },
-            knownSecrets: Object.values(decryptedByToken),
-          } : undefined}
-          onApply={(changes, sourceId) => {
-            setTemplateId(sourceId);
-            setContent(current => ({ ...current, ...changes }));
-            if (!item || changes.expected !== undefined) setOverrides([]);
-            setTokenMaps(current => ({
-              ...current,
-              ...Object.fromEntries(Object.keys(changes).filter(field => field !== "method").map(field => [field, []])),
-            }));
-          }}
-        />
-      </div>
-
-      {/* Security Guardrail Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3.5 py-2.5 text-xs">
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
-          <span>
-            {vaultTokens.length > 0
-              ? `${vaultTokens.length} encrypted ${vaultTokens.length === 1 ? "credential is" : "credentials are"} stored in the separate vault and masked with asterisks by default.`
-              : "Inline passwords, API keys, and tokens are automatically extracted and stored encrypted in the separate vault on save."}
-          </span>
-        </div>
-        {vaultTokens.length > 0 && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={isRevealing || busy}
-            onClick={() => void handleToggleCredentials()}
-          >
-            {showCredentials ? (
-              <>
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                Hide Credentials
-              </>
-            ) : (
-              <>
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                {isRevealing ? "Loading…" : "Show Credentials"}
-              </>
-            )}
-          </Button>
-        )}
-      </div>
-
-      {error && (
-        <p role="alert" className="text-sm text-[var(--status-fail-fg)]">
-          {error}
-        </p>
-      )}
-
-      <form onSubmit={submit} className="space-y-4">
-        {needsCredentialReview(content) && (
-          <p className="text-sm">
-            Review fields marked <code>{credentialReviewMarker}</code>. Replace the marked value
-            with the credential (it will be automatically encrypted in the vault on save) or a
-            supported runtime placeholder before clearing the draft status.
-          </p>
-        )}
-        {preparation && <PreparationDetails preparation={preparation} />}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            Case ID
-            <Input
-              required
-              maxLength={150}
-              readOnly={Boolean(item)}
-              value={key}
-              onChange={(event) => setKey(event.target.value)}
-            />
-          </label>
-          <label className="space-y-1 text-sm">
-            Title
-            <Input
-              required
-              maxLength={240}
-              value={content.title}
-              onChange={(event) =>
-                setContent((current) => ({ ...current, title: event.target.value }))
-              }
-            />
-          </label>
-        </div>
-        {textFields.map(([field, label, limit]) => (
-          <QaCaseTextField
-            key={field}
-            id={`${fieldId}-${field}`}
-            label={label}
-            rows={field === "steps" ? 5 : 2}
-            maxLength={limit}
-            value={content[field]}
-            required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
-            maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
-            variables={field === "testData" || field === "steps"
-              ? environmentVariables
-              : environmentVariables.filter((variable) => !variable.credential)}
-            busy={busy}
-            onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
-          />
-        ))}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            Default matching method
-            <select
-              className={fieldClass}
-              value={content.method}
-              onChange={(event) =>
-                setContent((current) => ({
-                  ...current,
-                  method: event.target.value as QaCaseContent["method"],
-                }))
-              }
-            >
-              {matchingMethods.map((method) => (
-                <option key={method} value={method}>
-                  {method}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1 text-sm">
-            Login dependency group (optional)
-            <Input
-              maxLength={100}
-              placeholder="Same value for cases that depend on the same login"
-              value={content.loginGroup ?? ""}
-              onChange={(event) =>
-                setContent((current) => ({ ...current, loginGroup: event.target.value }))
-              }
-            />
-          </label>
-        </div>
-        <label className="block space-y-1 text-sm">
-          Reason to skip this case during execution (optional)
-          <Input
-            maxLength={1000}
-            value={content.skipReason ?? ""}
-            onChange={(event) =>
-              setContent((current) => ({ ...current, skipReason: event.target.value }))
-            }
-          />
-        </label>
-        <fieldset className="space-y-2 rounded-md border p-3">
-          <legend className="px-1 text-sm font-medium">Assertion overrides</legend>
-          <p className="text-sm text-muted-foreground">
-            Matching methods apply to text, value, and URL assertions. Visibility and element-state
-            checks keep their own behavior.
-          </p>
-          {overrides.map(([index, method], row) => (
-            <div className="flex flex-wrap items-center gap-2" key={row}>
-              <Input
-                className="w-28"
-                type="number"
-                min={1}
-                max={99}
-                required
-                aria-label="Assertion number"
-                value={index}
-                onChange={(event) =>
-                  setOverrides((current) =>
-                    current.map((entry, i) => (i === row ? [event.target.value, entry[1]] : entry)),
-                  )
-                }
-              />
-              <select
-                className="rounded border bg-background px-3 py-2 text-sm"
-                aria-label="Assertion matching method"
-                value={method}
-                onChange={(event) =>
-                  setOverrides((current) =>
-                    current.map((entry, i) =>
-                      i === row
-                        ? [entry[0], event.target.value as QaCaseContent["method"]]
-                        : entry,
-                    ),
-                  )
-                }
-              >
-                {matchingMethods.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
+      {/* Single Scrollable Dialog Body */}
+      <div className="qa-scrollbar min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="space-y-5">
+          {/* Compact Credential Protection Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/55 px-3.5 py-2 text-xs">
+            <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
+              <span className="leading-snug">
+                {vaultTokens.length > 0
+                  ? `${vaultTokens.length} encrypted ${vaultTokens.length === 1 ? "credential is" : "credentials are"} stored in the vault and masked by default.`
+                  : "Inline passwords, API keys, and tokens are automatically extracted and encrypted on save."}
+              </span>
+            </div>
+            {vaultTokens.length > 0 && (
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
-                onClick={() => setOverrides((current) => current.filter((_, i) => i !== row))}
+                variant="outline"
+                className="h-7 shrink-0 text-xs"
+                disabled={isRevealing || busy}
+                onClick={() => void handleToggleCredentials()}
               >
-                Remove Override
+                {showCredentials ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    Hide Credentials
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isRevealing ? "Loading…" : "Show Credentials"}
+                  </>
+                )}
               </Button>
+            )}
+          </div>
+
+          {error && (
+            <Alert variant="destructive" role="alert">
+              <AlertCircle className="h-4 w-4" aria-hidden="true" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          {needsCredentialReview(content) && (
+            <Alert variant="warning">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              <AlertDescription>
+                Review fields marked <code className="font-mono text-xs">{credentialReviewMarker}</code>. Replace the marked value
+                with the credential (it will be automatically encrypted in the vault on save) or a
+                supported runtime placeholder before clearing the draft status.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {preparation && hasPreparationInfo && (
+            <details className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/35 px-3.5 py-2.5 text-sm">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-[var(--text-secondary)] select-none">
+                <span>Preparation notes</span>
+                <Badge variant={preparation.status === "READY" ? "emerald" : "gold"}>
+                  {preparationLabels[preparation.status]}
+                </Badge>
+              </summary>
+              <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
+                <PreparationDetails preparation={preparation} />
+              </div>
+            </details>
+          )}
+
+          {/* Case Information Row + Template Integration */}
+          <section aria-label="Case information" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Case Information
+              </h3>
+              <CaseTemplateDialog
+                projectId={projectId}
+                disabled={busy || isRevealing}
+                editContext={item ? {
+                  content: { ...content, assertionMethods: Object.fromEntries(overrides) },
+                  knownSecrets: Object.values(decryptedByToken),
+                } : undefined}
+                onApply={(changes, sourceId) => {
+                  setTemplateId(sourceId);
+                  setContent(current => ({ ...current, ...changes }));
+                  if (!item || changes.expected !== undefined) setOverrides([]);
+                  setTokenMaps(current => ({
+                    ...current,
+                    ...Object.fromEntries(Object.keys(changes).filter(field => field !== "method").map(field => [field, []])),
+                  }));
+                }}
+              />
             </div>
-          ))}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={overrides.length >= 99}
-            onClick={() => setOverrides((current) => [...current, ["", "exact"]])}
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${fieldId}-case-key`} className="text-xs font-medium text-[var(--text-secondary)]">
+                  Case ID
+                </Label>
+                <Input
+                  id={`${fieldId}-case-key`}
+                  required
+                  maxLength={150}
+                  readOnly={Boolean(item)}
+                  className={item ? "bg-[var(--surface-secondary)]/60 font-mono text-xs text-[var(--text-secondary)]" : "font-mono text-xs"}
+                  value={key}
+                  onChange={(event) => setKey(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${fieldId}-title`} className="text-xs font-medium text-[var(--text-secondary)]">
+                  Title
+                </Label>
+                <Input
+                  id={`${fieldId}-title`}
+                  required
+                  maxLength={240}
+                  value={content.title}
+                  onChange={(event) =>
+                    setContent((current) => ({ ...current, title: event.target.value }))
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Balanced Two-Column Editing Workspace */}
+          <section
+            aria-label="Test case definition"
+            className="grid grid-cols-1 gap-5 lg:grid-cols-2"
           >
-            Add Override
-          </Button>
-        </fieldset>
-        <label className="flex items-center gap-2 text-sm">
+            {/* Left Column: Preconditions + Test Data */}
+            <div className="min-w-0 space-y-4">
+              {leftEditorFields.map(([field, label, limit, rows, heightClass]) => (
+                <QaCaseTextField
+                  key={field}
+                  id={`${fieldId}-${field}`}
+                  label={label}
+                  rows={rows}
+                  textareaClassName={heightClass}
+                  maxLength={limit}
+                  value={content[field]}
+                  required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
+                  maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+                  variables={field === "testData"
+                    ? environmentVariables
+                    : environmentVariables.filter((variable) => !variable.credential)}
+                  busy={busy}
+                  onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                />
+              ))}
+            </div>
+
+            {/* Right Column: Test Steps + Expected Result */}
+            <div className="min-w-0 space-y-4">
+              {rightEditorFields.map(([field, label, limit, rows, heightClass]) => (
+                <QaCaseTextField
+                  key={field}
+                  id={`${fieldId}-${field}`}
+                  label={label}
+                  rows={rows}
+                  textareaClassName={heightClass}
+                  maxLength={limit}
+                  value={content[field]}
+                  required={!content.draft && !content.skipReason?.trim()}
+                  maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+                  variables={field === "steps"
+                    ? environmentVariables
+                    : environmentVariables.filter((variable) => !variable.credential)}
+                  busy={busy}
+                  onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* Collapsible Advanced Settings */}
+          <section
+            aria-label="Advanced settings"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)]"
+          >
+            <button
+              type="button"
+              aria-expanded={isAdvancedExpanded}
+              aria-controls={`${fieldId}-advanced-panel`}
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-secondary)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]/40 rounded-lg"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Settings2 className="h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-[var(--text-primary)]">
+                      Advanced
+                    </span>
+                    {advancedConfiguredCount > 0 && (
+                      <Badge variant="default">
+                        {advancedConfiguredCount} configured
+                      </Badge>
+                    )}
+                    {hasDuplicateOverride && (
+                      <Badge variant="gold">Duplicate override</Badge>
+                    )}
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Matching method, login dependency group, skip reason, and assertion overrides
+                  </p>
+                </div>
+              </div>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
+                  isAdvancedExpanded ? "rotate-180" : ""
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {isAdvancedExpanded && (
+              <div
+                id={`${fieldId}-advanced-panel`}
+                className="space-y-4 border-t border-[var(--border-subtle)] px-4 py-4"
+              >
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-[var(--text-secondary)]">
+                      Default matching method
+                    </span>
+                    <SelectField
+                      aria-label="Default matching method"
+                      value={content.method}
+                      onValueChange={(next) =>
+                        setContent((current) => ({
+                          ...current,
+                          method: next as QaCaseContent["method"],
+                        }))
+                      }
+                      options={matchingMethods.map((method) => ({
+                        value: method,
+                        label: method,
+                      }))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`${fieldId}-login-group`} className="text-xs font-medium text-[var(--text-secondary)]">
+                      Login dependency group (optional)
+                    </Label>
+                    <Input
+                      id={`${fieldId}-login-group`}
+                      maxLength={100}
+                      placeholder="Same value for cases that depend on the same login"
+                      value={content.loginGroup ?? ""}
+                      onChange={(event) =>
+                        setContent((current) => ({ ...current, loginGroup: event.target.value }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${fieldId}-skip-reason`} className="text-xs font-medium text-[var(--text-secondary)]">
+                    Reason to skip this case during execution (optional)
+                  </Label>
+                  <Input
+                    id={`${fieldId}-skip-reason`}
+                    maxLength={1000}
+                    value={content.skipReason ?? ""}
+                    onChange={(event) =>
+                      setContent((current) => ({ ...current, skipReason: event.target.value }))
+                    }
+                  />
+                </div>
+
+                <fieldset className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5">
+                  <legend className="px-1 text-xs font-semibold text-[var(--text-primary)]">
+                    Assertion overrides
+                  </legend>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Matching methods apply to text, value, and URL assertions. Visibility and element-state
+                    checks keep their own behavior.
+                  </p>
+                  {hasDuplicateOverride && (
+                    <p role="alert" className="text-xs text-[var(--status-fail-fg)]">
+                      Each assertion override must use a unique assertion number.
+                    </p>
+                  )}
+                  {overrides.map(([index, method], row) => (
+                    <div className="flex flex-wrap items-center gap-2" key={row}>
+                      <Input
+                        className="w-28"
+                        type="number"
+                        min={1}
+                        max={99}
+                        required
+                        aria-label="Assertion number"
+                        placeholder="#"
+                        value={index}
+                        onChange={(event) =>
+                          setOverrides((current) =>
+                            current.map((entry, i) => (i === row ? [event.target.value, entry[1]] : entry)),
+                          )
+                        }
+                      />
+                      <SelectField
+                        className="w-36"
+                        aria-label="Assertion matching method"
+                        value={method}
+                        onValueChange={(next) =>
+                          setOverrides((current) =>
+                            current.map((entry, i) =>
+                              i === row
+                                ? [entry[0], next as QaCaseContent["method"]]
+                                : entry,
+                            ),
+                          )
+                        }
+                        options={matchingMethods.map((option) => ({
+                          value: option,
+                          label: option,
+                        }))}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setOverrides((current) => current.filter((_, i) => i !== row))}
+                      >
+                        Remove Override
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={overrides.length >= 99}
+                    onClick={() => setOverrides((current) => [...current, ["", "exact"]])}
+                  >
+                    Add Override
+                  </Button>
+                </fieldset>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      {/* Persistent Modal Footer */}
+      <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-6 py-3.5 sm:justify-between">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-[var(--text-primary)] select-none">
           <input
             type="checkbox"
+            className="h-4 w-4 rounded border-[var(--border-subtle)] accent-[var(--primary)]"
             checked={content.draft}
             onChange={(event) => {
               const draft = event.currentTarget.checked;
               setContent((current) => ({ ...current, draft }));
             }}
-          />{" "}
-          Save as draft
+          />
+          <span>Save as draft</span>
         </label>
-        <DialogFooter>
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
           {content.draft && !needsCredentialReview(content) && (
             <Button
               type="button"
-              disabled={busy || new Set(overrides.map(([index]) => index)).size !== overrides.length}
+              disabled={busy || hasDuplicateOverride}
               onClick={() => submitCase(false)}
             >
               {busy ? "Saving…" : "Save & Mark Ready"}
@@ -3360,12 +3703,18 @@ function CaseEditor({
           <Button
             type="submit"
             variant={content.draft && !needsCredentialReview(content) ? "outline" : "default"}
-            disabled={busy || new Set(overrides.map(([index]) => index)).size !== overrides.length}
+            disabled={busy || hasDuplicateOverride}
           >
-            {busy ? "Saving…" : content.draft ? "Save Draft" : "Save Case"}
+            {busy
+              ? "Saving…"
+              : content.draft
+                ? "Save Draft"
+                : item
+                  ? "Save Case"
+                  : "Add Case"}
           </Button>
-        </DialogFooter>
-      </form>
-    </div>
+        </div>
+      </DialogFooter>
+    </form>
   );
 }

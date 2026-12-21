@@ -211,3 +211,103 @@ export function selectCurrentCycleSignatures(
 
   return { senior: latestSenior, manager: latestManager };
 }
+
+export type CertificateReadinessStatus =
+  | "certified_signed"
+  | "legacy_unsigned"
+  | "incomplete_signatures"
+  | "preliminary";
+
+export interface CertificateReadiness {
+  status: CertificateReadinessStatus;
+  canPrintOfficial: boolean;
+  canPrintPreview: boolean;
+  senior: QaReviewSignatureRecord | null;
+  manager: QaReviewSignatureRecord | null;
+  message: string | null;
+  missingRoles: SignerRole[];
+}
+
+/**
+ * Evaluates whether a review's certificate is ready for official printing/export
+ * using strict current-cycle signature validation.
+ * - certified_signed: certified + valid Senior QA & QA Manager PNG signatures.
+ * - legacy_unsigned: certified pre-migration record with zero signature records.
+ * - incomplete_signatures: certified but missing one signature or invalid image data.
+ * - preliminary: non-certified review (preview only, not an official certificate).
+ */
+export function evaluateCertificateReadiness({
+  reviewStatus,
+  signatures,
+}: {
+  reviewStatus: string;
+  signatures: readonly QaReviewSignatureRecord[];
+  certifiedAt?: string | null;
+}): CertificateReadiness {
+  const isCertified =
+    reviewStatus === "certified" ||
+    reviewStatus === "certified_with_exceptions";
+  const pair = selectCurrentCycleSignatures(signatures, reviewStatus);
+
+  if (!isCertified) {
+    return {
+      status: "preliminary",
+      canPrintOfficial: false,
+      canPrintPreview: true,
+      senior: pair.senior,
+      manager: pair.manager,
+      message: "Preliminary report — final certification has not been released.",
+      missingRoles: [],
+    };
+  }
+
+  if (!pair.senior && !pair.manager) {
+    return {
+      status: "legacy_unsigned",
+      canPrintOfficial: false,
+      canPrintPreview: true,
+      senior: null,
+      manager: null,
+      message:
+        "Legacy certified record — electronic signatures were not recorded prior to signature enforcement.",
+      missingRoles: ["qa_senior", "qa_manager"],
+    };
+  }
+
+  const seniorValid = Boolean(
+    pair.senior && validateSignatureDataUrl(pair.senior.signature_data).ok,
+  );
+  const managerValid = Boolean(
+    pair.manager && validateSignatureDataUrl(pair.manager.signature_data).ok,
+  );
+
+  if (seniorValid && managerValid) {
+    return {
+      status: "certified_signed",
+      canPrintOfficial: true,
+      canPrintPreview: true,
+      senior: pair.senior,
+      manager: pair.manager,
+      message: null,
+      missingRoles: [],
+    };
+  }
+
+  const missingRoles: SignerRole[] = [];
+  if (!seniorValid) missingRoles.push("qa_senior");
+  if (!managerValid) missingRoles.push("qa_manager");
+
+  const missingLabels = missingRoles.map((role) =>
+    role === "qa_senior" ? "QA Senior" : "QA Manager",
+  );
+
+  return {
+    status: "incomplete_signatures",
+    canPrintOfficial: false,
+    canPrintPreview: false,
+    senior: seniorValid ? pair.senior : null,
+    manager: managerValid ? pair.manager : null,
+    message: `Certificate cannot be generated because the required ${missingLabels.join(" and ")} signature ${missingLabels.length === 1 ? "is" : "are"} missing or invalid.`,
+    missingRoles,
+  };
+}

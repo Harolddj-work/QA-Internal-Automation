@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import { Button } from "@/shared/components/ui/button";
+import { SelectField } from "@/shared/components/ui/select-field";
 import { QaCaseLibrary } from "@/modules/test-cases/components/qa-case-library";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { requireUser } from "@/infrastructure/supabase/require-user";
@@ -119,25 +120,18 @@ export default async function UploadPage({
           </p>
         ) : (
           <form method="GET" className="flex gap-3">
-            <select
+            <SelectField
               name="projectId"
               defaultValue={selectedProject?.id ?? ""}
-              className="w-full rounded-md border bg-background p-2 text-sm"
+              placeholder="Select a project"
+              aria-label="Select a project"
+              className="w-full"
               required
-            >
-              <option value="" disabled>
-                Select a project
-              </option>
-
-              {availableProjects.map((project) => (
-                <option
-                  key={project.id}
-                  value={project.id}
-                >
-                  {project.name}
-                </option>
-              ))}
-            </select>
+              options={availableProjects.map((project) => ({
+                value: project.id,
+                label: project.name,
+              }))}
+            />
 
             <Button type="submit">
               Select Project

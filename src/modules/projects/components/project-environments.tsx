@@ -7,7 +7,8 @@ import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/components/ui/card";
 import { Input } from "@/shared/components/ui/input";
 import { Label } from "@/shared/components/ui/label";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
+import { SelectField } from "@/shared/components/ui/select-field";
+import { Textarea } from "@/shared/components/ui/textarea";
 import { qaRequest } from "@/modules/reviews/services/qa-workflow";
 import { MAX_PROJECT_NAME_LENGTH } from "../services/validation";
 import type { EnvironmentAuthMode, ProjectEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
@@ -15,7 +16,7 @@ import type { EnvironmentAuthMode, ProjectEnvironment } from "../../../../apps/w
 const authLabels: Record<EnvironmentAuthMode, string> = {
   none: "None",
   login: "Browser login",
-  zendesk_oauth: "Zendesk OAuth access token",
+  zendesk_oauth: "Zendesk OAuth access token (API)",
 };
 
 function EnvironmentForm({ projectId, environment, sourceBaseUrl, onSaved, onCancel }: {
@@ -60,12 +61,20 @@ function EnvironmentForm({ projectId, environment, sourceBaseUrl, onSaved, onCan
               : "Enter the original address if it differs from this environment. Otherwise the first Base URL becomes the reference for existing cases."}</p>
           </div>
         </div>
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label htmlFor="environment-auth">Authentication</Label>
-          <select id="environment-auth" name="authMode" className={nativeSelectClassName} value={mode} onChange={(event) => setMode(event.target.value as EnvironmentAuthMode)}>
-            {Object.entries(authLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-          {environment && mode !== "none" && <p className="text-sm text-[var(--text-secondary)]">Leave credentials blank to keep them for the same Base URL and authentication mode.</p>}
+          <SelectField
+            id="environment-auth"
+            name="authMode"
+            aria-label="Authentication mode"
+            value={mode}
+            onValueChange={(next) => setMode(next as EnvironmentAuthMode)}
+            options={Object.entries(authLabels).map(([key, label]) => ({
+              value: key,
+              label,
+            }))}
+          />
+          {environment && mode !== "none" && <p className="text-xs text-[var(--text-secondary)]">Leave credentials blank to keep them for the same Base URL and authentication mode.</p>}
         </div>
         {mode === "login" && (
           <div className="grid gap-4 sm:grid-cols-2">
@@ -79,12 +88,16 @@ function EnvironmentForm({ projectId, environment, sourceBaseUrl, onSaved, onCan
           </div>
         )}
         {mode === "zendesk_oauth" && (
-          <div className="space-y-2"><Label htmlFor="environment-oauth">Zendesk OAuth access token</Label><Input id="environment-oauth" name="oauthToken" type="password" autoComplete="new-password" maxLength={4096} required={environment?.auth_mode !== "zendesk_oauth"} /></div>
+          <div className="space-y-2">
+            <Label htmlFor="environment-oauth">Zendesk OAuth access token</Label>
+            <Input id="environment-oauth" name="oauthToken" type="password" autoComplete="new-password" maxLength={4096} required={environment?.auth_mode !== "zendesk_oauth"} aria-describedby="environment-oauth-help" />
+            <p id="environment-oauth-help" className="text-sm text-[var(--text-secondary)]">Paste an OAuth access token issued for this Zendesk site. When a test opens a Zendesk URL under <code>/api/</code>, the workbench sends the token with the request. For tests that sign in on a web page, choose Browser login.</p>
+          </div>
         )}
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <Label htmlFor="environment-forms">Ticket forms (optional)</Label>
-          <textarea id="environment-forms" name="ticketForms" rows={3} maxLength={4000} className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2 text-sm" defaultValue={mappings} aria-describedby="environment-form-format" />
-          <p id="environment-form-format" className="text-sm text-[var(--text-secondary)]">Enter one mapping per line, such as <code>SUPPORT=456</code>. Use <code>SUPPORT=456,123</code> to also replace the original <code>ticket_form_id=123</code> in older case URLs.</p>
+          <Textarea id="environment-forms" name="ticketForms" rows={3} maxLength={4000} defaultValue={mappings} aria-describedby="environment-form-format" />
+          <p id="environment-form-format" className="text-xs text-[var(--text-secondary)]">Enter one mapping per line, such as <code>SUPPORT=456</code>. Use <code>SUPPORT=456,123</code> to also replace the original <code>ticket_form_id=123</code> in older case URLs.</p>
         </div>
       </fieldset>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}

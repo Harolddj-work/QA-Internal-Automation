@@ -25,9 +25,20 @@ export interface AuthSessionContextValue {
   signOut: () => Promise<SignOutResult>;
 }
 
-const AuthSessionContext = React.createContext<AuthSessionContextValue | null>(
-  null,
-);
+const AUTH_SESSION_CONTEXT_KEY = Symbol.for("qa.authSessionContext");
+
+type GlobalWithAuthSessionContext = typeof globalThis & {
+  [AUTH_SESSION_CONTEXT_KEY]?: React.Context<AuthSessionContextValue | null>;
+};
+
+// Keep a single Context identity across webpack HMR / Fast Refresh module
+// re-evaluations so consumers (e.g. WorkbenchHeader) always resolve the active
+// AuthSessionProvider mounted in RootLayout.
+const globalWithAuth = globalThis as GlobalWithAuthSessionContext;
+const AuthSessionContext: React.Context<AuthSessionContextValue | null> =
+  globalWithAuth[AUTH_SESSION_CONTEXT_KEY] ??
+  (globalWithAuth[AUTH_SESSION_CONTEXT_KEY] =
+    React.createContext<AuthSessionContextValue | null>(null));
 
 const DEFAULT_INACTIVE_MESSAGE =
   "Your account is inactive and cannot access the workbench. Contact an administrator.";

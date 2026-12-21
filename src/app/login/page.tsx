@@ -13,13 +13,13 @@ export const metadata: Metadata = {
 
 function LoginFormFallback() {
   return (
-    <Card className="w-full max-w-md border-[var(--border-subtle)] bg-[var(--surface-elevated)]/95 backdrop-blur-md">
+    <Card className="w-full max-w-[420px] border-[var(--border-subtle)] bg-[var(--surface-elevated)]/92 shadow-lg backdrop-blur-sm">
       <CardContent className="space-y-4 p-6">
-        <Skeleton className="h-8 w-44" />
-        <Skeleton className="h-5 w-64" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-7 w-40" />
+        <Skeleton className="h-4 w-60" />
+        <Skeleton className="h-11 w-full rounded-lg" />
+        <Skeleton className="h-11 w-full rounded-lg" />
+        <Skeleton className="h-11 w-full rounded-lg" />
       </CardContent>
     </Card>
   );

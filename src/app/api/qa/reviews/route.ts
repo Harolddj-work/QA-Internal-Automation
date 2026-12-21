@@ -206,11 +206,8 @@ export async function POST(request: Request) {
     }
   }
 
-  // Only pass signature_data to qa_review_action once migration 20261215000001
-  // has been explicitly approved and applied to the shared Supabase database.
-  const signaturesMigrationApplied =
-    process.env.QA_SIGNATURES_MIGRATION_APPLIED === "true";
-
+  // Always pass signature_data to qa_review_action so signatures are never silently dropped.
+  // If migration 20261215000001 / 20261221000001 is not applied yet, return HTTP 503.
   const { data, error } = submittedProject
     ? await auth.supabase.rpc("qa_submit_project_review", {
         project: body.id,
@@ -229,15 +226,22 @@ export async function POST(request: Request) {
           expected_revision: expectedRevision,
           note,
           waivers,
-          ...(signaturesMigrationApplied
-            ? { signature_data: validatedSignature }
-            : {}),
+          signature_data: validatedSignature,
         });
 
   if (error) {
     if (submittedRun && error.code === "PGRST202") {
       return Response.json(
         { error: "Run certification needs the QA Senior assignment migration in Supabase. Ask an administrator to apply it, then retry." },
+        { status: 503, headers },
+      );
+    }
+    if (error.code === "PGRST202" || error.code === "42P01") {
+      return Response.json(
+        {
+          error:
+            "Electronic signature persistence requires applying the pending QA signature database migration in Supabase before approvals or certifications can be recorded.",
+        },
         { status: 503, headers },
       );
     }
@@ -273,9 +277,7 @@ export async function POST(request: Request) {
     {
       id: submitted ? data : body.id,
       signaturePersisted:
-        !submitted && signedReviewActions.has(body.action)
-          ? signaturesMigrationApplied
-          : undefined,
+        !submitted && signedReviewActions.has(body.action) ? true : undefined,
     },
     { headers },
   );

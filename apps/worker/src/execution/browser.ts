@@ -1,5 +1,5 @@
 import { messagePattern } from "./message-match.js";
-import { resolveOAuthPlaceholders } from "./oauth.js";
+import { isZendeskApiUrl, resolveOAuthPlaceholders, ZendeskOAuthAccessError } from "./oauth.js";
 import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
@@ -26,6 +26,7 @@ export function assertApprovedUrl(value: string, origins: ReadonlySet<string>): 
 }
 export interface ActionRuntimeSecrets {
     zendeskOAuthToken?: string | undefined;
+    managedEnvironment?: boolean | undefined;
     overrideValue?: string | undefined;
 }
 export async function runAction(
@@ -38,7 +39,11 @@ export async function runAction(
     if (action.type === "navigate") {
         const targetUrl = resolveOAuthPlaceholders(action.url, runtimeSecrets?.zendeskOAuthToken);
         assertApprovedUrl(targetUrl, origins);
-        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
+        const response = await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
+        if (runtimeSecrets?.managedEnvironment && runtimeSecrets.zendeskOAuthToken && response && isZendeskApiUrl(response.url())) {
+            const status = response.status();
+            if (status === 401 || status === 403) throw new ZendeskOAuthAccessError(status);
+        }
         return;
     }
     if (!('locator' in action))

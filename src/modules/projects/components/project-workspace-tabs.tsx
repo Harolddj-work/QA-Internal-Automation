@@ -45,12 +45,12 @@ function ProjectWorkspaceTabsInner({
     },
     {
       href: `${basePath}/upload`,
-      label: "Workbook & Test Cases",
+      label: "Workbook",
       active: activeKey === "upload",
     },
     {
       href: `${basePath}?tab=runs`,
-      label: "Runs & History",
+      label: "Runs",
       active: activeKey === "runs",
     },
     {
@@ -60,7 +60,7 @@ function ProjectWorkspaceTabsInner({
     },
     {
       href: `${basePath}?tab=access`,
-      label: "Members & Access",
+      label: "Members",
       active: activeKey === "access",
     },
     {
@@ -74,7 +74,7 @@ function ProjectWorkspaceTabsInner({
     <TabNav
       items={items}
       aria-label="Project sections"
-      className="print:hidden"
+      className="border-b-0 print:hidden"
     />
   );
 }

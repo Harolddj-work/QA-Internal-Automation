@@ -10,7 +10,7 @@ import { indexCaseOutcomes } from "@/modules/test-cases/services/qa-case-certifi
 import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
 import { projectCaseEnvironmentOptions, projectEnvironmentColumns } from "@/modules/projects/services/project-environment-settings";
 
-export const metadata: Metadata = { title: "Workbook & Test Cases" };
+export const metadata: Metadata = { title: "Workbook" };
 
 export default async function ProjectUploadPage({
   params,
@@ -62,7 +62,7 @@ export default async function ProjectUploadPage({
   );
 
   return (
-    <PageContainer className="space-y-6 pt-6">
+    <PageContainer className="space-y-4 pt-3">
       <QaCaseLibrary
         key={projectId}
         projectId={projectId}

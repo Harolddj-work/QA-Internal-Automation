@@ -6,8 +6,10 @@ import type { CaseEnvironmentVariable } from "@/modules/projects/services/projec
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/components/ui/select";
 import { Textarea } from "@/shared/components/ui/textarea";
 
+import { cn } from "@/shared/utils/utils";
+
 export function QaCaseTextField({
-  id, label, value, maxLength, rows, required, maskedCount, variables, busy, onValueChange,
+  id, label, value, maxLength, rows, required, maskedCount, variables, busy, textareaClassName, onValueChange,
 }: {
   id: string;
   label: string;
@@ -18,6 +20,7 @@ export function QaCaseTextField({
   maskedCount: number;
   variables: readonly CaseEnvironmentVariable[];
   busy: boolean;
+  textareaClassName?: string;
   onValueChange: (value: string) => void;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -43,12 +46,12 @@ export function QaCaseTextField({
   }
 
   return (
-    <div className="group/case-field grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-sm">
-      <label className="col-start-1 row-start-1" htmlFor={id}>{label}</label>
+    <div className="group/case-field grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 text-sm">
+      <label className="col-start-1 row-start-1 text-xs font-medium text-[var(--text-secondary)]" htmlFor={id}>{label}</label>
       <Textarea
         ref={textarea}
         id={id}
-        className="col-span-2 row-start-2"
+        className={cn("col-span-2 row-start-2 resize-y leading-relaxed", textareaClassName)}
         rows={rows}
         maxLength={maxLength}
         value={value}

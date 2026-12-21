@@ -79,7 +79,7 @@ export function WorkbenchLayout({
   }, []);
 
   return (
-    <div className="flex min-h-screen bg-[var(--bg-deep)] p-2.5 text-[var(--text-primary)] sm:p-3 lg:gap-3 print:block print:gap-0 print:bg-white print:p-0 print:text-black">
+    <div className="flex h-dvh overflow-hidden bg-[var(--bg-deep)] p-2 text-[var(--text-primary)] lg:gap-2 print:block print:h-auto print:gap-0 print:overflow-visible print:bg-white print:p-0 print:text-black">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-[var(--border-subtle)] focus:bg-[var(--surface-elevated)] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--text-primary)] focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--ring)] print:hidden"
@@ -95,7 +95,7 @@ export function WorkbenchLayout({
         onCloseMobile={() => setMobileOpen(false)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col gap-3 print:gap-0">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 print:block print:gap-0">
         <WorkbenchHeader
           user={user}
           qaRole={qaRole}
@@ -104,7 +104,7 @@ export function WorkbenchLayout({
         />
         <main
           id="main-content"
-          className="qa-page-enter min-w-0 flex-1 rounded-2xl bg-[var(--bg-midnight)]/75 print:rounded-none print:bg-white"
+          className="qa-page-enter qa-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl bg-[var(--bg-midnight)]/75 print:overflow-visible print:rounded-none print:bg-white"
         >
           {children}
         </main>

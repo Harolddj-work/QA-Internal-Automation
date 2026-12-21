@@ -1,0 +1,1062 @@
+]633;E;for f in supabase/migrations/20261216*.sql supabase/migrations/20261217*.sql\x3b do   printf '\\n========== %s ==========\\n' "$f"\x3b   cat "$f"\x3b done > migration-reconciliation.txt;6893fc59-97c5-49f9-9a1b-4a22e1045ed4]633;C
+========== supabase/migrations/20261216000001_qa_case_templates.sql ==========
+CREATE TABLE public.qa_case_templates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
+  project_id uuid REFERENCES public.projects(id) ON DELETE CASCADE,
+  scope text NOT NULL CHECK (scope IN ('personal', 'project', 'team')),
+  name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 100),
+  content jsonb NOT NULL CHECK (jsonb_typeof(content) = 'object'),
+  retired boolean NOT NULL DEFAULT false,
+  CHECK ((scope = 'project') = (project_id IS NOT NULL))
+);
+
+ALTER TABLE public.qa_case_templates ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.qa_case_templates FROM PUBLIC, anon, authenticated;
+
+CREATE FUNCTION public.qa_list_case_templates(project uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor uuid := auth.uid();
+  admin boolean := public.is_admin();
+  project_owner boolean;
+BEGIN
+  IF NOT public.qa_project_member(project) THEN
+    RAISE EXCEPTION 'Project membership required.' USING ERRCODE = '42501';
+  END IF;
+  SELECT p.user_id = actor INTO project_owner FROM public.projects p WHERE p.id = project;
+
+  RETURN jsonb_build_object(
+    'canShareProject', admin OR project_owner,
+    'canShareTeam', admin,
+    'templates', coalesce((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', t.id, 'name', t.name, 'scope', t.scope, 'content', t.content,
+        'canManage', CASE t.scope WHEN 'personal' THEN t.owner_id = actor
+          WHEN 'project' THEN admin OR project_owner ELSE admin END
+      ) ORDER BY lower(t.name), t.id)
+      FROM public.qa_case_templates t
+      WHERE NOT t.retired AND (
+        (t.scope = 'personal' AND t.owner_id = actor)
+        OR (t.scope = 'project' AND t.project_id = project)
+        OR t.scope = 'team'
+      )
+    ), '[]'::jsonb)
+  );
+END;
+$$;
+
+-- The case template API validates content before using this service-only function.
+CREATE FUNCTION public.qa_write_case_template(
+  actor uuid, project uuid, target uuid, next_scope text, next_name text, next_content jsonb, retire boolean
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  admin boolean;
+  project_owner boolean;
+  existing public.qa_case_templates;
+BEGIN
+  SELECT p.role = 'admin', pr.user_id = actor INTO admin, project_owner
+  FROM public.profiles p JOIN public.projects pr ON pr.id = project
+  WHERE p.id = actor AND p.is_active AND NOT p.must_change_password
+    AND (pr.user_id = actor OR EXISTS (
+      SELECT 1 FROM public.project_members m WHERE m.project_id = project AND m.user_id = actor
+    ));
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Project membership required.' USING ERRCODE = '42501';
+  END IF;
+
+  IF target IS NOT NULL THEN
+    SELECT * INTO existing FROM public.qa_case_templates t
+    WHERE t.id = target AND NOT t.retired AND (
+      (t.scope = 'personal' AND t.owner_id = actor)
+      OR (t.scope = 'project' AND t.project_id = project AND (admin OR project_owner))
+      OR (t.scope = 'team' AND admin)
+    ) FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'This template is unavailable or you cannot manage it.' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF retire THEN
+    IF target IS NULL THEN
+      RAISE EXCEPTION 'Choose a template to retire.' USING ERRCODE = '22023';
+    END IF;
+    UPDATE public.qa_case_templates SET retired = true WHERE id = target;
+    RETURN;
+  END IF;
+
+  IF next_scope IS NULL OR next_scope NOT IN ('personal', 'project', 'team') THEN
+    RAISE EXCEPTION 'Choose who can use this template.' USING ERRCODE = '22023';
+  END IF;
+  IF (next_scope = 'project' AND NOT (admin OR project_owner)) OR (next_scope = 'team' AND NOT admin) THEN
+    RAISE EXCEPTION 'You cannot share a template with this audience.' USING ERRCODE = '42501';
+  END IF;
+
+  IF target IS NULL THEN
+    INSERT INTO public.qa_case_templates (owner_id, project_id, scope, name, content)
+    VALUES (actor, CASE WHEN next_scope = 'project' THEN project END, next_scope, next_name, next_content);
+  ELSE
+    UPDATE public.qa_case_templates
+    SET scope = next_scope, name = next_name, content = next_content,
+        project_id = CASE WHEN next_scope = 'project' THEN project END,
+        owner_id = CASE WHEN next_scope = 'personal' THEN actor ELSE owner_id END
+    WHERE id = target;
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_list_case_templates(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_list_case_templates(uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.qa_write_case_template(uuid, uuid, uuid, text, text, jsonb, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_write_case_template(uuid, uuid, uuid, text, text, jsonb, boolean) TO service_role;
+
+========== supabase/migrations/20261216000002_admin_team_case_templates.sql ==========
+CREATE FUNCTION public.qa_admin_list_team_case_templates() RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Administrator access required.' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'canShareProject', false,
+    'canShareTeam', true,
+    'templates', coalesce((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', t.id, 'name', t.name, 'scope', t.scope, 'content', t.content, 'canManage', true
+      ) ORDER BY lower(t.name), t.id)
+      FROM public.qa_case_templates t
+      WHERE t.scope = 'team' AND NOT t.retired
+    ), '[]'::jsonb)
+  );
+END;
+$$;
+
+CREATE FUNCTION public.qa_admin_write_team_case_template(
+  actor uuid, target uuid, next_name text, next_content jsonb, retire boolean
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = actor AND p.role = 'admin' AND p.is_active AND NOT p.must_change_password
+  ) THEN
+    RAISE EXCEPTION 'Administrator access required.' USING ERRCODE = '42501';
+  END IF;
+
+  IF target IS NULL AND NOT retire THEN
+    INSERT INTO public.qa_case_templates (owner_id, scope, name, content)
+    VALUES (actor, 'team', next_name, next_content);
+    RETURN;
+  END IF;
+
+  IF retire THEN
+    UPDATE public.qa_case_templates SET retired = true
+    WHERE id = target AND scope = 'team' AND NOT retired;
+  ELSE
+    UPDATE public.qa_case_templates SET name = next_name, content = next_content
+    WHERE id = target AND scope = 'team' AND NOT retired;
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Team template not found.' USING ERRCODE = 'P0002';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_admin_list_team_case_templates() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_admin_list_team_case_templates() TO authenticated;
+REVOKE ALL ON FUNCTION public.qa_admin_write_team_case_template(uuid, uuid, text, jsonb, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_admin_write_team_case_template(uuid, uuid, text, jsonb, boolean) TO service_role;
+
+========== supabase/migrations/20261216000003_everyone_case_templates.sql ==========
+-- Keep any existing team template with the same name, including a retired one.
+INSERT INTO public.qa_case_templates (id, scope, name, content)
+SELECT seed.id, 'team', seed.name, seed.content
+FROM jsonb_to_recordset($templates$
+[
+  {
+    "id": "bed50665-7b5e-4989-9312-b6781ac166c0",
+    "name": "Open a URL",
+    "content": {
+      "title": "Open {{expected_heading}}",
+      "precondition": "The browser has access to the target page.",
+      "testData": "",
+      "steps": "1. Navigate to {{page_url}}",
+      "expected": "The \"{{expected_heading}}\" heading is visible",
+      "method": "exact"
+    }
+  },
+  {
+    "id": "bed50665-7b5e-4989-9312-b6781ac166c1",
+    "name": "Log in",
+    "content": {
+      "title": "Log in to {{application}}",
+      "precondition": "An active test account is available.",
+      "testData": "Email: {{email}}\nPassword: {{password}}",
+      "steps": "1. Navigate to {{login_url}}\n2. Fill {{email_selector}} with Email from Test Data\n3. Fill {{password_selector}} with Password from Test Data\n4. Click {{submit_selector}}",
+      "expected": "{{signed_in_selector}} is visible",
+      "method": "exact"
+    }
+  }
+]
+$templates$::jsonb) AS seed(id uuid, name text, content jsonb)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.qa_case_templates t
+  WHERE t.scope = 'team' AND lower(t.name) = lower(seed.name)
+)
+ON CONFLICT (id) DO NOTHING;
+
+========== supabase/migrations/20261216000004_common_everyone_case_templates.sql ==========
+-- Publish common browser cases while preserving existing templates and retirements.
+INSERT INTO public.qa_case_templates (id, scope, name, content)
+SELECT seed.id, 'team', seed.name, seed.content
+FROM jsonb_to_recordset($templates$
+[
+  {
+    "id": "89eeb4db-5e2e-458d-b323-372ea290a470",
+    "name": "Reject an invalid login",
+    "content": {
+      "title": "Reject an invalid login",
+      "precondition": "A test account is available and the login page accepts password sign-in.",
+      "testData": "Email: {{email}}\nPassword: {{incorrect_password}}",
+      "steps": "1. Navigate to {{login_url}}\n2. Fill {{email_selector}} with Email from Test Data\n3. Fill {{password_selector}} with Password from Test Data\n4. Click {{submit_selector}}",
+      "expected": "The text \"{{error_message}}\" is displayed",
+      "method": "exact"
+    }
+  },
+  {
+    "id": "89eeb4db-5e2e-458d-b323-372ea290a471",
+    "name": "Check the password visibility toggle",
+    "content": {
+      "title": "Show and hide the password field",
+      "precondition": "The password field starts masked and the visibility toggle can be used without entering a password.",
+      "testData": "",
+      "steps": "1. Navigate to {{login_url}}\n2. Click {{visibility_toggle_selector}}\n3. Wait for {{password_field_selector}}[type=\"text\"] to be visible\n4. Click {{visibility_toggle_selector}}",
+      "expected": "{{password_field_selector}}[type=\"password\"] is visible",
+      "method": "exact"
+    }
+  },
+  {
+    "id": "89eeb4db-5e2e-458d-b323-372ea290a472",
+    "name": "Follow a link",
+    "content": {
+      "title": "Follow {{link_text}}",
+      "precondition": "The link is available on the starting page and opens in the same tab.",
+      "testData": "",
+      "steps": "1. Navigate to {{page_url}}\n2. Click link \"{{link_text}}\"",
+      "expected": "URL is {{destination_url}}",
+      "method": "exact"
+    }
+  },
+  {
+    "id": "89eeb4db-5e2e-458d-b323-372ea290a473",
+    "name": "Search for an item",
+    "content": {
+      "title": "Search for {{search_term}}",
+      "precondition": "The item exists and is searchable.",
+      "testData": "Search term: {{search_term}}",
+      "steps": "1. Navigate to {{search_url}}\n2. Fill {{search_selector}} with Search term from Test Data\n3. Press Enter in {{search_selector}}",
+      "expected": "The text \"{{expected_result}}\" is displayed",
+      "method": "exact"
+    }
+  },
+  {
+    "id": "89eeb4db-5e2e-458d-b323-372ea290a474",
+    "name": "Submit a valid form",
+    "content": {
+      "title": "Submit a valid form",
+      "precondition": "The form accepts test data and the other required fields have valid defaults.",
+      "testData": "Field value: {{field_value}}",
+      "steps": "1. Navigate to {{form_url}}\n2. Fill {{field_selector}} with Field value from Test Data\n3. Click {{submit_selector}}",
+      "expected": "The text \"{{confirmation_message}}\" is displayed",
+      "method": "exact"
+    }
+  },
+  {
+    "id": "89eeb4db-5e2e-458d-b323-372ea290a475",
+    "name": "Check a required field",
+    "content": {
+      "title": "Show a required-field validation message",
+      "precondition": "The required field is empty and the form renders its validation message on the page.",
+      "testData": "",
+      "steps": "1. Navigate to {{form_url}}\n2. Click {{submit_selector}}",
+      "expected": "The text \"{{validation_message}}\" is displayed",
+      "method": "exact"
+    }
+  }
+]
+$templates$::jsonb) AS seed(id uuid, name text, content jsonb)
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.qa_case_templates t
+  WHERE t.scope = 'team' AND lower(t.name) = lower(seed.name)
+)
+ON CONFLICT (id) DO NOTHING;
+
+========== supabase/migrations/20261216000005_qa_template_activity.sql ==========
+ALTER TABLE public.qa_case_versions ADD COLUMN template_source jsonb;
+
+CREATE FUNCTION public.qa_log_case_template_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor uuid := nullif(current_setting('qa.template_actor', true), '')::uuid;
+  event text := 'qa.template_created';
+  previous_scope text;
+  project uuid := NEW.project_id;
+  template_name text := CASE WHEN NEW.scope <> 'personal' THEN NEW.name END;
+  fields text[];
+BEGIN
+  IF actor IS NULL THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW IS NOT DISTINCT FROM OLD THEN RETURN NEW; END IF;
+    event := CASE WHEN NEW.retired AND NOT OLD.retired THEN 'qa.template_retired' ELSE 'qa.template_edited' END;
+    previous_scope := OLD.scope;
+    project := coalesce(project, OLD.project_id);
+    IF template_name IS NULL AND OLD.scope = 'project' THEN template_name := OLD.name; END IF;
+    fields := ARRAY(
+      SELECT field FROM unnest(ARRAY['title','precondition','testData','steps','expected','method']) AS keys(field)
+      WHERE NEW.content->field IS DISTINCT FROM OLD.content->field
+    );
+    IF NEW.scope IS DISTINCT FROM OLD.scope THEN fields := array_append(fields, 'visibility'); END IF;
+    IF NEW.name IS DISTINCT FROM OLD.name THEN fields := array_append(fields, 'name'); END IF;
+  END IF;
+  INSERT INTO public.audit_logs (actor_id, action, target_type, target_id, metadata)
+  VALUES (actor, event, 'qa_case_template', NEW.id::text, jsonb_strip_nulls(jsonb_build_object(
+    'projectId', project, 'scope', NEW.scope, 'previousScope', previous_scope, 'templateName', template_name,
+    'changedFields', CASE WHEN cardinality(fields) > 0 THEN fields END
+  )));
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_log_case_template_change() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER qa_case_template_audit AFTER INSERT OR UPDATE ON public.qa_case_templates
+FOR EACH ROW EXECUTE FUNCTION public.qa_log_case_template_change();
+
+CREATE FUNCTION public.qa_save_case_from_template(project uuid, case_key text, content jsonb, source_template uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor uuid := auth.uid();
+  source public.qa_case_templates;
+  saved uuid;
+  provenance jsonb;
+BEGIN
+  IF NOT public.qa_project_member(project) THEN
+    RAISE EXCEPTION 'Project membership required.' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO source FROM public.qa_case_templates t
+  WHERE t.id = source_template AND NOT t.retired AND (
+    t.scope = 'team' OR (t.scope = 'project' AND t.project_id = project)
+    OR (t.scope = 'personal' AND t.owner_id = actor)
+  ) FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'This template is no longer available. Choose another template before saving.' USING ERRCODE = '22023';
+  END IF;
+  saved := public.qa_save_case(project, case_key, content);
+  provenance := jsonb_strip_nulls(jsonb_build_object(
+    'scope', source.scope, 'templateName', CASE WHEN source.scope <> 'personal' THEN source.name END
+  ));
+  UPDATE public.qa_case_versions SET template_source = provenance WHERE case_id = saved AND version = 1;
+  INSERT INTO public.audit_logs (actor_id, action, target_type, target_id, metadata)
+  VALUES (actor, 'qa.case_created_from_template', 'qa_case', saved::text, provenance || jsonb_build_object(
+    'projectId', project, 'templateId', source.id, 'caseKey', btrim(case_key), 'version', 1
+  ));
+  RETURN saved;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_save_case_from_template(uuid, text, jsonb, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_save_case_from_template(uuid, text, jsonb, uuid) TO authenticated;
+
+CREATE INDEX audit_logs_template_activity_project_idx ON public.audit_logs ((metadata->>'projectId'), created_at DESC, id DESC)
+WHERE action IN ('qa.template_created', 'qa.template_edited', 'qa.template_retired', 'qa.case_created_from_template');
+
+CREATE FUNCTION public.qa_template_activity(
+  project uuid, term text, event_filter text, from_time timestamptz, until_time timestamptz,
+  page_number integer, page_size integer, snapshot_at timestamptz, check_new boolean
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  cutoff timestamptz := coalesce(snapshot_at, statement_timestamp());
+  row_limit integer := greatest(1, least(50, page_size));
+BEGIN
+  IF (project IS NULL AND NOT public.is_admin())
+     OR (project IS NOT NULL AND NOT public.qa_project_member(project)) THEN
+    RAISE EXCEPTION 'Template activity access required.' USING ERRCODE = '42501';
+  END IF;
+  RETURN (
+    WITH matching AS (
+      SELECT a.id, a.created_at, a.action, coalesce(p.display_name, p.email, 'System') AS actor,
+        a.target_id, a.metadata
+      FROM public.audit_logs a LEFT JOIN public.profiles p ON p.id = a.actor_id
+      WHERE a.action IN ('qa.template_created', 'qa.template_edited', 'qa.template_retired', 'qa.case_created_from_template')
+        AND (project IS NULL OR a.metadata->>'projectId' = project::text)
+        AND (event_filter IS NULL OR a.action = event_filter)
+        AND (from_time IS NULL OR a.created_at >= from_time)
+        AND (until_time IS NULL OR a.created_at < until_time)
+        AND (term IS NULL OR strpos(lower(concat_ws(' ', p.display_name, p.email, a.metadata->>'caseKey',
+          a.metadata->>'templateName', CASE WHEN a.metadata->>'scope' = 'personal' THEN 'personal template' END)), lower(term)) > 0)
+    ), page_rows AS (
+      SELECT id, created_at, action, actor,
+        CASE WHEN action = 'qa.case_created_from_template' THEN target_id END AS "caseId",
+        metadata->>'caseKey' AS "caseKey", metadata->>'projectId' AS "projectId",
+        metadata->>'templateName' AS "templateName", metadata->>'scope' AS scope,
+        metadata->>'previousScope' AS "previousScope", (metadata->>'version')::int AS version,
+        metadata->'changedFields' AS "changedFields"
+      FROM matching WHERE created_at <= cutoff AND NOT check_new
+      ORDER BY created_at DESC, id DESC
+      LIMIT row_limit OFFSET (greatest(1, least(page_number, 1000000)) - 1) * row_limit
+    )
+    SELECT CASE WHEN check_new THEN jsonb_build_object(
+      'hasNew', EXISTS (SELECT 1 FROM matching WHERE created_at > cutoff)
+    ) ELSE jsonb_build_object(
+      'snapshot', cutoff, 'total', (SELECT count(*) FROM matching WHERE created_at <= cutoff),
+      'logs', coalesce((SELECT jsonb_agg(to_jsonb(row) ORDER BY row.created_at DESC, row.id DESC) FROM page_rows row), '[]'::jsonb)
+    ) END
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_template_activity(uuid, text, text, timestamptz, timestamptz, integer, integer, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_template_activity(uuid, text, text, timestamptz, timestamptz, integer, integer, timestamptz, boolean) TO authenticated;
+
+-- Attach the verified actor to the database audit trigger in both write paths.
+CREATE OR REPLACE FUNCTION public.qa_write_case_template(
+  actor uuid, project uuid, target uuid, next_scope text, next_name text, next_content jsonb, retire boolean
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  admin boolean;
+  project_owner boolean;
+  existing public.qa_case_templates;
+BEGIN
+  SELECT p.role = 'admin', pr.user_id = actor INTO admin, project_owner
+  FROM public.profiles p JOIN public.projects pr ON pr.id = project
+  WHERE p.id = actor AND p.is_active AND NOT p.must_change_password
+    AND (pr.user_id = actor OR EXISTS (
+      SELECT 1 FROM public.project_members m WHERE m.project_id = project AND m.user_id = actor
+    ));
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Project membership required.' USING ERRCODE = '42501';
+  END IF;
+
+  IF target IS NOT NULL THEN
+    SELECT * INTO existing FROM public.qa_case_templates t
+    WHERE t.id = target AND NOT t.retired AND (
+      (t.scope = 'personal' AND t.owner_id = actor)
+      OR (t.scope = 'project' AND t.project_id = project AND (admin OR project_owner))
+      OR (t.scope = 'team' AND admin)
+    ) FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'This template is unavailable or you cannot manage it.' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  PERFORM set_config('qa.template_actor', actor::text, true);
+
+  IF retire THEN
+    IF target IS NULL THEN
+      RAISE EXCEPTION 'Choose a template to retire.' USING ERRCODE = '22023';
+    END IF;
+    UPDATE public.qa_case_templates SET retired = true WHERE id = target;
+    RETURN;
+  END IF;
+
+  IF next_scope IS NULL OR next_scope NOT IN ('personal', 'project', 'team') THEN
+    RAISE EXCEPTION 'Choose who can use this template.' USING ERRCODE = '22023';
+  END IF;
+  IF (next_scope = 'project' AND NOT (admin OR project_owner)) OR (next_scope = 'team' AND NOT admin) THEN
+    RAISE EXCEPTION 'You cannot share a template with this audience.' USING ERRCODE = '42501';
+  END IF;
+
+  IF target IS NULL THEN
+    INSERT INTO public.qa_case_templates (owner_id, project_id, scope, name, content)
+    VALUES (actor, CASE WHEN next_scope = 'project' THEN project END, next_scope, next_name, next_content);
+  ELSE
+    UPDATE public.qa_case_templates
+    SET scope = next_scope, name = next_name, content = next_content,
+        project_id = CASE WHEN next_scope = 'project' THEN project END,
+        owner_id = CASE WHEN next_scope = 'personal' THEN actor ELSE owner_id END
+    WHERE id = target;
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.qa_admin_write_team_case_template(
+  actor uuid, target uuid, next_name text, next_content jsonb, retire boolean
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = actor AND p.role = 'admin' AND p.is_active AND NOT p.must_change_password
+  ) THEN
+    RAISE EXCEPTION 'Administrator access required.' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM set_config('qa.template_actor', actor::text, true);
+
+  IF target IS NULL AND NOT retire THEN
+    INSERT INTO public.qa_case_templates (owner_id, scope, name, content)
+    VALUES (actor, 'team', next_name, next_content);
+    RETURN;
+  END IF;
+
+  IF retire THEN
+    UPDATE public.qa_case_templates SET retired = true
+    WHERE id = target AND scope = 'team' AND NOT retired;
+  ELSE
+    UPDATE public.qa_case_templates SET name = next_name, content = next_content
+    WHERE id = target AND scope = 'team' AND NOT retired;
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Team template not found.' USING ERRCODE = 'P0002';
+  END IF;
+END;
+$$;
+
+========== supabase/migrations/20261216000006_qa_template_activity_changes.sql ==========
+-- Record before/after values for safe fields without copying case or template content into the audit log.
+CREATE OR REPLACE FUNCTION public.qa_log_case_template_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor uuid := nullif(current_setting('qa.template_actor', true), '')::uuid;
+  event text := 'qa.template_created';
+  previous_scope text;
+  project uuid := NEW.project_id;
+  template_name text := CASE WHEN NEW.scope <> 'personal' THEN NEW.name END;
+  fields text[];
+  changes jsonb := '[]'::jsonb;
+BEGIN
+  IF actor IS NULL THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW IS NOT DISTINCT FROM OLD THEN RETURN NEW; END IF;
+    event := CASE WHEN NEW.retired AND NOT OLD.retired THEN 'qa.template_retired' ELSE 'qa.template_edited' END;
+    previous_scope := OLD.scope;
+    project := coalesce(project, OLD.project_id);
+    IF template_name IS NULL AND OLD.scope = 'project' THEN template_name := OLD.name; END IF;
+    fields := ARRAY(
+      SELECT field FROM unnest(ARRAY['title','precondition','testData','steps','expected','method']) AS keys(field)
+      WHERE NEW.content->field IS DISTINCT FROM OLD.content->field
+    );
+    IF NEW.scope IS DISTINCT FROM OLD.scope THEN fields := array_append(fields, 'visibility'); END IF;
+    IF NEW.name IS DISTINCT FROM OLD.name THEN fields := array_append(fields, 'name'); END IF;
+    IF NEW.scope IS DISTINCT FROM OLD.scope THEN
+      changes := changes || jsonb_build_array(jsonb_build_object('field', 'visibility', 'before', OLD.scope, 'after', NEW.scope));
+    END IF;
+    IF NEW.name IS DISTINCT FROM OLD.name AND OLD.scope <> 'personal' AND NEW.scope <> 'personal' THEN
+      changes := changes || jsonb_build_array(jsonb_build_object('field', 'name', 'before', OLD.name, 'after', NEW.name));
+    END IF;
+    IF NEW.content->>'method' IS DISTINCT FROM OLD.content->>'method'
+      AND OLD.content->>'method' IN ('exact', 'contains', 'keyword', 'regex', 'semantic')
+      AND NEW.content->>'method' IN ('exact', 'contains', 'keyword', 'regex', 'semantic') THEN
+      changes := changes || jsonb_build_array(jsonb_build_object(
+        'field', 'method', 'before', OLD.content->>'method', 'after', NEW.content->>'method'
+      ));
+    END IF;
+    IF NEW.retired AND NOT OLD.retired THEN
+      changes := changes || jsonb_build_array(jsonb_build_object('field', 'status', 'before', 'Active', 'after', 'Retired'));
+    END IF;
+  END IF;
+  INSERT INTO public.audit_logs (actor_id, action, target_type, target_id, metadata)
+  VALUES (actor, event, 'qa_case_template', NEW.id::text, jsonb_strip_nulls(jsonb_build_object(
+    'projectId', project, 'scope', NEW.scope, 'previousScope', previous_scope, 'templateName', template_name,
+    'changedFields', CASE WHEN cardinality(fields) > 0 THEN fields END,
+    'changes', CASE WHEN jsonb_array_length(changes) > 0 THEN changes END
+  )));
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.qa_template_activity(
+  project uuid, term text, event_filter text, from_time timestamptz, until_time timestamptz,
+  page_number integer, page_size integer, snapshot_at timestamptz, check_new boolean
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  cutoff timestamptz := coalesce(snapshot_at, statement_timestamp());
+  row_limit integer := greatest(1, least(50, page_size));
+BEGIN
+  IF (project IS NULL AND NOT public.is_admin())
+     OR (project IS NOT NULL AND NOT public.qa_project_member(project)) THEN
+    RAISE EXCEPTION 'Template activity access required.' USING ERRCODE = '42501';
+  END IF;
+  RETURN (
+    WITH matching AS (
+      SELECT a.id, a.created_at, a.action, coalesce(p.display_name, p.email, 'System') AS actor,
+        a.target_id, a.metadata
+      FROM public.audit_logs a LEFT JOIN public.profiles p ON p.id = a.actor_id
+      WHERE a.action IN ('qa.template_created', 'qa.template_edited', 'qa.template_retired', 'qa.case_created_from_template')
+        AND (project IS NULL OR a.metadata->>'projectId' = project::text)
+        AND (event_filter IS NULL OR a.action = event_filter)
+        AND (from_time IS NULL OR a.created_at >= from_time)
+        AND (until_time IS NULL OR a.created_at < until_time)
+        AND (term IS NULL OR strpos(lower(concat_ws(' ', p.display_name, p.email, a.metadata->>'caseKey',
+          a.metadata->>'templateName', CASE WHEN a.metadata->>'scope' = 'personal' THEN 'personal template' END)), lower(term)) > 0)
+    ), page_rows AS (
+      SELECT id, created_at, action, actor,
+        CASE WHEN action = 'qa.case_created_from_template' THEN target_id END AS "caseId",
+        metadata->>'caseKey' AS "caseKey", metadata->>'projectId' AS "projectId",
+        metadata->>'templateName' AS "templateName", metadata->>'scope' AS scope,
+        metadata->>'previousScope' AS "previousScope", (metadata->>'version')::int AS version,
+        metadata->'changedFields' AS "changedFields", metadata->'changes' AS changes
+      FROM matching WHERE created_at <= cutoff AND NOT check_new
+      ORDER BY created_at DESC, id DESC
+      LIMIT row_limit OFFSET (greatest(1, least(page_number, 1000000)) - 1) * row_limit
+    )
+    SELECT CASE WHEN check_new THEN jsonb_build_object(
+      'hasNew', EXISTS (SELECT 1 FROM matching WHERE created_at > cutoff)
+    ) ELSE jsonb_build_object(
+      'snapshot', cutoff, 'total', (SELECT count(*) FROM matching WHERE created_at <= cutoff),
+      'logs', coalesce((SELECT jsonb_agg(to_jsonb(row) ORDER BY row.created_at DESC, row.id DESC) FROM page_rows row), '[]'::jsonb)
+    ) END
+  );
+END;
+$$;
+
+========== supabase/migrations/20261216000007_assign_run_qa_senior.sql ==========
+CREATE FUNCTION public.qa_submit_review(root uuid, note text, senior uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  review_id uuid;
+  project uuid;
+BEGIN
+  -- Reuse the run submission checks, snapshot, and root run lock.
+  review_id := public.qa_submit_review(root, note);
+  SELECT r.project_id INTO project FROM public.qa_reviews r WHERE r.id = review_id;
+
+  IF senior IS NULL OR senior = auth.uid() OR NOT EXISTS (
+    SELECT 1 FROM public.qa_project_seniors(project) s WHERE s.id = senior
+  ) THEN
+    RAISE EXCEPTION 'Choose an active QA Senior on this project other than yourself.' USING ERRCODE = '22023';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.qa_reviews r WHERE r.root_run_id = root
+      AND r.status IN ('certified', 'certified_with_exceptions')
+  ) THEN
+    RAISE EXCEPTION 'This run has already been certified.' USING ERRCODE = '22023';
+  END IF;
+
+  UPDATE public.qa_reviews SET reviewer_id = senior, status = 'in_review' WHERE id = review_id;
+  UPDATE public.audit_logs SET metadata = metadata || jsonb_build_object(
+      'assignedReviewerId', senior, 'note', nullif(btrim(note), '')
+    )
+    WHERE target_type = 'qa_review' AND target_id = review_id::text AND action = 'qa.review_submitted';
+  RETURN review_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_submit_review(uuid,text,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_submit_review(uuid,text,uuid) TO authenticated;
+NOTIFY pgrst, 'reload schema';
+
+========== supabase/migrations/20261216000008_allow_run_qa_senior_candidates.sql ==========
+CREATE OR REPLACE FUNCTION public.qa_submit_review(root uuid, note text, senior uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  review_id uuid;
+  project uuid;
+BEGIN
+  review_id := public.qa_submit_review(root, note);
+  SELECT r.project_id INTO project FROM public.qa_reviews r WHERE r.id = review_id;
+
+  IF senior IS NULL OR senior = auth.uid() THEN
+    RAISE EXCEPTION 'Choose an active QA Senior other than yourself.' USING ERRCODE = '22023';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.qa_reviews r WHERE r.root_run_id = root
+      AND r.status IN ('certified', 'certified_with_exceptions')
+  ) THEN
+    RAISE EXCEPTION 'This run has already been certified.' USING ERRCODE = '22023';
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.qa_project_seniors(project) s WHERE s.id = senior) THEN
+    -- This candidate list is available only to the project owner or an admin.
+    IF NOT EXISTS (SELECT 1 FROM public.qa_project_senior_candidates(project) s WHERE s.id = senior) THEN
+      RAISE EXCEPTION 'This QA Senior is unavailable for this project.' USING ERRCODE = '22023';
+    END IF;
+    INSERT INTO public.project_members (project_id, user_id) VALUES (project, senior)
+      ON CONFLICT DO NOTHING;
+  END IF;
+
+  UPDATE public.qa_reviews SET reviewer_id = senior, status = 'in_review' WHERE id = review_id;
+  UPDATE public.audit_logs SET metadata = metadata || jsonb_build_object(
+      'assignedReviewerId', senior, 'note', nullif(btrim(note), '')
+    )
+    WHERE target_type = 'qa_review' AND target_id = review_id::text AND action = 'qa.review_submitted';
+  RETURN review_id;
+END;
+$$;
+
+NOTIFY pgrst, 'reload schema';
+
+========== supabase/migrations/20261217000001_apply_templates_to_existing_cases.sql ==========
+CREATE FUNCTION public.qa_apply_template_to_case(
+  project uuid, case_key text, content jsonb, source_template uuid, target uuid, expected_version integer
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor uuid := auth.uid();
+  source public.qa_case_templates;
+  saved uuid;
+  saved_case public.qa_cases;
+  provenance jsonb;
+BEGIN
+  IF NOT public.qa_project_member(project) THEN
+    RAISE EXCEPTION 'Project membership required.' USING ERRCODE = '42501';
+  END IF;
+  IF target IS NULL OR expected_version IS NULL OR expected_version < 1 THEN
+    RAISE EXCEPTION 'Invalid case version.' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO source FROM public.qa_case_templates t
+  WHERE t.id = source_template AND NOT t.retired AND (
+    t.scope = 'team' OR (t.scope = 'project' AND t.project_id = project)
+    OR (t.scope = 'personal' AND t.owner_id = actor)
+  ) FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'This template is no longer available. Choose another template before saving.' USING ERRCODE = '22023';
+  END IF;
+
+  saved := public.qa_save_case(project, case_key, content, target, expected_version);
+  SELECT * INTO STRICT saved_case FROM public.qa_cases c WHERE c.id = saved;
+  provenance := jsonb_strip_nulls(jsonb_build_object(
+    'scope', source.scope, 'templateName', CASE WHEN source.scope <> 'personal' THEN source.name END
+  ));
+
+  UPDATE public.qa_case_versions
+  SET template_source = provenance
+  WHERE case_id = saved AND version = saved_case.current_version;
+
+  INSERT INTO public.audit_logs (actor_id, action, target_type, target_id, metadata)
+  VALUES (actor, 'qa.template_applied_to_case', 'qa_case', saved::text, provenance || jsonb_build_object(
+    'projectId', project, 'templateId', source.id, 'caseKey', saved_case.case_key, 'version', saved_case.current_version
+  ));
+  RETURN saved;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_apply_template_to_case(uuid, text, jsonb, uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_apply_template_to_case(uuid, text, jsonb, uuid, uuid, integer) TO authenticated;
+
+CREATE INDEX audit_logs_template_use_project_idx ON public.audit_logs ((metadata->>'projectId'), created_at DESC, id DESC)
+WHERE action IN (
+  'qa.template_created', 'qa.template_edited', 'qa.template_retired', 'qa.case_created_from_template', 'qa.template_applied_to_case'
+);
+DROP INDEX IF EXISTS public.audit_logs_template_activity_project_idx;
+
+CREATE OR REPLACE FUNCTION public.qa_template_activity(
+  project uuid, term text, event_filter text, from_time timestamptz, until_time timestamptz,
+  page_number integer, page_size integer, snapshot_at timestamptz, check_new boolean
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  cutoff timestamptz := coalesce(snapshot_at, statement_timestamp());
+  row_limit integer := greatest(1, least(50, page_size));
+BEGIN
+  IF (project IS NULL AND NOT public.is_admin())
+     OR (project IS NOT NULL AND NOT public.qa_project_member(project)) THEN
+    RAISE EXCEPTION 'Template activity access required.' USING ERRCODE = '42501';
+  END IF;
+  RETURN (
+    WITH matching AS (
+      SELECT a.id, a.created_at, a.action, coalesce(p.display_name, p.email, 'System') AS actor,
+        a.target_id, a.metadata
+      FROM public.audit_logs a LEFT JOIN public.profiles p ON p.id = a.actor_id
+      WHERE a.action IN ('qa.template_created', 'qa.template_edited', 'qa.template_retired', 'qa.case_created_from_template', 'qa.template_applied_to_case')
+        AND (project IS NULL OR a.metadata->>'projectId' = project::text)
+        AND (event_filter IS NULL OR a.action = event_filter)
+        AND (from_time IS NULL OR a.created_at >= from_time)
+        AND (until_time IS NULL OR a.created_at < until_time)
+        AND (term IS NULL OR strpos(lower(concat_ws(' ', p.display_name, p.email, a.metadata->>'caseKey',
+          a.metadata->>'templateName', CASE WHEN a.metadata->>'scope' = 'personal' THEN 'personal template' END)), lower(term)) > 0)
+    ), page_rows AS (
+      SELECT id, created_at, action, actor,
+        CASE WHEN action IN ('qa.case_created_from_template', 'qa.template_applied_to_case') THEN target_id END AS "caseId",
+        metadata->>'caseKey' AS "caseKey", metadata->>'projectId' AS "projectId",
+        metadata->>'templateName' AS "templateName", metadata->>'scope' AS scope,
+        metadata->>'previousScope' AS "previousScope", (metadata->>'version')::int AS version,
+        metadata->'changedFields' AS "changedFields", metadata->'changes' AS changes
+      FROM matching WHERE created_at <= cutoff AND NOT check_new
+      ORDER BY created_at DESC, id DESC
+      LIMIT row_limit OFFSET (greatest(1, least(page_number, 1000000)) - 1) * row_limit
+    )
+    SELECT CASE WHEN check_new THEN jsonb_build_object(
+      'hasNew', EXISTS (SELECT 1 FROM matching WHERE created_at > cutoff)
+    ) ELSE jsonb_build_object(
+      'snapshot', cutoff, 'total', (SELECT count(*) FROM matching WHERE created_at <= cutoff),
+      'logs', coalesce((SELECT jsonb_agg(to_jsonb(row) ORDER BY row.created_at DESC, row.id DESC) FROM page_rows row), '[]'::jsonb)
+    ) END
+  );
+END;
+$$;
+
+========== supabase/migrations/20261217000002_my_templates.sql ==========
+CREATE FUNCTION public.qa_list_personal_case_templates() RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor uuid := auth.uid();
+BEGIN
+  IF NOT public.is_active_user() THEN
+    RAISE EXCEPTION 'An active account is required.' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'canShareProject', false,
+    'canShareTeam', false,
+    'templates', coalesce((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', t.id, 'name', t.name, 'scope', t.scope, 'content', t.content, 'canManage', true
+      ) ORDER BY lower(t.name), t.id)
+      FROM public.qa_case_templates t
+      WHERE t.scope = 'personal' AND t.owner_id = actor AND NOT t.retired
+    ), '[]'::jsonb)
+  );
+END;
+$$;
+
+-- The API validates template content and supplies the authenticated actor.
+CREATE FUNCTION public.qa_write_personal_case_template(
+  actor uuid, target uuid, next_name text, next_content jsonb, retire boolean
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = actor AND p.is_active AND NOT p.must_change_password
+  ) THEN
+    RAISE EXCEPTION 'An active account is required.' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM set_config('qa.template_actor', actor::text, true);
+
+  IF target IS NULL THEN
+    IF retire THEN
+      RAISE EXCEPTION 'Choose a template to retire.' USING ERRCODE = '22023';
+    END IF;
+    INSERT INTO public.qa_case_templates (owner_id, scope, name, content)
+    VALUES (actor, 'personal', next_name, next_content);
+    RETURN;
+  END IF;
+
+  IF retire THEN
+    UPDATE public.qa_case_templates SET retired = true
+    WHERE id = target AND owner_id = actor AND scope = 'personal' AND NOT retired;
+  ELSE
+    UPDATE public.qa_case_templates SET name = next_name, content = next_content
+    WHERE id = target AND owner_id = actor AND scope = 'personal' AND NOT retired;
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Personal template not found.' USING ERRCODE = 'P0002';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.qa_list_personal_case_templates() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_list_personal_case_templates() TO authenticated;
+
+REVOKE ALL ON FUNCTION public.qa_write_personal_case_template(uuid, uuid, text, jsonb, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_write_personal_case_template(uuid, uuid, text, jsonb, boolean) TO service_role;
+
+========== supabase/migrations/20261217000003_project_environments.sql ==========
+ALTER TABLE public.projects ADD COLUMN qa_source_base_url text;
+
+CREATE TABLE public.qa_project_environments (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+  name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 100),
+  base_url text NOT NULL CHECK (base_url ~ '^https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$'),
+  auth_mode text NOT NULL CHECK (auth_mode IN ('none', 'login', 'zendesk_oauth')),
+  ticket_forms jsonb NOT NULL CHECK (jsonb_typeof(ticket_forms) = 'object'),
+  credentials text,
+  CHECK ((auth_mode = 'none') = (credentials IS NULL))
+);
+CREATE UNIQUE INDEX qa_project_environment_name_idx ON public.qa_project_environments(project_id, lower(name));
+ALTER TABLE public.qa_project_environments ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.qa_project_environments FROM PUBLIC, anon, authenticated;
+GRANT SELECT (id, project_id, name, base_url, auth_mode, ticket_forms) ON public.qa_project_environments TO authenticated;
+GRANT ALL ON public.qa_project_environments TO service_role;
+CREATE POLICY qa_project_environments_read ON public.qa_project_environments FOR SELECT TO authenticated
+  USING (public.can_access_project(project_id));
+
+ALTER TABLE public.qa_jobs ADD COLUMN environment jsonb, ADD COLUMN environment_credentials text;
+
+CREATE FUNCTION public.qa_save_project_environment(
+  project uuid, target uuid, config jsonb, encrypted_credentials text, original_base_url text DEFAULT NULL
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  original text;
+  existing public.qa_project_environments;
+  next_base text := config->>'base_url';
+  next_mode text := config->>'auth_mode';
+  sealed text := encrypted_credentials;
+BEGIN
+  SELECT p.qa_source_base_url INTO original FROM public.projects p
+    WHERE p.id = project AND public.is_active_user() AND (p.user_id = auth.uid() OR public.is_admin()) FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Only the project owner or an administrator can manage environments.' USING ERRCODE = '42501'; END IF;
+
+  SELECT e.* INTO existing FROM public.qa_project_environments e WHERE e.id = target AND e.project_id = project;
+  IF jsonb_typeof(config->'ticket_forms') IS DISTINCT FROM 'object' OR length((config->'ticket_forms')::text) > 8000 THEN
+    RAISE EXCEPTION 'Enter valid ticket form mappings.' USING ERRCODE = '22023';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_each(config->'ticket_forms') AS form(key, item)
+    WHERE key !~ '^[A-Z][A-Z0-9_]{0,39}$' OR jsonb_typeof(item) <> 'object'
+       OR coalesce(item->>'value', '') !~ '^[A-Za-z0-9_-]{1,80}$'
+       OR (item ? 'original' AND coalesce(item->>'original', '') !~ '^[A-Za-z0-9_-]{1,80}$')) THEN
+    RAISE EXCEPTION 'Enter valid ticket form names and IDs.' USING ERRCODE = '22023';
+  END IF;
+  IF next_mode = 'none' THEN
+    sealed := NULL;
+  ELSIF sealed IS NULL THEN
+    IF existing.id IS NULL OR existing.base_url <> next_base OR existing.auth_mode <> next_mode THEN
+      RAISE EXCEPTION 'Enter credentials for this Base URL and authentication mode.' USING ERRCODE = '22023';
+    END IF;
+    sealed := existing.credentials;
+  END IF;
+
+  IF original IS NULL OR original_base_url IS NOT NULL THEN
+    IF original_base_url IS NOT NULL AND original_base_url !~ '^https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$' THEN
+      RAISE EXCEPTION 'Enter a valid original Base URL.' USING ERRCODE = '22023';
+    END IF;
+    UPDATE public.projects SET qa_source_base_url = coalesce(original_base_url, next_base) WHERE id = project;
+  END IF;
+  IF existing.id IS NULL THEN
+    INSERT INTO public.qa_project_environments(id, project_id, name, base_url, auth_mode, ticket_forms, credentials)
+    VALUES (target, project, btrim(config->>'name'), next_base, next_mode, config->'ticket_forms', sealed);
+  ELSE
+    UPDATE public.qa_project_environments SET name = btrim(config->>'name'), base_url = next_base,
+      auth_mode = next_mode, ticket_forms = config->'ticket_forms', credentials = sealed
+    WHERE id = target AND project_id = project;
+  END IF;
+  RETURN target;
+END;
+$$;
+
+CREATE FUNCTION public.qa_duplicate_project(source uuid, project_name text, original_base_url text DEFAULT NULL)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE copy_id uuid; source_project public.projects;
+BEGIN
+  SELECT * INTO source_project FROM public.projects p
+    WHERE p.id = source AND (public.qa_project_member(source) OR public.is_admin());
+  IF NOT FOUND THEN RAISE EXCEPTION 'Project membership is required to duplicate this project.' USING ERRCODE = '42501'; END IF;
+  IF source_project.qa_source_base_url IS NULL AND (original_base_url IS NULL OR original_base_url !~ '^https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$') THEN
+    RAISE EXCEPTION 'Enter the original Base URL used in the saved cases.' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO public.projects(name, description, user_id, qa_source_base_url)
+    VALUES (btrim(project_name), source_project.description, auth.uid(), coalesce(source_project.qa_source_base_url, original_base_url))
+    RETURNING id INTO copy_id;
+
+  WITH source_cases AS MATERIALIZED (
+    SELECT gen_random_uuid() AS new_id, c.case_key, c.retired, v.content
+    FROM public.qa_cases c JOIN public.qa_case_versions v ON v.case_id = c.id AND v.version = c.current_version
+    WHERE c.project_id = source
+  ), copies AS (
+    INSERT INTO public.qa_cases(id, project_id, case_key, retired)
+    SELECT new_id, copy_id, case_key, retired FROM source_cases RETURNING id
+  )
+  INSERT INTO public.qa_case_versions(case_id, version, content, author_id)
+    SELECT new_id, 1, content, auth.uid() FROM source_cases JOIN copies ON copies.id = source_cases.new_id;
+
+  INSERT INTO public.audit_logs(actor_id, action, target_type, target_id, metadata)
+    VALUES (auth.uid(), 'qa.project_duplicated', 'project', copy_id::text, jsonb_build_object('sourceProjectId', source));
+  RETURN copy_id;
+END;
+$$;
+
+CREATE FUNCTION public.qa_project_run_environment(project uuid, target uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE source_base text; chosen public.qa_project_environments;
+BEGIN
+  IF NOT public.qa_project_member(project) THEN RAISE EXCEPTION 'Project membership is required.' USING ERRCODE = '42501'; END IF;
+  SELECT p.qa_source_base_url INTO source_base FROM public.projects p WHERE p.id = project;
+  IF target IS NULL THEN
+    IF source_base IS NULL THEN RETURN NULL; END IF;
+    RAISE EXCEPTION 'Select a project environment before preparing or running cases.' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO chosen FROM public.qa_project_environments WHERE id = target AND project_id = project;
+  IF NOT FOUND THEN RAISE EXCEPTION 'The selected environment does not belong to this project.' USING ERRCODE = '22023'; END IF;
+  RETURN (to_jsonb(chosen) - 'credentials' - 'project_id') || jsonb_build_object('sourceBaseUrl', source_base);
+END;
+$$;
+
+-- Keep the original case selection and audit behavior behind the environment-aware entry point.
+ALTER FUNCTION public.qa_enqueue(uuid, uuid[], uuid) RENAME TO qa_enqueue_base;
+REVOKE ALL ON FUNCTION public.qa_enqueue_base(uuid, uuid[], uuid) FROM PUBLIC, anon, authenticated;
+
+CREATE FUNCTION public.qa_enqueue(project uuid, selected uuid[] DEFAULT NULL, previous uuid DEFAULT NULL, target_environment uuid DEFAULT NULL)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE job uuid; chosen jsonb; sealed text;
+BEGIN
+  IF NOT public.qa_project_member(project) THEN RAISE EXCEPTION 'Project membership is required.' USING ERRCODE = '42501'; END IF;
+  -- Serialize with settings updates, including edits to a selected environment.
+  PERFORM 1 FROM public.projects p WHERE p.id = project FOR SHARE;
+  IF previous IS NOT NULL THEN
+    SELECT (j.environment->>'id')::uuid INTO target_environment
+    FROM public.qa_jobs j JOIN public.execution_runs r ON r.id = j.run_id
+    WHERE j.run_id = previous AND r.project_id = project;
+  END IF;
+  chosen := public.qa_project_run_environment(project, target_environment);
+  IF chosen IS NOT NULL THEN
+    SELECT e.credentials INTO sealed FROM public.qa_project_environments e WHERE e.id = target_environment AND e.project_id = project;
+  END IF;
+  job := public.qa_enqueue_base(project, selected, previous);
+  IF chosen IS NOT NULL THEN
+    UPDATE public.qa_jobs SET environment = chosen, environment_credentials = sealed WHERE run_id = job;
+    UPDATE public.execution_runs SET metadata = metadata || jsonb_build_object(
+      'targetEnvironment', chosen->>'name', 'targetEnvironmentId', chosen->>'id', 'targetBaseUrl', chosen->>'base_url'
+    ) WHERE id = job;
+  END IF;
+  RETURN job;
+END;
+$$;
+
+CREATE FUNCTION public.qa_clear_finished_environment_credentials()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  UPDATE public.qa_jobs SET environment_credentials = NULL WHERE run_id = NEW.id AND environment_credentials IS NOT NULL;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER qa_clear_finished_environment_credentials AFTER UPDATE OF status ON public.execution_runs
+  FOR EACH ROW WHEN (NEW.status IN ('COMPLETED', 'FAILED') AND OLD.status IS DISTINCT FROM NEW.status)
+  EXECUTE FUNCTION public.qa_clear_finished_environment_credentials();
+
+-- Older workers must never claim a job they would execute with legacy settings.
+CREATE FUNCTION public.qa_claim_project_job(include_environments boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE job record; token uuid := gen_random_uuid();
+BEGIN
+  WITH expired AS (UPDATE public.qa_jobs SET lease = NULL, lease_until = NULL, challenge = NULL,
+      error = 'The worker stopped before this run completed.', environment_credentials = NULL
+    WHERE lease_until < clock_timestamp() RETURNING run_id)
+  UPDATE public.execution_runs SET status = 'FAILED', completed_at = clock_timestamp()
+    WHERE id IN (SELECT run_id FROM expired) AND status IN ('RUNNING', 'QUEUED');
+  DELETE FROM public.qa_job_responses WHERE expires_at < clock_timestamp();
+  DELETE FROM public.qa_operational_logs WHERE created_at < clock_timestamp() - interval '90 days';
+  SELECT j.run_id, r.project_id, r.user_id, j.selection, j.environment, j.environment_credentials INTO job
+    FROM public.qa_jobs j JOIN public.execution_runs r ON r.id = j.run_id
+    WHERE r.status = 'QUEUED' AND j.lease IS NULL AND (include_environments OR j.environment IS NULL)
+    ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.profiles p JOIN public.projects pr ON pr.id = job.project_id
+    WHERE p.id = job.user_id AND p.is_active AND NOT p.must_change_password AND (pr.user_id = p.id OR EXISTS (
+      SELECT 1 FROM public.project_members m WHERE m.project_id = pr.id AND m.user_id = p.id))) THEN
+    UPDATE public.qa_jobs SET error = 'The submitter no longer has access to this project.' WHERE run_id = job.run_id;
+    UPDATE public.execution_runs SET status = 'FAILED', completed_at = clock_timestamp() WHERE id = job.run_id;
+    RETURN NULL;
+  END IF;
+  UPDATE public.qa_jobs SET lease = token, lease_until = clock_timestamp() + interval '2 minutes' WHERE run_id = job.run_id;
+  UPDATE public.execution_runs SET status = 'RUNNING', started_at = clock_timestamp() WHERE id = job.run_id;
+  INSERT INTO public.qa_operational_logs (run_id, event) VALUES (job.run_id, 'Run started');
+  RETURN jsonb_build_object('runId', job.run_id, 'projectId', job.project_id, 'selection', job.selection,
+    'lease', token, 'environment', job.environment, 'environmentCredentials', job.environment_credentials);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.qa_claim_job() RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$ SELECT public.qa_claim_project_job(false); $$;
+
+REVOKE ALL ON FUNCTION public.qa_claim_project_job(boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_claim_project_job(boolean) TO service_role;
+
+REVOKE ALL ON FUNCTION public.qa_save_project_environment(uuid, uuid, jsonb, text, text),
+  public.qa_duplicate_project(uuid, text, text), public.qa_project_run_environment(uuid, uuid),
+  public.qa_enqueue(uuid, uuid[], uuid, uuid), public.qa_clear_finished_environment_credentials() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.qa_save_project_environment(uuid, uuid, jsonb, text, text),
+  public.qa_duplicate_project(uuid, text, text), public.qa_project_run_environment(uuid, uuid),
+  public.qa_enqueue(uuid, uuid[], uuid, uuid) TO authenticated;
+
+NOTIFY pgrst, 'reload schema';

@@ -20,7 +20,7 @@ export default async function ProjectEnvironmentsPage({ params }: { params: Prom
   if (project.error || environments.error || membership.error) throw new Error("Unable to load project environments.");
   if (!project.data) notFound();
   return (
-    <PageContainer className="space-y-6 pt-6">
+    <PageContainer className="space-y-4 pt-3">
       <ProjectEnvironments
         key={projectId}
         projectId={projectId}

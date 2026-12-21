@@ -1,9 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
-import {
-  THEME_INIT_SCRIPT,
-  ThemeProvider,
-} from "@/shared/components/theme/theme-provider";
+import Script from "next/script";
+import { ThemeProvider } from "@/shared/components/theme/theme-provider";
+import { THEME_INIT_SCRIPT } from "@/shared/components/theme/theme-script";
 import { TooltipProvider } from "@/shared/components/ui/tooltip";
 import { AuthSessionProvider } from "@/modules/auth/components/auth-context";
 import { getPublicAppConfig } from "@/config/env";
@@ -87,10 +86,10 @@ export default function RootLayout({
       data-theme="dark"
       suppressHydrationWarning
     >
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-      </head>
       <body className="min-h-screen bg-[var(--bg-midnight)] font-sans text-[var(--text-primary)] antialiased transition-colors duration-150">
+        <Script id="paw-theme-init" strategy="beforeInteractive">
+          {THEME_INIT_SCRIPT}
+        </Script>
         <ThemeProvider>
           <AuthSessionProvider>
             <TooltipProvider delayDuration={200}>{children}</TooltipProvider>

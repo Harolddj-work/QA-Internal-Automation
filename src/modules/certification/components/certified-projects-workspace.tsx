@@ -7,15 +7,15 @@ import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Badge, StatusBadge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   Table,
   TableBody,
   TableCell,
   TableContainer,
+  TableEmptyRow,
   TableHead,
   TableHeader,
   TableRow,
@@ -171,20 +171,21 @@ export function CertifiedProjectsWorkspace({
           </div>
 
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            <select
+            <SelectField
               aria-label="Sort certified projects"
               value={sort}
-              onChange={(event) => {
-                setSort(event.target.value as CertifiedSortOrder);
+              onValueChange={(next) => {
+                setSort(next as CertifiedSortOrder);
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="newest">Newest certified</option>
-              <option value="oldest">Oldest certified</option>
-              <option value="name_asc">Project name (A–Z)</option>
-              <option value="name_desc">Project name (Z–A)</option>
-            </select>
+              className="w-44 text-xs"
+              options={[
+                { value: "newest", label: "Newest certified" },
+                { value: "oldest", label: "Oldest certified" },
+                { value: "name_asc", label: "Project name (A–Z)" },
+                { value: "name_desc", label: "Project name (Z–A)" },
+              ]}
+            />
 
             <div className="relative flex-1 sm:w-56 sm:flex-none">
               <Search
@@ -206,63 +207,63 @@ export function CertifiedProjectsWorkspace({
           </div>
         </div>
 
-        {/* Table / Empty State */}
-        {paginated.items.length === 0 ? (
-          <EmptyState
-            icon={<Award className="h-5 w-5" aria-hidden="true" />}
-            title={
-              records.length === 0
-                ? "No certified projects yet"
-                : scope === "mine" &&
-                    statusFilter === "all" &&
-                    !query.trim()
-                  ? "No projects certified by you yet"
-                  : "No matching certifications"
-            }
-            description={
-              records.length === 0
-                ? "Projects certified by a QA Manager will appear here for quick reference and printing."
-                : scope === "mine" &&
-                    statusFilter === "all" &&
-                    !query.trim()
-                  ? "Switch to All Certified to view certifications released by other QA Managers."
-                  : "Try clearing your search or switching filter tabs."
-            }
-            action={
-              records.length > 0 && hasFiltersActive ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setScope("all");
-                    setStatusFilter("all");
-                    setQuery("");
-                    setPage(1);
-                  }}
-                >
-                  Show All
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <>
-            <TableContainer>
-              <Table aria-label="Certified projects">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>Project</TableHead>
-                    <TableHead>Scope</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Certified By</TableHead>
-                    <TableHead>Certified (UTC)</TableHead>
-                    <TableHead>Test Cases</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {paginated.items.map((item) => (
+        {/* Persistent Table Surface */}
+        <TableContainer>
+          <Table aria-label="Certified projects">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Project</TableHead>
+                <TableHead>Scope</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Certified By</TableHead>
+                <TableHead>Certified (UTC)</TableHead>
+                <TableHead>Test Cases</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {paginated.items.length === 0 ? (
+                <TableEmptyRow
+                  colSpan={7}
+                  icon={<Award className="h-5 w-5" aria-hidden="true" />}
+                  title={
+                    records.length === 0
+                      ? "No certified projects yet"
+                      : scope === "mine" &&
+                          statusFilter === "all" &&
+                          !query.trim()
+                        ? "No projects certified by you yet"
+                        : "No results match your filters"
+                  }
+                  description={
+                    records.length === 0
+                      ? "Projects certified by a QA Manager will appear here for quick reference and printing."
+                      : scope === "mine" &&
+                          statusFilter === "all" &&
+                          !query.trim()
+                        ? "Switch to All Certified to view certifications released by other QA Managers."
+                        : "Try clearing your search or switching filter tabs."
+                  }
+                  action={
+                    records.length > 0 && hasFiltersActive ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setScope("all");
+                          setStatusFilter("all");
+                          setQuery("");
+                          setPage(1);
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                paginated.items.map((item) => (
                     <TableRow key={item.reviewId}>
                       <TableCell className="max-w-[260px]">
                         <Link
@@ -356,27 +357,26 @@ export function CertifiedProjectsWorkspace({
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
 
-            {paginated.totalItems > DEFAULT_PAGE_SIZE || pageSize !== DEFAULT_PAGE_SIZE ? (
-              <Pagination
-                currentPage={paginated.currentPage}
-                totalItems={paginated.totalItems}
-                pageSize={pageSize}
-                itemLabel="certifications"
-                ariaLabel="Certified projects pagination"
-                onPageChange={setPage}
-                onPageSizeChange={(nextSize) => {
-                  setPageSize(nextSize);
-                  setPage(1);
-                }}
-              />
-            ) : null}
-          </>
-        )}
+          {paginated.totalItems > DEFAULT_PAGE_SIZE || pageSize !== DEFAULT_PAGE_SIZE ? (
+            <Pagination
+              currentPage={paginated.currentPage}
+              totalItems={paginated.totalItems}
+              pageSize={pageSize}
+              itemLabel="certifications"
+              ariaLabel="Certified projects pagination"
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+            />
+          ) : null}
       </CardContent>
     </Card>
   );

@@ -9,12 +9,22 @@ import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/components/ui/card";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/shared/components/ui/table";
+import { SelectField } from "@/shared/components/ui/select-field";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableEmptyRow,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableSkeletonRows,
+} from "@/shared/components/ui/table";
 import { templateScopeLabels } from "../services/qa-case-templates";
 import { templateActivityActions, templateChangeLabels, templateChangeValue, type TemplateActivityPage } from "../services/qa-template-activity";
 
 const initialFilters = { q: "", action: "", from: "", to: "" };
-const fieldClass = "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
 
 export function QaTemplateActivity({ projectId }: { projectId?: string }) {
   const [filters, setFilters] = useState(initialFilters);
@@ -89,13 +99,22 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
             <Input type="search" maxLength={120} placeholder="Template, case ID, or person" value={filters.q}
               onChange={event => setFilters({ ...filters, q: event.target.value })} />
           </label>
-          <label className="grid gap-1 text-sm">
-            Event type
-            <select className={fieldClass} value={filters.action} onChange={event => setFilters({ ...filters, action: event.target.value })}>
-              <option value="">All events</option>
-              {Object.entries(templateActivityActions).map(([action, label]) => <option key={action} value={action}>{label}</option>)}
-            </select>
-          </label>
+          <div className="grid gap-1 text-sm">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">Event type</span>
+            <SelectField
+              aria-label="Filter by event type"
+              value={filters.action}
+              onValueChange={(next) => setFilters({ ...filters, action: next })}
+              className="w-48 text-xs"
+              options={[
+                { value: "", label: "All events" },
+                ...Object.entries(templateActivityActions).map(([action, label]) => ({
+                  value: action,
+                  label,
+                })),
+              ]}
+            />
+          </div>
           <label className="grid gap-1 text-sm">
             From (UTC)
             <Input type="date" value={filters.from} max={filters.to || undefined}
@@ -111,26 +130,34 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
         {snapshot && newForSnapshot === snapshot && view.page === 1 && (
           <Button type="button" size="sm" variant="outline" onClick={refresh}>New activity available</Button>
         )}
-        {!current ? <p role="status" className="text-sm text-muted-foreground">Loading activity…</p>
-          : current.error ? (
-            <Alert variant="destructive">
-              <AlertDescription className="flex flex-wrap items-center gap-2">
-                {current.error} <Button type="button" size="sm" variant="outline" onClick={refresh}>Try again</Button>
-              </AlertDescription>
-            </Alert>
-          ) : data && data.logs.length > 0 ? (
-            <>
-              {projectId ? <TableContainer>
-                <Table aria-label="Template activity">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>When (UTC)</TableHead>
-                      <TableHead>Who</TableHead>
-                      <TableHead>Activity</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data.logs.map(row => {
+        {current?.error ? (
+          <Alert variant="destructive">
+            <AlertDescription className="flex flex-wrap items-center gap-2">
+              {current.error} <Button type="button" size="sm" variant="outline" onClick={refresh}>Try again</Button>
+            </AlertDescription>
+          </Alert>
+        ) : projectId ? (
+          <>
+            <TableContainer>
+              <Table aria-label="Template activity">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>When (UTC)</TableHead>
+                    <TableHead>Who</TableHead>
+                    <TableHead>Activity</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {!current ? (
+                    <TableSkeletonRows columns={3} rows={5} />
+                  ) : !data || data.logs.length === 0 ? (
+                    <TableEmptyRow
+                      colSpan={3}
+                      title="No template activity yet"
+                      description="Template edits, creations, and retirements matching your filters will appear here."
+                    />
+                  ) : (
+                    data.logs.map(row => {
                       const changes = row.changes ?? [];
                       const otherFields = row.changedFields?.filter(field => !changes.some(change => change.field === field));
                       return (
@@ -165,34 +192,79 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
                           </TableCell>
                         </TableRow>
                       );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer> : (
-                <AuditLogTable label="Template activity" entries={data.logs.map(row => ({
-                  id: row.id,
-                  createdAt: row.created_at,
-                  actor: row.actor.trim() || "System",
-                  action: row.action,
-                  target: row.caseKey ?? row.templateName ?? (row.scope === "personal" ? "Personal template" : "Template (unavailable)"),
-                  targetId: row.caseId,
-                  metadata: {
-                    visibility: templateScopeLabels[row.scope],
-                    ...(row.templateName ? { templateName: row.templateName } : {}),
-                    ...(row.caseKey ? { caseKey: row.caseKey, version: row.version } : {}),
-                    ...(row.projectId ? { projectId: row.projectId } : {}),
-                    ...(row.previousScope && row.previousScope !== row.scope ? { previousVisibility: templateScopeLabels[row.previousScope] } : {}),
-                    ...(row.changedFields?.length ? { changedFields: row.changedFields } : {}),
-                    ...(row.changes?.length ? { changes: row.changes } : {}),
-                  },
-                }))} />
-              )}
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+            {data && data.logs.length > 0 ? (
               <Pagination currentPage={view.page} totalItems={data.total} pageSize={view.size}
                 pageSizeOptions={[10, 25, 50]} itemLabel="events" ariaLabel="Template activity pages"
                 onPageChange={page => setView(current => ({ ...current, page, snapshot: data.snapshot }))}
                 onPageSizeChange={size => setView(current => ({ ...current, size, page: 1, snapshot: data.snapshot }))} />
-            </>
-          ) : <p className="text-sm text-muted-foreground">No template activity matches these filters.</p>}
+            ) : null}
+          </>
+        ) : !current ? (
+          <TableContainer>
+            <Table aria-label="Template activity">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>When (UTC)</TableHead>
+                  <TableHead>Actor</TableHead>
+                  <TableHead>Action</TableHead>
+                  <TableHead>Target</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableSkeletonRows columns={4} rows={5} />
+              </TableBody>
+            </Table>
+          </TableContainer>
+        ) : data && data.logs.length > 0 ? (
+          <>
+            <AuditLogTable label="Template activity" entries={data.logs.map(row => ({
+              id: row.id,
+              createdAt: row.created_at,
+              actor: row.actor.trim() || "System",
+              action: row.action,
+              target: row.caseKey ?? row.templateName ?? (row.scope === "personal" ? "Personal template" : "Template (unavailable)"),
+              targetId: row.caseId,
+              metadata: {
+                visibility: templateScopeLabels[row.scope],
+                ...(row.templateName ? { templateName: row.templateName } : {}),
+                ...(row.caseKey ? { caseKey: row.caseKey, version: row.version } : {}),
+                ...(row.projectId ? { projectId: row.projectId } : {}),
+                ...(row.previousScope && row.previousScope !== row.scope ? { previousVisibility: templateScopeLabels[row.previousScope] } : {}),
+                ...(row.changedFields?.length ? { changedFields: row.changedFields } : {}),
+                ...(row.changes?.length ? { changes: row.changes } : {}),
+              },
+            }))} />
+            <Pagination currentPage={view.page} totalItems={data.total} pageSize={view.size}
+              pageSizeOptions={[10, 25, 50]} itemLabel="events" ariaLabel="Template activity pages"
+              onPageChange={page => setView(current => ({ ...current, page, snapshot: data.snapshot }))}
+              onPageSizeChange={size => setView(current => ({ ...current, size, page: 1, snapshot: data.snapshot }))} />
+          </>
+        ) : (
+          <TableContainer>
+            <Table aria-label="Template activity">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>When (UTC)</TableHead>
+                  <TableHead>Actor</TableHead>
+                  <TableHead>Action</TableHead>
+                  <TableHead>Target</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableEmptyRow
+                  colSpan={4}
+                  title="No results match your filters"
+                  description="No template activity events match the selected search or date filters."
+                />
+              </TableBody>
+            </Table>
+          </TableContainer>
+        )}
       </CardContent>
     </Card>
   );

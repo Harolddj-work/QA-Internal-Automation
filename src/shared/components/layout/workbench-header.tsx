@@ -6,7 +6,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AlertCircle,
-  Bell,
   ChevronDown,
   KeyRound,
   Loader2,
@@ -14,14 +13,10 @@ import {
   Menu,
   Settings,
 } from "lucide-react";
+import { NotificationBell } from "@/modules/notifications/components/notification-bell";
 import { ThemeToggle } from "@/shared/components/layout/theme-toggle";
 import type { WorkbenchUserContext } from "@/shared/components/layout/workbench-sidebar";
 import { Button, IconButton } from "@/shared/components/ui/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/shared/components/ui/tooltip";
 import { useAuthSession } from "@/modules/auth/components/auth-context";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { getPublicAppConfig } from "@/config/env";
@@ -40,10 +35,11 @@ function getRouteContextLabel(pathname: string, qaRole: QaRole | null): string {
   if (pathname === `${APP_ROUTES.projects}/new`) return "Create Project";
   if (pathname.startsWith(`${APP_ROUTES.projects}/`)) {
     if (pathname.includes("/upload") || pathname.includes("/cases")) {
-      return "Workbook & Test Cases";
+      return "Workbook";
     }
-    if (pathname.includes("/runs/")) return "Test Run";
-    if (pathname.includes("/reviews/")) return "QA Review";
+    if (pathname.includes("/environments")) return "Environments";
+    if (pathname.includes("/runs/")) return "Runs";
+    if (pathname.includes("/reviews/")) return "Reviews";
     return "Project Details";
   }
   if (pathname === "/reviews" || pathname.startsWith("/reviews/")) {
@@ -153,8 +149,8 @@ export function WorkbenchHeader({
   const routeContext = getRouteContextLabel(pathname, qaRole);
 
   return (
-    <header className="sticky top-2.5 z-40 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-header-panel)] shadow-[var(--shell-panel-shadow)] backdrop-blur-md sm:top-3 print:hidden">
-      <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6">
+    <header className="relative z-40 shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-header-panel)] shadow-[var(--shell-panel-shadow)] print:hidden">
+      <div className="flex h-12 items-center justify-between gap-3 px-3 sm:px-4">
         {/* Left: Mobile drawer trigger + brand (mobile/tablet) OR page context (desktop) */}
         <div className="flex min-w-0 items-center gap-2.5">
           {onOpenMobileMenu ? (
@@ -199,26 +195,9 @@ export function WorkbenchHeader({
           </div>
         </div>
 
-        {/* Right: Notification Bell (presentational) + Retained ThemeToggle + Circular Profile Avatar */}
+        {/* Right: Notification Bell + Retained ThemeToggle + Circular Profile Avatar */}
         <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="inline-flex">
-                <IconButton
-                  size="icon-sm"
-                  variant="ghost"
-                  disabled
-                  aria-label="Notifications (not enabled yet)"
-                  className="h-9 w-9 rounded-full text-[var(--text-secondary)] disabled:opacity-60"
-                >
-                  <Bell className="h-4 w-4" aria-hidden="true" />
-                </IconButton>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              Notifications are not enabled yet
-            </TooltipContent>
-          </Tooltip>
+          {hasAuthenticatedUser ? <NotificationBell /> : null}
 
           <ThemeToggle />
 
