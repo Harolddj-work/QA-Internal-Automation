@@ -21,6 +21,7 @@ import {
   type QaCaseSnapshot,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import { createSemanticEvaluator } from "../../../../apps/worker/src/qa/semantic.ts";
+import { hasChatTurnFields } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { writeQaWorkbook } from "../../../../apps/worker/src/qa/workbook.ts";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
@@ -85,6 +86,7 @@ function extractOriginsFromSelection(selection: readonly QaCaseSnapshot[]): stri
   const origins = new Set<string>();
   const urlPattern = /https?:\/\/[^\s"'<>`)\]},;]+/gi;
   for (const item of selection) {
+    if (item.content.conversation || hasChatTurnFields(item.content)) continue;
     const fields = [
       item.content.steps,
       item.content.testData,
@@ -266,7 +268,7 @@ export async function executeQaRunDirectly(input: {
 
     let output: Awaited<ReturnType<typeof runWorkflow>>;
     try {
-      const semantic = createSemanticEvaluator();
+      const semantic = createSemanticEvaluator(runtimeEnv);
       stage = "execute the selected test cases";
       output = await runWorkflow({
         original: sourceWorkbookPath,
@@ -276,6 +278,8 @@ export async function executeQaRunDirectly(input: {
         env: runtimeEnv,
         validation: {
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
+          conversationOrigins: new Set(normalizeOrigins(environment ? runtimeEnv.QA_ALLOWED_ORIGINS ?? ""
+            : process.env.QA_ALLOWED_ORIGINS ?? workerEnvDefaults.QA_ALLOWED_ORIGINS ?? "")),
           ...(environment ? { managedEnvironment: true } : {}),
           ...(credentials.login ? { environmentLogin: credentials.login } : {}),
           ...(semantic ? { semantic } : {}),

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { cellText, extractWorksheetCases, findHeaderMap, flagWorksheetDuplicates, type HeaderMap } from "../pipeline/normalize.js";
 import type { NormalizedTestCase } from "../pipeline/types.js";
 import { indexBySource, sourceKey, type CaseResult, type CaseStatus } from "../execution/results.js";
+import { conversationTurnLabels } from "../qa/contracts.ts";
 type Workbook = ExcelJS.Workbook;
 type OutputColumns = {
     actualResult: number;
@@ -89,7 +90,9 @@ export async function prepareWorkbook(input: string): Promise<PreparedWorkbook> 
     return { workbook, cases, columns };
 }
 function safeCellText(s: string): string { return s.length > 32000 ? s.slice(0, 31970) + " … [see execution-results.json]" : s; }
-type WorkbookResult = Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "actualResult" | "remarks" | "passedAfterRetry">;
+type WorkbookResult = Pick<CaseResult, "testCaseId" | "sourceSheet" | "sourceRow" | "status" | "disposition" | "actualResult" | "remarks" | "passedAfterRetry"> & {
+    attempts?: CaseResult["attempts"];
+};
 export function formatWorkbookStatus(result: Pick<WorkbookResult, "status" | "passedAfterRetry">): string {
     if (result.passedAfterRetry === true) return "Passed after retry";
     return excelStatus[result.status];
@@ -124,6 +127,40 @@ export function applyResults(prepared: PreparedWorkbook, results: readonly Workb
         // Preserve existing remarks as history, but separate them from the current automation result.
         const previous = original.remarks ? `Previous remarks: ${original.remarks}` : "";
         put(cols.remarks, [result.remarks ? `QA automation: ${result.remarks}` : "", previous].filter(Boolean).join("\n"));
+    }
+    const turnRows: Array<[string, number, number, string, string, string, string, string, string, string]> = [];
+    for (const original of prepared.cases) {
+        const result = bySource.get(sourceKey(original))!;
+        for (const attempt of result.attempts ?? []) {
+            for (const turn of attempt.turns ?? []) {
+                turnRows.push([
+                    original.testCaseId,
+                    attempt.attempt,
+                    turn.number,
+                    safeCellText(turn.input),
+                    safeCellText(turn.expected.join("\n")),
+                    safeCellText(turn.actual ?? "No reply captured"),
+                    turn.method,
+                    turn.score !== undefined ? `${turn.score}%` : "—",
+                    conversationTurnLabels[turn.status],
+                    safeCellText(turn.explanation),
+                ]);
+            }
+        }
+    }
+    if (turnRows.length > 0 && !prepared.workbook.getWorksheet("Conversation Turn Log")) {
+        const logSheet = prepared.workbook.addWorksheet("Conversation Turn Log");
+        const widths = [18, 10, 8, 32, 38, 38, 14, 10, 22, 52];
+        logSheet.columns = widths.map(width => ({ width }));
+        logSheet.views = [{ state: "frozen", ySplit: 1 }];
+        const header = logSheet.addRow(["Test Case ID", "Attempt", "Turn", "Input", "Expected", "Actual", "Method", "Score", "Check result", "Explanation"]);
+        header.font = { bold: true };
+        for (const values of turnRows) {
+            const added = logSheet.addRow(values);
+            added.eachCell(cell => {
+                cell.alignment = { wrapText: true, vertical: "top" };
+            });
+        }
     }
 }
 export function workbookEvidenceSecrets(prepared: PreparedWorkbook): string[] {

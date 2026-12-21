@@ -111,6 +111,7 @@ The queue worker reads process environment variables first, then `apps/worker/.e
 | `APP_URL` or `NEXT_PUBLIC_APP_URL` | Workbench origin used to construct the account invitation redirect. `APP_URL` takes precedence. |
 | `QA_ALLOWED_ORIGINS`, `QA_ALLOW_REPEAT` | Comma-separated browser test origins and permission to retry. Both are required for queue startup. The in-process case runner enables retries for its workflow. |
 | `QA_HEADLESS`, `QA_ACTION_TIMEOUT_MS`, `QA_ASSERTION_TIMEOUT_MS`, `QA_STORAGE_STATE` | Browser visibility, timeout overrides in milliseconds, and optional saved browser session state. |
+| `QA_CHAT_SELECTORS_BY_ORIGIN` | Optional shared browser chat configuration for sites that use custom chat markup. |
 | `CONVERSION_BROWSER_MODE`, `CONVERSION_AI_MODE`, `CONVERSION_STRICT_QUALIFIERS` | Conversion behavior. The sample environment selects `strict` browser conversion, `disabled` AI, and strict qualifier checks. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL`, `QA_SEMANTIC_VALIDATION` | Optional OpenAI configuration. Set semantic validation to `1` to enable it with a configured key and model. |
 | `QA_AI_MODEL_RATES_USD` | Optional JSON object keyed by model ID. Each rate supplies `inputPerMillion`, `outputPerMillion`, and optionally `cachedInputPerMillion` in USD. |
@@ -118,6 +119,18 @@ The queue worker reads process environment variables first, then `apps/worker/.e
 | `ZENDESK_OAUTH_CLIENT_ID`, `ZENDESK_OAUTH_CLIENT_SECRET`, `ZENDESK_OAUTH_SUBDOMAIN`, `ZENDESK_OAUTH_SCOPES`, `ZENDESK_OAUTH_REDIRECT_URI` | Optional app-side Zendesk OAuth configuration. The callback route is `/api/oauth/zendesk/callback`. |
 | `QA_ZENDESK_OAUTH_TOKEN` | Optional server-side Zendesk token for execution. |
 | `QA_SIGNATURES_MIGRATION_APPLIED` | Set to `true` after applying the signature migration to enable signature persistence. |
+
+### Browser chat setup
+
+QA enters the `Chat URL:` in Test data, `Send chat message:` lines in Test steps, and numbered `Chat reply 1:` lines in Expected result. The same fields are available in the Project Test Case Excel import.
+
+If you maintain the chat page, add `data-qa-chat="input"` to the message field and `data-qa-chat="send"` to the Send button. Apply `data-qa-chat="reply"` to each completed bot reply. The page should append each new reply in order.
+
+For sites with custom markup—or embedded iframe widgets with a collapsed launcher button (such as Zendesk Messaging / Web Widget)—a Workbench administrator can register the selectors once per origin in the app and any queue worker environments. Case-level selectors saved by earlier versions take precedence if they are still present.
+
+```dotenv
+QA_CHAT_SELECTORS_BY_ORIGIN='{"https://sandbox.example.test":{"launcherFrameSelector":"iframe[title*=\"Button\"]","launcherSelector":"button","frameSelector":"iframe[title*=\"Messaging window\"]","inputSelector":"textarea","sendSelector":"button[aria-label*=\"Send\"]","replySelector":"[data-testid=\"bot-msg\"]","submitKey":"Enter"}}'
+```
 
 ### Deployment and diagnostics
 

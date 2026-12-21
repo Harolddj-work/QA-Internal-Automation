@@ -82,7 +82,22 @@ import {
 import { ValidationPanel } from "@/modules/workbooks/components/validation-panel";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import { CaseTemplateDialog } from "./qa-case-templates";
-import { QaCaseTextField } from "./qa-case-text-field";
+import { QaCaseInputField, QaCaseTextField } from "./qa-case-text-field";
+import {
+  editableChatFields,
+  parseEditableChatDraft,
+  serializeEditableChatDraft,
+  type EditableChatDraft,
+} from "../../../../apps/worker/src/qa/conversation-fields.ts";
+import {
+  conversationTurnLabels,
+  maxApprovedAnswers,
+  maxConversationTurns,
+  type ConversationTurn,
+  type MatchingMethod,
+} from "../../../../apps/worker/src/qa/contracts.ts";
+import { caseUsesEnvironmentVariables } from "../../../../apps/worker/src/qa/project-environment.ts";
+import { buildPlainLanguageCaseSummary } from "@/modules/automation/services/run-report";
 import {
   ZendeskOAuthConnector,
   type ConnectedZendeskOAuth,
@@ -320,10 +335,10 @@ function compactPrepBadge(
   if (item.content.draft) {
     return needsCredentialReview(item.content)
       ? {
-          label: "Review",
-          title: "Draft requires credential review before running.",
-          variant: "gold",
-        }
+        label: "Review",
+        title: "Draft requires credential review before running.",
+        variant: "gold",
+      }
       : { label: "Draft", title: "Draft test case (incomplete).", variant: "muted" };
   }
   if (item.content.skipReason) {
@@ -1016,9 +1031,9 @@ export function QaCaseLibrary({
           ...(payload.previous ? { previous: payload.previous } : {}),
           ...(!payload.previous && environmentId ? { environmentId } : {}),
           interactionId,
-          ...(!requiresEnvironment && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
-          ...(!requiresEnvironment && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
-          ...(!requiresEnvironment && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
+          ...(!environmentId && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
+          ...(!environmentId && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
+          ...(!environmentId && !effectiveKey && effectiveSession ? { zendeskOAuthSessionId: effectiveSession } : {}),
         });
 
         const run = response.run;
@@ -1056,7 +1071,7 @@ export function QaCaseLibrary({
         setActiveTwoFactorChallenge(null);
       }
     },
-    [path, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
+    [path, allowedOrigins, environmentId, manualOAuthKey, connectedOAuth, router, ready, initialOutcomes],
   );
 
   function startRun(payload: {
@@ -1066,17 +1081,20 @@ export function QaCaseLibrary({
     initiator?: "all" | "selected" | "single";
   }) {
     if (isBusy) return;
-    if (requiresEnvironment) {
-      if (!environmentId && !payload.previous) {
-        setError("Select a project environment before running test cases.");
-        return;
-      }
+    const targetCases = payload.selected
+      ? cases.filter((item) => payload.selected!.includes(item.id))
+      : active.filter((item) => !item.content.draft);
+    const targetUsesEnvironmentVars = targetCases.some(
+      (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
+    );
+    if (environmentId) {
       void executeRunDirect(payload);
       return;
     }
-    const targetCases = payload.selected
-      ? cases.filter((item) => payload.selected!.includes(item.id))
-      : active;
+    if (!payload.previous && targetUsesEnvironmentVars) {
+      setError("Select a project environment before running cases that use environment variables (such as {{BASE_URL}}).");
+      return;
+    }
     const authReq = detectCaseListAuthRequirements(targetCases.map((item) => item.content));
     const needsAccountLogin = authReq.requiresZendeskAccountLogin && !zendeskAccountSession;
     const needsOAuth =
@@ -1480,31 +1498,26 @@ export function QaCaseLibrary({
             {/* 5. Retired — Slate */}
             <div className="workbook-metric-card workbook-metric-slate flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  Retired
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                >
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">Retired</span>
+                <span aria-hidden="true" className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg">
                   <Archive className="h-3.5 w-3.5" />
                 </span>
               </div>
-              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                {retiredCount}
-              </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Retired test cases
-              </p>
+              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">{retiredCount}</p>
+              <p className="text-[11px] text-[var(--text-muted)]">Retired test cases</p>
             </div>
           </section>
 
-      {/* Section B: Run Environment & Compact Unified Action Toolbar */}
-      {canEdit && requiresEnvironment && (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
-          <Label htmlFor="project-run-environment" className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
-            Run environment
-          </Label>
+      {/* Section B: Dedicated Main Workflow Actions */}
+      {canEdit && (requiresEnvironment || environments.length > 0) && (
+        <div className="space-y-2 rounded-lg border p-4">
+          <div className="space-y-0.5">
+            <Label htmlFor="project-run-environment">Run environment (optional)</Label>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Only required when selected test cases use environment variables such as{" "}
+              <code>{"{{BASE_URL}}"}</code>. Leave unselected to run cases with their literal URLs.
+            </p>
+          </div>
           {environments.length ? (
             <SelectField
               id="project-run-environment"
@@ -1519,7 +1532,7 @@ export function QaCaseLibrary({
                 setError("");
               }}
               options={[
-                { value: "", label: "Select an environment" },
+                { value: "", label: "No environment (use case URLs directly)" },
                 ...environments.map((environment) => ({
                   value: environment.id,
                   label: `${environment.name} (${environment.base_url})`,
@@ -1528,7 +1541,7 @@ export function QaCaseLibrary({
             />
           ) : (
             <p className="text-sm text-[var(--text-secondary)]">
-              <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> before running cases.
+              <Link href={`/projects/${projectId}/environments`} className="underline underline-offset-4">Add a project environment</Link> to use variables like <code>{"{{BASE_URL}}"}</code>.
             </p>
           )}
         </div>
@@ -2206,25 +2219,56 @@ export function QaCaseLibrary({
                     )}
                   </TableCell>
 
-                  {/* Actions */}
-                  <TableCell className="whitespace-nowrap text-right align-middle">
-                    <div className="inline-flex items-center justify-end gap-1.5">
-                      {canRunCase ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={isBusy}
-                          title={`Run ${item.case_key}`}
-                          onClick={() =>
-                            startRun({
-                              selected: [item.id],
-                              label: `${item.case_key} — ${item.content.title}`,
-                              initiator: "single",
-                            })
-                          }
-                        >
-                          {isInActiveRun ? (
-                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      const menuItems: ActionMenuItem[] = [
+                        {
+                          id: "preview",
+                          label: "Preview",
+                          icon: <Eye className="h-3.5 w-3.5" />,
+                          onSelect: () => setPreviewCase(item),
+                        },
+                        ...(canEdit && !item.retired
+                          ? [{ id: "edit", label: "Edit", icon: <Pencil className="h-3.5 w-3.5" />, disabled: isBusy, onSelect: () => setEditor(item) }]
+                          : []),
+                        {
+                          id: "history",
+                          label: "History",
+                          icon: <History className="h-3.5 w-3.5" />,
+                          href: `/projects/${projectId}/cases/${item.id}`,
+                        },
+                        ...(canEdit && !item.retired
+                          ? [{
+                              id: "retire",
+                              label: "Retire",
+                              icon: <Archive className="h-3.5 w-3.5" />,
+                              disabled: isBusy,
+                              onSelect: () => { setError(""); setRetirement(item); },
+                            }]
+                          : []),
+                        ...(canEdit
+                          ? [{
+                              id: "delete",
+                              label: "Delete",
+                              icon: <Trash2 className="h-3.5 w-3.5" />,
+                              disabled: isBusy,
+                              destructive: true,
+                              onSelect: () => { setError(""); setDeleteConfirmText(""); setDeletionTarget(item); },
+                            }]
+                          : []),
+                      ];
+
+                      return (
+                        <div className="flex items-center gap-2">
+                          {canRunCase ? (
+                            <Button size="sm" variant="secondary" disabled={isBusy} title={`Run ${item.case_key}`} onClick={() => startRun({ selected: [item.id], label: `${item.case_key} — ${item.content.title}`, initiator: "single" })}>
+                              {isInActiveRun ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
+                              {isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run"}
+                            </Button>
+                          ) : canPrepareCase ? (
+                            <Button size="sm" variant="outline" disabled={isBusy} title={`Prepare ${item.case_key}`} onClick={() => void submit({ action: "prepare", selected: [item.id] }, "")}>
+                              <WandSparkles className="h-3 w-3" aria-hidden="true" /> Prepare
+                            </Button>
+                          ) : canEdit && item.retired ? (
+                            <Button size="sm" variant="outline" disabled={isBusy} onClick={() => void submit({ action: "restore", id: item.id }, "Case restored.")}>Restore</Button>
                           ) : (
                             <Play className="h-3 w-3" aria-hidden="true" />
                           )}
@@ -2323,70 +2367,26 @@ export function QaCaseLibrary({
 
             <div className="min-w-0 space-y-4 pt-2">
               {/* Account — Direct Zendesk API Sign-In (Does Not Use OAuth) */}
-              <section
-                aria-label="Zendesk Account Sign-In"
-                className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4"
-              >
+              <section aria-label="Zendesk Account Sign-In" className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                    <Globe className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" />
-                    Account
+                    <Globe className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" /> Account
                   </div>
-                  <Badge
-                    variant={
-                      zendeskAccountSession
-                        ? "emerald"
-                        : projectAuthRequirements.requiresZendeskAccountLogin
-                          ? "gold"
-                          : "muted"
-                    }
-                  >
-                    {zendeskAccountSession
-                      ? "Signed in"
-                      : projectAuthRequirements.requiresZendeskAccountLogin
-                        ? "Required for API cases"
-                        : "Optional"}
+                  <Badge variant={zendeskAccountSession ? "emerald" : projectAuthRequirements.requiresZendeskAccountLogin ? "gold" : "muted"}>
+                    {zendeskAccountSession ? "Signed in" : projectAuthRequirements.requiresZendeskAccountLogin ? "Required for API cases" : "Optional"}
                   </Badge>
                 </div>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Used for direct Zendesk API calls (does not use OAuth).
-                </p>
-                <ZendeskAccountConnector
-                  idPrefix="zendesk-account-inline"
-                  detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain}
-                  accountSession={zendeskAccountSession}
-                  disabled={isRunning}
-                  onSessionChange={setZendeskAccountSession}
-                />
+                <p className="text-xs text-[var(--text-secondary)]">Used for direct Zendesk API calls (does not use OAuth).</p>
+                <ZendeskAccountConnector idPrefix="zendesk-account-inline" detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain} accountSession={zendeskAccountSession} disabled={isRunning} onSessionChange={setZendeskAccountSession} />
               </section>
-
-              {/* OAuth — Zendesk OAuth Connections & Manual Access Token */}
               {!requiresEnvironment ? (
-                <section
-                  aria-label="Zendesk OAuth"
-                  className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4"
-                >
+                <section aria-label="Zendesk OAuth" className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                      <KeyRound className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" />
-                      OAuth
+                      <KeyRound className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" /> OAuth
                     </div>
-                    <Badge
-                      variant={
-                        connectedOAuth || manualOAuthKey.trim()
-                          ? "emerald"
-                          : projectAuthRequirements.requiresZendeskOAuth
-                            ? "gold"
-                            : "muted"
-                      }
-                    >
-                      {connectedOAuth
-                        ? "Connected"
-                        : manualOAuthKey.trim()
-                          ? "Manual token set"
-                          : projectAuthRequirements.requiresZendeskOAuth
-                            ? "Detected in test cases"
-                            : "Optional"}
+                    <Badge variant={connectedOAuth || manualOAuthKey.trim() ? "emerald" : projectAuthRequirements.requiresZendeskOAuth ? "gold" : "muted"}>
+                      {connectedOAuth ? "Connected" : manualOAuthKey.trim() ? "Manual token set" : projectAuthRequirements.requiresZendeskOAuth ? "Detected in test cases" : "Optional"}
                     </Badge>
                   </div>
                   <ZendeskOAuthConnector
@@ -2395,20 +2395,11 @@ export function QaCaseLibrary({
                     connectedSession={connectedOAuth}
                     manualKey={manualOAuthKey}
                     disabled={isRunning}
-                    onConnected={(session) => {
-                      setConnectedOAuth(session);
-                      setManualOAuthKey("");
-                    }}
+                    onConnected={(session) => { setConnectedOAuth(session); setManualOAuthKey(""); }}
                     onDisconnected={() => setConnectedOAuth(null)}
-                    onChangeManualKey={(next) => {
-                      setManualOAuthKey(next);
-                      if (next.trim()) setConnectedOAuth(null);
-                    }}
+                    onChangeManualKey={(next) => { setManualOAuthKey(next); if (next.trim()) setConnectedOAuth(null); }}
                   />
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Used automatically for test cases that request Zendesk OAuth.
-                    Direct Zendesk API cases use Account Sign-In above instead.
-                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">Used automatically for test cases that request Zendesk OAuth. Direct Zendesk API cases use Account Sign-In above instead.</p>
                 </section>
               ) : null}
             </div>
@@ -2990,58 +2981,188 @@ function InlineRunResultsPanel({
           {run.cases.map((item) => {
             const sourceCase = casesById.get(item.caseId);
             const screenshots = workflowScreenshotPreviews(run.runId, item.screenshots);
+            const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
+            const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
             return (
               <details key={item.caseId} className="rounded-lg border p-3.5" open={item.status !== "PASS"}>
                 <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
                   <span>{item.key}</span>
                   <span>·</span>
                   <span>{maskText(item.title)}</span>
+                  {sourceCase?.content.method && (
+                    <Badge variant="muted" className="text-[11px]">
+                      {sourceCase.content.method}
+                    </Badge>
+                  )}
                   {renderCaseOutcomeBadge(item.status)}
                 </summary>
-                <div className="mt-3 space-y-2.5 text-sm">
-                  <dl className="grid gap-3 md:grid-cols-3">
-                    <div>
-                      <dt className="font-medium">Test input</dt>
-                      <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                        {sourceCase?.content.testData
-                          ? maskText(sourceCase.content.testData)
-                          : "No test data supplied."}
-                      </dd>
+                <div className="mt-3 space-y-3 text-sm">
+                  {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
+                    <div
+                      role="note"
+                      className="rounded-md border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]/60 px-3 py-2 text-xs text-[var(--text-primary)]"
+                    >
+                      <span className="font-semibold">Summary:</span>{" "}
+                      {maskText(plainLanguageSummary)}
                     </div>
-                    <div>
-                      <dt className="font-medium">Expected result</dt>
-                      <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                        {sourceCase?.content.expected ? maskText(sourceCase.content.expected) : "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-medium">Actual result</dt>
-                      <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                        {maskText(item.actualResult)}
-                      </dd>
-                    </div>
-                  </dl>
+                  )}
+
+                  {conversationAttempts.length > 0 ? (
+                    <section aria-label="Conversation turn log" className="space-y-2.5">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+                        Conversation turn log
+                      </h4>
+                      {conversationAttempts.map((attempt) => (
+                        <div key={attempt.attempt} className="space-y-2">
+                          <p className="text-xs font-medium text-muted-foreground">
+                            Attempt {attempt.attempt}
+                          </p>
+                          {attempt.turns?.map((turn) => (
+                            <article
+                              key={turn.number}
+                              className="space-y-2 rounded-md border border-[var(--border-subtle)] p-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                  Turn {turn.number} · {conversationTurnLabels[turn.status]}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="muted" className="text-[11px]">
+                                    Method: {turn.method}
+                                  </Badge>
+                                  {turn.score !== undefined && (
+                                    <Badge variant="muted" className="tabular-nums text-[11px]">
+                                      Score: {turn.score}%
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="text-[var(--text-primary)]">
+                                {maskText(turn.explanation)}
+                              </p>
+                              <dl className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Input</dt>
+                                  <dd className="whitespace-pre-wrap break-words">
+                                    {maskText(turn.input)}
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Expected</dt>
+                                  <dd>
+                                    <ul className="space-y-0.5">
+                                      {turn.expected.map((answer, idx) => (
+                                        <li key={idx} className="whitespace-pre-wrap break-words">
+                                          {maskText(answer)}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Actual</dt>
+                                  <dd className="whitespace-pre-wrap break-words">
+                                    {turn.actual === null ? "No reply captured" : maskText(turn.actual)}
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="font-medium text-muted-foreground">Method &amp; Check</dt>
+                                  <dd>
+                                    {turn.method} · {conversationTurnLabels[turn.status]}
+                                    {turn.score !== undefined ? ` (${turn.score}%)` : ""}
+                                  </dd>
+                                </div>
+                              </dl>
+                            </article>
+                          ))}
+                        </div>
+                      ))}
+                    </section>
+                  ) : (
+                    <dl className="grid gap-3 md:grid-cols-3">
+                      <div>
+                        <dt className="font-medium">Test input</dt>
+                        <dd className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {sourceCase?.content.testData
+                            ? maskText(sourceCase.content.testData)
+                            : "No test data supplied."}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium">Expected result</dt>
+                        <dd className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {sourceCase?.content.expected ? maskText(sourceCase.content.expected) : "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium">Actual result</dt>
+                        <dd className="whitespace-pre-wrap break-words text-muted-foreground">
+                          {maskText(item.actualResult)}
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
                   {item.remarks && (
                     <p className="text-xs text-muted-foreground">{maskText(item.remarks)}</p>
                   )}
                   {item.attempts.map((attempt) => (
-                    <section className="rounded border p-3" key={attempt.attempt}>
+                    <section className="space-y-2 rounded border p-3" key={attempt.attempt}>
                       <h4 className="text-xs font-semibold">
                         Attempt {attempt.attempt} · {attempt.status}
                       </h4>
-                      <ul className="mt-1.5 list-inside list-disc space-y-1 text-xs text-muted-foreground">
-                        {attempt.actions.map((action) => (
-                          <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
-                        ))}
-                        {attempt.assertions.map((assertion) => (
-                          <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
-                        ))}
-                        {attempt.errors.map((entry, idx) => (
-                          <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
-                            {maskText(entry)}
-                          </li>
-                        ))}
-                      </ul>
+                      {!attempt.turns?.length && attempt.assertions.length > 0 && (
+                        <ul className="space-y-1.5 text-xs">
+                          {attempt.assertions.map((assertion) => (
+                            <li
+                              key={`check-${assertion.index}`}
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-medium">
+                                  Check #{assertion.index + 1} · {assertion.status}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {assertion.validation?.method && (
+                                    <Badge variant="muted" className="text-[11px]">
+                                      Method: {assertion.validation.method}
+                                    </Badge>
+                                  )}
+                                  {assertion.validation?.score !== undefined && (
+                                    <Badge variant="muted" className="tabular-nums text-[11px]">
+                                      Score: {assertion.validation.score}%
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="mt-1 text-muted-foreground">
+                                {maskText(assertion.validation?.explanation || assertion.detail)}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {(attempt.actions.length > 0 || attempt.errors.length > 0) && (
+                        <details className="text-xs text-muted-foreground">
+                          <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
+                            Technical execution details ({attempt.actions.length} action
+                            {attempt.actions.length === 1 ? "" : "s"}
+                            {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
+                          </summary>
+                          <ul className="mt-1.5 list-inside list-disc space-y-1">
+                            {attempt.actions.map((action) => (
+                              <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
+                            ))}
+                            {attempt.assertions.map((assertion) => (
+                              <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
+                            ))}
+                            {attempt.errors.map((entry, idx) => (
+                              <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
+                                {maskText(entry)}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                       {screenshots.some((shot) => shot.attempt === attempt.attempt) && (
                         <div className="mt-2">
                           <WorkflowScreenshotGallery
@@ -3131,11 +3252,12 @@ function buildMaskedEditorState(initial: QaCaseContent): {
     "loginGroup",
     "skipReason",
   ];
-  const next: QaCaseContent = { ...initial };
+  const next: QaCaseContent = { ...initial, ...editableChatFields(initial) };
+  delete next.conversation;
   const tokenMaps = {} as Record<EditableTextFieldName, Array<{ mask: string; placeholder: string }>>;
 
   for (const field of fields) {
-    const raw = initial[field];
+    const raw = next[field];
     if (typeof raw === "string") {
       const { maskedText, tokenMap } = maskFieldForHiddenEditing(raw);
       (next as unknown as Record<string, unknown>)[field] = maskedText;
@@ -3186,6 +3308,41 @@ function CaseEditor({
   const [tokenMaps, setTokenMaps] = useState(initialEditorState.tokenMaps);
   const [showCredentials, setShowCredentials] = useState(false);
   const [overrides, setOverrides] = useState(Object.entries(baseContent.assertionMethods));
+  const [chatBuilderOpen, setChatBuilderOpen] = useState(() =>
+    Boolean(parseEditableChatDraft(initialEditorState.maskedContent)),
+  );
+
+  const chatDraft = useMemo<EditableChatDraft>(() => {
+    const parsed = parseEditableChatDraft({
+      ...content,
+      assertionMethods: Object.fromEntries(overrides),
+    });
+    if (parsed) return parsed;
+    return {
+      chatUrl: "",
+      otherTestData: content.testData,
+      turns: [{ input: "", method: content.method, answers: [""] }],
+    };
+  }, [content, overrides]);
+
+  function applyChatDraft(nextDraft: EditableChatDraft, clearedTurnOverride?: number) {
+    const serialized = serializeEditableChatDraft(nextDraft);
+    setContent((current) => ({
+      ...current,
+      testData: serialized.testData,
+      steps: serialized.steps,
+      expected: serialized.expected,
+    }));
+    if (clearedTurnOverride !== undefined) {
+      setOverrides((current) => current.filter(([index]) => index !== String(clearedTurnOverride)));
+    }
+  }
+
+  function updateChatTurn(turnIndex: number, updater: (turn: ConversationTurn) => ConversationTurn) {
+    const nextTurns = chatDraft.turns.map((turn, idx) => idx === turnIndex ? updater(turn) : turn);
+    applyChatDraft({ ...chatDraft, turns: nextTurns }, turnIndex + 1);
+  }
+
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const hasDuplicateOverride = new Set(overrides.map(([index]) => index)).size !== overrides.length;
@@ -3330,6 +3487,23 @@ function CaseEditor({
       {/* Single Scrollable Dialog Body */}
       <div className="qa-scrollbar min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="space-y-5">
+          <CaseTemplateDialog
+            projectId={projectId}
+            disabled={busy || isRevealing}
+            editContext={item ? {
+              content: { ...content, assertionMethods: Object.fromEntries(overrides) },
+              knownSecrets: Object.values(decryptedByToken),
+            } : undefined}
+            onApply={(changes, sourceId) => {
+              setTemplateId(sourceId);
+              setContent(current => ({ ...current, ...changes }));
+              if (!item || changes.expected !== undefined) setOverrides([]);
+              setTokenMaps(current => ({
+                ...current,
+                ...Object.fromEntries(Object.keys(changes).filter(field => field !== "method").map(field => [field, []])),
+              }));
+            }}
+          />
           {/* Compact Credential Protection Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/55 px-3.5 py-2 text-xs">
             <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">

@@ -3,7 +3,9 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
-import { applyProjectEnvironment, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
+import { browserChatSetupRequired } from "../../../../apps/worker/src/qa/contracts.ts";
+import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conversation-fields.ts";
+import { applyProjectEnvironment, caseUsesEnvironmentVariables, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { credentialReviewMarker } from "../../../infrastructure/security/qa-credentials.ts";
 import type { CasePreparation, LibraryCase } from "../../reviews/services/qa-workflow.ts";
 
@@ -36,6 +38,8 @@ export async function prepareLibraryCases(
 ): Promise<CasePreparation[]> {
   const results = new Map<string, CasePreparation>();
   const rowToCase = new Map<number, LibraryCase>();
+  const workerEnv = await loadWorkerEnvDefaults();
+  const chatSelectors = process.env.QA_CHAT_SELECTORS_BY_ORIGIN ?? workerEnv.QA_CHAT_SELECTORS_BY_ORIGIN;
 
   const candidateCases = cases.flatMap((item, index) => {
     const { id, current_version: version } = item;
@@ -75,6 +79,41 @@ export async function prepareLibraryCases(
       results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: missing });
       return [];
     }
+    let conversation;
+    try {
+      conversation = resolveBrowserConversation(content, chatSelectors);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: [error.message] });
+      return [];
+    }
+    if (conversation) {
+      const { url, turns } = conversation;
+      const requiresEnvironment = url.startsWith("{{BASE_URL}}");
+      results.set(id, {
+        id,
+        version,
+        status: requiresEnvironment ? "NEEDS_CLARIFICATION" : "READY",
+        reasons: requiresEnvironment ? ["Select a project environment to resolve the chat page URL."]
+          : item.content.draft ? ["Save the case as ready before running it."] : [],
+        actions: ["Open the chat page", ...turns.map((_, index) => `Send the message for turn ${index + 1}`)],
+        assertions: turns.map((turn, index) =>
+          turn.setupTurn
+            ? `Verify turn ${index + 1} receives a bot reply (setup turn)`
+            : `Check turn ${index + 1} using ${turn.method} matching`,
+        ),
+      });
+      return [];
+    }
+    if (!environment && caseUsesEnvironmentVariables(content)) {
+      results.set(id, {
+        id,
+        version,
+        status: "NEEDS_CLARIFICATION",
+        reasons: ["Select a project environment to resolve environment variables (such as {{BASE_URL}})."],
+      });
+      return [];
+    }
     const sourceRow = index + 2;
     rowToCase.set(sourceRow, item);
     return [
@@ -95,7 +134,6 @@ export async function prepareLibraryCases(
   });
 
   if (candidateCases.length) {
-    const workerEnv = await loadWorkerEnvDefaults();
     const restoreKeys: Array<[string, string | undefined]> = [];
     const applyIfUnset = (key: string, value: string | undefined) => {
       if (value === undefined || process.env[key] !== undefined) return;
@@ -133,7 +171,10 @@ export async function prepareLibraryCases(
         const error = errors.get(instruction.sourceRow);
         if (error) why.push(error);
         let status: CasePreparation["status"] = instruction.status;
-        if (status === "READY") {
+        if (instruction.executionProfile.mode !== "browser" && instruction.executionProfile.conversationTransport !== "webrtc") {
+          status = "NEEDS_CLARIFICATION";
+          why.unshift(browserChatSetupRequired);
+        } else if (status === "READY") {
           if (
             instruction.executionProfile.mode !== "browser"
             || instruction.requiredAdapters.some((adapter) => adapter !== "playwright")
