@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
@@ -243,35 +242,17 @@ export function LoginForm() {
   };
 
   return (
-    <Card className="w-full max-w-md border-[var(--border-subtle)] bg-[var(--surface-elevated)]/95 backdrop-blur-md">
-      <CardHeader className="space-y-3">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--brand-navy)]">
-            <Image
-              src="/images/cnx-hd-logo.png"
-              alt="Concentrix logo"
-              width={36}
-              height={36}
-              className="h-9 w-9 object-contain"
-              priority
-            />
-          </span>
-          <span className="text-xs font-semibold tracking-tight text-[var(--text-secondary)]">
-            QA Automation Workbench
-          </span>
-        </div>
-
-        <div className="space-y-1 pt-1">
-          <CardTitle className="text-2xl font-bold tracking-tight">
-            Welcome back
-          </CardTitle>
-          <CardDescription>
-            Sign in to access your automation workspace.
-          </CardDescription>
-        </div>
+    <Card className="w-full max-w-[420px] rounded-2xl border-[var(--border-subtle)] bg-[var(--surface-elevated)]/96 shadow-[0_14px_36px_rgba(1,20,28,0.28)]">
+      <CardHeader className="space-y-1.5 px-6 pb-4 pt-6">
+        <CardTitle className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+          Welcome back.
+        </CardTitle>
+        <CardDescription className="text-sm text-[var(--text-secondary)]">
+          Sign in to access your automation workspace.
+        </CardDescription>
       </CardHeader>
 
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-4 px-6 pb-5">
         {!isConfigured ? (
           <Alert variant="warning">
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
@@ -371,7 +352,9 @@ export function LoginForm() {
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor={identifierInputId}>Email address</Label>
+            <Label htmlFor={identifierInputId} className="text-xs font-semibold text-[var(--text-primary)]">
+              Email address
+            </Label>
             <Input
               id={identifierInputId}
               name="identifier"
@@ -386,6 +369,7 @@ export function LoginForm() {
               aria-describedby={
                 fieldErrors.identifier ? identifierErrorId : undefined
               }
+              className="h-11 rounded-lg border-[var(--border-subtle)] px-3.5 text-sm placeholder:text-[var(--text-secondary)]/70 transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-hover)] focus-visible:border-[var(--primary)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]/25"
               required
             />
             {fieldErrors.identifier ? (
@@ -400,7 +384,9 @@ export function LoginForm() {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor={passwordInputId}>Password</Label>
+            <Label htmlFor={passwordInputId} className="text-xs font-semibold text-[var(--text-primary)]">
+              Password
+            </Label>
             <div className="relative">
               <Input
                 id={passwordInputId}
@@ -415,7 +401,7 @@ export function LoginForm() {
                 aria-describedby={
                   fieldErrors.password ? passwordErrorId : undefined
                 }
-                className="pr-10"
+                className="h-11 rounded-lg border-[var(--border-subtle)] pl-3.5 pr-11 text-sm placeholder:text-[var(--text-secondary)]/70 transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-hover)] focus-visible:border-[var(--primary)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]/25"
                 required
               />
               <button
@@ -424,7 +410,7 @@ export function LoginForm() {
                 disabled={isSubmitting}
                 aria-label={showPassword ? "Hide password" : "Show password"}
                 aria-pressed={showPassword}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-50"
+                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-50"
               >
                 {showPassword ? (
                   <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -446,14 +432,14 @@ export function LoginForm() {
 
           <Button
             type="submit"
-            className="w-full"
+            className="h-11 w-full rounded-lg text-sm font-semibold shadow-xs transition-all duration-150 hover:brightness-105 active:scale-[0.99]"
             disabled={isSubmitting}
             aria-busy={isSubmitting}
           >
             {isSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Signing in…
+                Signing in...
               </>
             ) : (
               <>
@@ -465,14 +451,17 @@ export function LoginForm() {
         </form>
       </CardContent>
 
-      {!isConfigured ? (
-        <CardFooter className="flex-col gap-3">
-          <p className="text-center text-xs text-[var(--text-muted)]">
+      <CardFooter className="flex-col gap-2 border-t border-[var(--border-subtle)]/70 px-6 py-3.5">
+        <p className="text-center text-xs text-[var(--text-muted)]">
+          Authorized employees only.
+        </p>
+        {!isConfigured ? (
+          <p className="text-center text-[11px] text-[var(--text-muted)]">
             Authentication service not configured. Check your Supabase public
             environment variables.
           </p>
-        </CardFooter>
-      ) : null}
+        ) : null}
+      </CardFooter>
     </Card>
   );
 }

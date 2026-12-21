@@ -17,11 +17,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/shared/components/ui/card";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
-import { nativeSelectClassName } from "@/shared/components/ui/select";
-import { Skeleton } from "@/shared/components/ui/skeleton";
+import { Combobox } from "@/shared/components/ui/combobox";
+import { SelectField } from "@/shared/components/ui/select-field";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import {
   fetchAdminAuditLogs,
@@ -174,85 +173,84 @@ export function AdminAuditLogsTab() {
               />
             </div>
 
-            <select
+            <Combobox
               aria-label="Filter by action"
+              placeholder="All actions"
+              searchPlaceholder="Search actions..."
+              emptyText="No matching actions."
               value={actionFilter}
-              onChange={(e) => {
-                setActionFilter(e.target.value);
+              onValueChange={(next) => {
+                setActionFilter(next || "all");
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="all">All actions</option>
-              {actionOptions.map((act) => (
-                <option key={act} value={act}>
-                  {formatAuditAction(act)}
-                </option>
-              ))}
-            </select>
+              className="w-52 text-xs"
+              options={[
+                { value: "all", label: "All actions" },
+                ...actionOptions.map((act) => ({
+                  value: act,
+                  label: formatAuditAction(act),
+                  keywords: `${act} ${formatAuditAction(act)}`,
+                })),
+              ]}
+            />
 
-            <select
+            <SelectField
               aria-label="Sort audit logs"
               value={sort}
-              onChange={(e) => {
-                setSort(e.target.value as "newest" | "oldest");
+              onValueChange={(next) => {
+                setSort(next as "newest" | "oldest");
                 setPage(1);
               }}
-              className={`${nativeSelectClassName} text-xs`}
-            >
-              <option value="newest">Newest first</option>
-              <option value="oldest">Oldest first</option>
-            </select>
+              className="w-36 text-xs"
+              options={[
+                { value: "newest", label: "Newest first" },
+                { value: "oldest", label: "Oldest first" },
+              ]}
+            />
           </div>
 
-          {loading && logs.length === 0 ? (
-            <div className="space-y-2">
-              <Skeleton className="h-10 w-full rounded-lg" />
-              <Skeleton className="h-10 w-full rounded-lg" />
-              <Skeleton className="h-10 w-full rounded-lg" />
-            </div>
-          ) : error ? (
+          {error ? (
             <Alert variant="destructive">
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />
               <AlertTitle>Audit Log Error</AlertTitle>
               <AlertDescription>{error}</AlertDescription>
             </Alert>
-          ) : visible.length === 0 ? (
-            <EmptyState
-              icon={<History className="h-5 w-5" aria-hidden="true" />}
-              title={
-                logs.length === 0
-                  ? "No audit events recorded"
-                  : "No matching audit events"
-              }
-              description={
-                logs.length === 0
-                  ? "Administrative actions will be logged here automatically."
-                  : "Try adjusting your search or action filter."
-              }
-              action={
-                logs.length > 0 ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setQuery("");
-                      setActionFilter("all");
-                      setPage(1);
-                    }}
-                  >
-                    Reset
-                  </Button>
-                ) : undefined
-              }
-            />
           ) : (
             <>
-              <AuditLogTable label="Administrative audit logs" entries={visible.map(entry => ({
-                id: entry.id, createdAt: entry.created_at, actor: entry.actor_name || entry.actor_email || (entry.actor_id ? "Unknown actor" : "System"),
-                action: entry.action, target: entry.target_label, targetId: entry.target_id, metadata: entry.metadata,
-              }))} />
+              <AuditLogTable
+                label="Administrative audit logs"
+                loading={loading && logs.length === 0}
+                entries={visible.map(entry => ({
+                  id: entry.id,
+                  createdAt: entry.created_at,
+                  actor: entry.actor_name || entry.actor_email || (entry.actor_id ? "Unknown actor" : "System"),
+                  action: entry.action,
+                  target: entry.target_label,
+                  targetId: entry.target_id,
+                  metadata: entry.metadata,
+                }))}
+                emptyState={{
+                  icon: <History className="h-5 w-5" aria-hidden="true" />,
+                  title: logs.length === 0 ? "No audit logs available" : "No results match your filters",
+                  description: logs.length === 0
+                    ? "Administrative actions will be logged here automatically."
+                    : "Try adjusting your search or action filter.",
+                  action: logs.length > 0 ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setQuery("");
+                        setActionFilter("all");
+                        setPage(1);
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  ) : undefined,
+                }}
+              />
 
               {filtered.length > 10 || pageSize !== 10 ? (
                 <Pagination

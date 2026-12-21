@@ -240,7 +240,7 @@ describe("RPT-03 Run-Level QA Certification", () => {
   it("uses the project's assigned QA Senior for run submissions", () => {
     const dialog = readFileSync("src/modules/automation/components/qa-run-certification-card.tsx", "utf8");
     const route = readFileSync("src/app/api/qa/reviews/route.ts", "utf8");
-    const migration = readFileSync("supabase/migrations/20261216000001_assign_run_qa_senior.sql", "utf8");
+    const migration = readFileSync("supabase/migrations/20261216000007_assign_run_qa_senior.sql", "utf8");
     assert.doesNotMatch(dialog, /<select\b/);
     assert.match(route, /rpc\("qa_project_assignee", \{\s*project: run\.project_id,\s*submitter: auth\.user\.id/);
     assert.match(route, /if \(!assignee\)/);

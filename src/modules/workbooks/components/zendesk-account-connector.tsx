@@ -154,16 +154,16 @@ export function ZendeskAccountConnector({
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-        <div className="flex-1 space-y-1">
+    <div className="min-w-0 space-y-3">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1 space-y-1">
           <Label
             htmlFor={`${idPrefix}-zendesk-site`}
             className="text-xs text-[var(--text-secondary)]"
           >
             Zendesk Site
           </Label>
-          <div className="flex items-center">
+          <div className="flex min-w-0 items-center">
             <Input
               id={`${idPrefix}-zendesk-site`}
               type="text"
@@ -175,9 +175,9 @@ export function ZendeskAccountConnector({
                 if (error) setError(null);
               }}
               disabled={disabled || isSigningIn}
-              className="rounded-r-none font-mono text-sm"
+              className="min-w-0 flex-1 rounded-r-none font-mono text-sm"
             />
-            <span className="inline-flex h-9 items-center rounded-r-md border border-l-0 border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2.5 text-xs text-[var(--text-muted)]">
+            <span className="inline-flex h-9 shrink-0 items-center rounded-r-md border border-l-0 border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2.5 text-xs text-[var(--text-muted)]">
               .zendesk.com
             </span>
           </div>
@@ -185,6 +185,7 @@ export function ZendeskAccountConnector({
 
         <Button
           type="button"
+          className="shrink-0"
           onClick={() => void handleSignIn()}
           disabled={disabled || isSigningIn}
         >

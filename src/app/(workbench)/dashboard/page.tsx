@@ -185,6 +185,7 @@ export default async function DashboardPage() {
 
   const dashboardData: DashboardData = {
     greetingName,
+    isAdmin: profile.role === "admin",
     qaRole,
     totalProjects: totalProjectsRes.count ?? recentProjects.length,
     createdProjects: createdProjectsRes.count ?? 0,

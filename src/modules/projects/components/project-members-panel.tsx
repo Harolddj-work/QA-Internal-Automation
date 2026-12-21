@@ -31,7 +31,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/components/ui/dialog";
-import { EmptyState } from "@/shared/components/ui/empty-state";
 import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import {
@@ -39,6 +38,7 @@ import {
   TableBody,
   TableCell,
   TableContainer,
+  TableEmptyRow,
   TableHead,
   TableHeader,
   TableRow,
@@ -276,48 +276,49 @@ export function ProjectMembersPanel({
               </div>
 
               {/* Members Table */}
-              {filteredRoster.length === 0 ? (
-                <EmptyState
-                  icon={<Users className="h-5 w-5" aria-hidden="true" />}
-                  title={
-                    searchQuery.trim()
-                      ? "No matching members"
-                      : "No project members found"
-                  }
-                  description={
-                    searchQuery.trim()
-                      ? "Try adjusting your search query."
-                      : "Share this project to add authorized team members."
-                  }
-                  action={
-                    searchQuery.trim() ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setSearchQuery("")}
-                      >
-                        Clear
-                      </Button>
-                    ) : undefined
-                  }
-                />
-              ) : (
-                <TableContainer>
-                  <Table aria-label="Project members">
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead>Member</TableHead>
-                        <TableHead>Access</TableHead>
-                        {canManage ? (
-                          <TableHead className="w-[88px] text-right">
-                            Actions
-                          </TableHead>
-                        ) : null}
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {visibleRoster.map((person) => {
+              <TableContainer>
+                <Table aria-label="Project members">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Member</TableHead>
+                      <TableHead>Access</TableHead>
+                      {canManage ? (
+                        <TableHead className="w-[88px] text-right">
+                          Actions
+                        </TableHead>
+                      ) : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredRoster.length === 0 ? (
+                      <TableEmptyRow
+                        colSpan={canManage ? 3 : 2}
+                        icon={<Users className="h-5 w-5" aria-hidden="true" />}
+                        title={
+                          searchQuery.trim()
+                            ? "No results match your filters"
+                            : "No project members found"
+                        }
+                        description={
+                          searchQuery.trim()
+                            ? "Try adjusting your search query."
+                            : "Share this project to add authorized team members."
+                        }
+                        action={
+                          searchQuery.trim() ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setSearchQuery("")}
+                            >
+                              Clear filters
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+                    ) : (
+                      visibleRoster.map((person) => {
                         const displayName = person.display_name?.trim() || null;
                         const initials = getInitials(displayName, person.email);
                         const menuItems: ActionMenuItem[] = !person.is_owner
@@ -383,15 +384,15 @@ export function ProjectMembersPanel({
                                     items={menuItems}
                                   />
                                 )}
-                              </TableCell>
-                            ) : null}
-                          </TableRow>
-                        );
-                      })}
+                                </TableCell>
+                              ) : null}
+                            </TableRow>
+                          );
+                        })
+                      )}
                     </TableBody>
                   </Table>
                 </TableContainer>
-              )}
 
               {filteredRoster.length > 10 || pageSize !== 10 ? (
                 <Pagination

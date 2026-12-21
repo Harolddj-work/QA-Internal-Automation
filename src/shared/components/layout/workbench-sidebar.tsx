@@ -98,15 +98,15 @@ export function WorkbenchSidebar({
       <aside
         aria-label="Primary sidebar"
         className={cn(
-          "sticky top-3 hidden h-[calc(100vh-1.5rem)] shrink-0 flex-col rounded-2xl border border-[var(--sidebar-border)] bg-[var(--surface-sidebar)] shadow-[var(--shell-panel-shadow)] transition-[width] duration-200 ease-out lg:flex print:hidden",
-          collapsed ? "w-[68px]" : "w-60",
+          "hidden h-full shrink-0 flex-col rounded-xl border border-[var(--sidebar-border)] bg-[var(--surface-sidebar)] shadow-[var(--shell-panel-shadow)] transition-[width] duration-200 ease-out lg:flex print:hidden",
+          collapsed ? "w-[60px]" : "w-56",
         )}
       >
         {/* Brand Header */}
         <div
           className={cn(
-            "flex h-16 shrink-0 items-center border-b border-[var(--sidebar-border)]",
-            collapsed ? "justify-center px-2" : "justify-between gap-2 px-4",
+            "flex h-12 shrink-0 items-center border-b border-[var(--sidebar-border)]",
+            collapsed ? "justify-center px-2" : "justify-between gap-2 px-3",
           )}
         >
           <Link

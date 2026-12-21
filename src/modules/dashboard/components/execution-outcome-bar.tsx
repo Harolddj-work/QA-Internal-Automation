@@ -17,14 +17,18 @@ interface OutcomeSegment {
   key: keyof ExecutionOutcomeCounts;
   label: string;
   count: number;
-  barClass: string;
+  strokeVar: string;
   dotClass: string;
   textClass: string;
 }
 
+const DONUT_RADIUS = 58;
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+
 /**
- * Pure CSS/token horizontal segmented bar visualizing real execution outcomes
- * across accessible runs in both Dark and Light modes.
+ * Accessible native SVG donut chart visualizing real test case outcomes across
+ * the latest 25 completed runs (or fewer when fewer are available) in both
+ * Dark and Light modes. Keeps all four outcome categories strictly distinct.
  */
 export function ExecutionOutcomeBar({
   counts,
@@ -38,7 +42,7 @@ export function ExecutionOutcomeBar({
       key: "passed",
       label: "Passed",
       count: counts.passed,
-      barClass: "bg-[var(--status-pass-fg)]",
+      strokeVar: "var(--status-pass-fg)",
       dotClass: "bg-[var(--status-pass-fg)]",
       textClass: "text-[var(--status-pass-fg)]",
     },
@@ -46,7 +50,7 @@ export function ExecutionOutcomeBar({
       key: "failed",
       label: "Failed",
       count: counts.failed,
-      barClass: "bg-[var(--status-fail-fg)]",
+      strokeVar: "var(--status-fail-fg)",
       dotClass: "bg-[var(--status-fail-fg)]",
       textClass: "text-[var(--status-fail-fg)]",
     },
@@ -54,7 +58,7 @@ export function ExecutionOutcomeBar({
       key: "flaky",
       label: "Flaky",
       count: counts.flaky,
-      barClass: "bg-[var(--status-flaky-fg)]",
+      strokeVar: "var(--status-flaky-fg)",
       dotClass: "bg-[var(--status-flaky-fg)]",
       textClass: "text-[var(--status-flaky-fg)]",
     },
@@ -62,7 +66,7 @@ export function ExecutionOutcomeBar({
       key: "cannotRun",
       label: "Unable to Run",
       count: counts.cannotRun,
-      barClass: "bg-[var(--status-cannot-run-fg)]",
+      strokeVar: "var(--status-cannot-run-fg)",
       dotClass: "bg-[var(--status-cannot-run-fg)]",
       textClass: "text-[var(--status-cannot-run-fg)]",
     },
@@ -71,85 +75,150 @@ export function ExecutionOutcomeBar({
   const passRate =
     total > 0 ? Math.round((counts.passed / total) * 100) : null;
 
+  // Pre-compute cumulative arc offsets for SVG stroke-dasharray segments.
+  const arcData = segments.reduce<
+    Array<OutcomeSegment & { length: number; offset: number }>
+  >((acc, segment) => {
+    if (total <= 0 || segment.count <= 0) return acc;
+    const prevUsed = acc.reduce((sum, item) => sum + item.length, 0);
+    const length = (segment.count / total) * DONUT_CIRCUMFERENCE;
+    acc.push({
+      ...segment,
+      length,
+      offset: -prevUsed,
+    });
+    return acc;
+  }, []);
+
   return (
-    <div className={cn("space-y-3", className)}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-xs font-medium text-[var(--text-secondary)]">
-          Outcome breakdown across recent completed runs
-        </p>
-        {passRate !== null ? (
-          <p className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-            {passRate}% pass rate · {total.toLocaleString()} total case results
-          </p>
-        ) : (
-          <p className="text-xs text-[var(--text-muted)]">
-            No completed case results yet
-          </p>
-        )}
-      </div>
+    <div
+      className={cn(
+        "flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-6",
+        className,
+      )}
+    >
+      {/* Responsive SVG Donut */}
+      <div className="relative mx-auto flex h-40 w-40 shrink-0 items-center justify-center sm:mx-0">
+        <svg
+          viewBox="0 0 160 160"
+          className="h-full w-full -rotate-90"
+          role="img"
+          aria-label={
+            total > 0
+              ? `Execution outcomes across latest completed runs: ${passRate}% pass rate (${counts.passed} passed, ${counts.failed} failed, ${counts.flaky} flaky, ${counts.cannotRun} unable to run)`
+              : "No execution data recorded yet"
+          }
+        >
+          {/* Base track */}
+          <circle
+            cx="80"
+            cy="80"
+            r={DONUT_RADIUS}
+            fill="none"
+            stroke="var(--surface-secondary)"
+            strokeWidth="15"
+          />
 
-      {/* Segmented Bar */}
-      <div
-        role="img"
-        aria-label={
-          total > 0
-            ? `Execution outcomes: ${counts.passed} passed, ${counts.failed} failed, ${counts.flaky} flaky, ${counts.cannotRun} unable to run`
-            : "No execution outcomes recorded yet"
-        }
-        className="flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-secondary)]"
-      >
-        {total > 0
-          ? segments
-              .filter((segment) => segment.count > 0)
-              .map((segment) => (
-                <div
-                  key={segment.key}
-                  style={{ width: `${(segment.count / total) * 100}%` }}
-                  className={cn(
-                    "h-full transition-[width] duration-300",
-                    segment.barClass,
-                  )}
-                  title={`${segment.label}: ${segment.count.toLocaleString()}`}
-                />
-              ))
-          : null}
-      </div>
-
-      {/* Compact Legend */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {segments.map((segment) => {
-          const pct =
-            total > 0 ? Math.round((segment.count / total) * 100) : 0;
-          return (
-            <div
-              key={segment.key}
-              className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/30 px-2.5 py-1.5"
+          {/* Outcome arcs */}
+          {arcData.map((arc, index) => (
+            <circle
+              key={arc.key}
+              cx="80"
+              cy="80"
+              r={DONUT_RADIUS}
+              fill="none"
+              stroke={arc.strokeVar}
+              strokeWidth="15"
+              strokeDasharray={`${arc.length} ${DONUT_CIRCUMFERENCE - arc.length}`}
+              strokeDashoffset={arc.offset}
+              strokeLinecap="butt"
+              style={{ animationDelay: `${index * 60}ms` }}
+              className="dashboard-donut-arc"
             >
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                <span
-                  aria-hidden="true"
-                  className={cn("h-2 w-2 shrink-0 rounded-full", segment.dotClass)}
-                />
-                <span className="truncate">{segment.label}</span>
+              <title>
+                {`${arc.label}: ${arc.count.toLocaleString()} (${Math.round((arc.count / total) * 100)}%)`}
+              </title>
+            </circle>
+          ))}
+        </svg>
+
+        {/* Central Pass Rate / Empty Label */}
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+          {passRate !== null ? (
+            <>
+              <span className="text-2xl font-bold tracking-tight tabular-nums text-[var(--text-primary)]">
+                {passRate}%
               </span>
-              <span
-                className={cn(
-                  "shrink-0 text-xs font-semibold tabular-nums",
-                  segment.count > 0
-                    ? segment.textClass
-                    : "text-[var(--text-muted)]",
-                )}
+              <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                Pass rate
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-lg font-semibold text-[var(--text-muted)]">
+                —
+              </span>
+              <span className="px-3 text-[11px] leading-tight text-[var(--text-muted)]">
+                No execution data
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Outcome Legend */}
+      <div className="min-w-0 flex-1 space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)]/70 pb-2">
+          <span className="text-xs font-medium text-[var(--text-secondary)]">
+            {total > 0
+              ? `${total.toLocaleString()} case ${total === 1 ? "result" : "results"}`
+              : "No execution data"}
+          </span>
+          <span className="text-[11px] text-[var(--text-muted)]">
+            Latest 25 completed runs (or fewer)
+          </span>
+        </div>
+
+        <ul className="divide-y divide-[var(--border-subtle)]/50">
+          {segments.map((segment) => {
+            const pct =
+              total > 0 ? Math.round((segment.count / total) * 100) : null;
+            return (
+              <li
+                key={segment.key}
+                className="flex items-center justify-between gap-3 py-1.5 text-xs"
               >
-                {segment.count.toLocaleString()}
-                {total > 0 ? (
-                  <span className="ml-1 font-normal text-[var(--text-muted)]">
-                    ({pct}%)
+                <span className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-2.5 w-2.5 shrink-0 rounded-full",
+                      segment.dotClass,
+                    )}
+                  />
+                  <span className="truncate font-medium text-[var(--text-primary)]">
+                    {segment.label}
                   </span>
-                ) : null}
-              </span>
-            </div>
-          );
-        })}
+                </span>
+                <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
+                  <span
+                    className={cn(
+                      "font-semibold",
+                      segment.count > 0
+                        ? segment.textClass
+                        : "text-[var(--text-muted)]",
+                    )}
+                  >
+                    {segment.count.toLocaleString()}
+                  </span>
+                  <span className="w-9 text-right text-[11px] text-[var(--text-muted)]">
+                    {pct !== null ? `${pct}%` : "—"}
+                  </span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
       </div>
     </div>
   );

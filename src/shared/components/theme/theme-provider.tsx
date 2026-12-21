@@ -1,17 +1,16 @@
 "use client";
 
 import * as React from "react";
+import {
+  THEME_INIT_SCRIPT,
+  THEME_STORAGE_KEY,
+} from "@/shared/components/theme/theme-script";
+
+export { THEME_INIT_SCRIPT, THEME_STORAGE_KEY };
 
 export type Theme = "dark" | "light";
 
-export const THEME_STORAGE_KEY = "paw-theme";
 const THEME_CHANGE_EVENT = "paw-theme-change";
-
-/**
- * Synchronous pre-hydration script placed in RootLayout <head> so the saved
- * theme class and data-theme attribute apply before first paint.
- */
-export const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("${THEME_STORAGE_KEY}");var v=t==="light"||t==="dark"?t:"dark";var r=document.documentElement;r.classList.remove("dark","light");r.classList.add(v);r.setAttribute("data-theme",v);r.style.colorScheme=v;}catch(e){}})();`;
 
 function readDocumentTheme(): Theme {
   if (typeof document === "undefined") {
