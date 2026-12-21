@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { PipelineCaseSchema } from "../schemas/instruction.schema.js";
+import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 
 /**
  * Explicit-source grammar (deterministic, no AI).
@@ -326,7 +327,7 @@ export function findPlaceholder(text: string): string | null {
   PLACEHOLDER.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = PLACEHOLDER.exec(text)) !== null) {
-    if (!RUNTIME_TOKEN.test(match[0])) return match[0];
+    if (!RUNTIME_TOKEN.test(match[0]) && ![TICKET_RUN_ID, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT].includes(match[0])) return match[0];
   }
   return null;
 }
@@ -656,12 +657,20 @@ function classifyClause(
 export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResult {
   const expected = testCase.expectedOutput?.trim() ?? "";
   if (!expected) return { status: "UNKNOWN", assertions: [], questions: [], notes: [] };
+  const expectedLines = expected.split(/\r?\n/);
+  const submittedTicketAssertions: JsonRecord[] = [];
+  const remainingExpected = expectedLines.filter(line => {
+    const assertion = submittedTicketField(line.trim());
+    if (!assertion) return true;
+    submittedTicketAssertions.push(assertion);
+    return false;
+  }).join("\n");
 
   // Backend/ticket/handover semantics stay with the existing rules and AI.
   // Strip explicit URLs and XPath expressions so a Zendesk hostname or JSON
   // XPath check (e.g. https://*.zendesk.com or //pre[contains(.,'"ticket"')])
   // does not falsely bail out of deterministic browser assertions.
-  const proseWithoutUrlsOrXpath = expected
+  const proseWithoutUrlsOrXpath = remainingExpected
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\(?\/\/[^\s]+/g, " ");
   if (/\b(ticket|zendesk|cognigy|protected|lookup|backend|handover|hand.?off|transfer|reference number|assistance number|representative)\b/i.test(proseWithoutUrlsOrXpath)) {
@@ -670,14 +679,14 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
 
   const entries = selectorEntries(testCase.testData);
   const navigateUrls = findNavigateUrls(testCase.testSteps);
-  const assertions: JsonRecord[] = [];
+  const assertions: JsonRecord[] = [...submittedTicketAssertions];
   const questions: string[] = [];
   const notes: string[] = [];
   const contexts: Array<{ note: string; question: string }> = [];
   let unknown = false;
   let carried: string[] = [];
 
-  for (const sentence of splitSentences(expected)) {
+  for (const sentence of splitSentences(remainingExpected)) {
     for (const clause of splitClauses(sentence)) {
       const outcome = classifyClause(clause, carried, testCase, entries, navigateUrls);
       if (outcome.kind === "ASSERT") {

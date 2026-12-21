@@ -165,6 +165,10 @@ export function summarize(item: SourceIdentity, attempts: AttemptResult[], evide
     );
     const observed = [...new Set(attempts.flatMap(a => a.assertions.map(s => s.detail)))];
     const checks = attempts.reduce((n, a) => n + a.assertions.filter(s => s.status === "PASS").length, 0);
+    const submittedTicketId = attempts.at(-1)?.runtime.submittedTicketId;
+    const submittedTicket = typeof submittedTicketId === "number" && Number.isSafeInteger(submittedTicketId)
+        ? ` Zendesk ticket #${submittedTicketId}.`
+        : "";
     const retryPrefix = passedAfterRetry
         ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length}). `
         : "";
@@ -183,7 +187,7 @@ export function summarize(item: SourceIdentity, attempts: AttemptResult[], evide
         retryCount,
         ...(attemptFailureReasons.length > 0 ? { attemptFailureReasons } : {}),
         disposition: "EXECUTED",
-        actualResult: `${retryPrefix}${sequence || "No completed attempts"}. ${checks} assertion checks passed across ${attempts.length} attempt(s).${observed.length ? " Observations: " + observed.join(" | ") : ""}`,
+        actualResult: `${retryPrefix}${sequence || "No completed attempts"}. ${checks} assertion checks passed across ${attempts.length} attempt(s).${submittedTicket}${observed.length ? " Observations: " + observed.join(" | ") : ""}`,
         remarks: status === "PASS"
             ? ""
             : `${[...new Set(failureDetails)].join(" | ") || "Execution ended without a successful attempt."} | ${guidance}`,

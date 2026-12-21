@@ -1,5 +1,6 @@
 /** Strict browser authoring contract v1; independent of the legacy heuristics. */
 import type { DeterministicMapping } from "./deterministic.mapper.js";
+import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 
 type Input = {
   testSteps?: string | null | undefined;
@@ -14,7 +15,7 @@ const placeholder = /^(?:tbd|tba|n\/a|to be (?:confirmed|determined|defined|prov
 function hasUnresolvedPlaceholder(value: string): boolean {
   const trimmed = value.trim();
   if (runtimeToken.test(trimmed)) return false;
-  return placeholder.test(trimmed);
+  return placeholder.test(trimmed.replaceAll(TICKET_RUN_ID, "").replaceAll(SUBMITTED_TICKET_SUBJECT, ""));
 }
 const keyName = /^[A-Za-z][A-Za-z0-9 _-]*$/;
 const keyOf = (value: string) => value.trim().toLowerCase();
@@ -44,7 +45,7 @@ function dataValue(data: Map<string, string>, key: string): string {
   return value.startsWith('"') ? literal(value) : value;
 }
 function url(raw: string): string {
-  if (placeholder.test(raw) || /\s/.test(raw) || !/^https?:\/\//i.test(raw)) fail('Provide an absolute HTTP(S) URL.');
+  if (placeholder.test(raw.replace(SUBMITTED_TICKET_ID, "1")) || /\s/.test(raw) || !/^https?:\/\//i.test(raw)) fail('Provide an absolute HTTP(S) URL.');
   let parsed: URL;
   try { parsed = new URL(raw); } catch { return fail('Invalid navigation or assertion URL.'); }
   if (!parsed.hostname || parsed.username || parsed.password) fail('URL must have a host and must not embed credentials.');
@@ -161,6 +162,11 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
   const sortPattern = /^The first product displayed is ([A-Za-z0-9][A-Za-z0-9 -]*) and its price is (\$\d+\.\d{2})\.$/;
   for (const [index, line] of expectedLines.entries()) {
     try {
+      const submitted = submittedTicketField(line);
+      if (submitted) {
+        assertions.push({ ...submitted, mappingSource: 'DETERMINISTIC' });
+        continue;
+      }
       const sort = line.match(sortPattern);
       const results = sort ? [locAction('text', css(dataValue(data, 'First product name selector')), { expected: sort[1], match: 'exact' }), locAction('text', css(dataValue(data, 'First product price selector')), { expected: sort[2], match: 'exact' })] : [parseRule(STRICT_BROWSER_ASSERTIONS, line, data)];
       for (const item of results) assertions.push({ ...item, description: `Registered final assertion from Expected Output line ${index + 1}.`, sourceStep: line, mappingSource: 'DETERMINISTIC' });

@@ -58,15 +58,12 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const screenshotDisabledCases = new Set<string>();
-    const screenshotHeadings = new Map<string, string>();
+    const ticketSubmissionCases = new Map<string, string>();
     for (const item of prepared.cases) {
-        for (const { key, value } of parseTestData(item.testData)) {
-            if (key.toLowerCase() === "screenshots" && value.toLowerCase() === "disabled") screenshotDisabledCases.add(sourceKey(item));
-            if (key.toLowerCase() === "screenshot heading") screenshotHeadings.set(sourceKey(item), value);
-        }
+        const submission = parseTestData(item.testData).find(({ key }) => key.toLowerCase() === "submission case");
+        if (submission) ticketSubmissionCases.set(sourceKey(item), submission.value);
     }
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, screenshotDisabledCases, screenshotHeadings, ...validation, evidenceSecrets };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, ...validation, evidenceSecrets };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",

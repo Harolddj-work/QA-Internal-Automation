@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Page } from "playwright";
 import { isAttemptNumber, type AttemptNumber } from "./attempt-policy.ts";
 import { sourceKey, type AttemptResult, type CaseResult, type SourceIdentity, type StepStatus } from "./results.ts";
@@ -22,162 +23,219 @@ export type ScreenshotMaskCategory = typeof screenshotMaskCategories[number];
 
 export class ScreenshotWithheld extends Error {}
 
-// Run the inspection inside each frame, including open shadow roots. Keep the callback
-// self-contained so it also works when tsx serializes it for Playwright.
-const inspectScreenshotFrame = new Function("rootElement", "input", String.raw`
-    const { attribute, mark, secrets } = input;
-    const elements = [];
-    const roots = [rootElement.getRootNode()];
-    for (const root of roots) {
-        for (const element of root.querySelectorAll("*")) {
-            elements.push(element);
-            if (element.shadowRoot) roots.push(element.shadowRoot);
+export async function captureZendeskUatPage(page: Page, timeout: number, ticket?: { id: number; requesterId?: number; requesterEmail?: string }): Promise<{
+    bytes: Buffer;
+    maskedCategories: ScreenshotMaskCategory[];
+    missingHighlights: string[];
+}> {
+    const url = page.url();
+    const deadline = Date.now() + Math.min(timeout, 10000);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const marker = `data-qa-zendesk-${randomUUID()}`;
+    let missingHighlights: string[] = [];
+    try {
+        if (ticket) {
+            const highlightDeadline = Date.now() + Math.min(1500, Math.floor(remaining() / 2));
+            do {
+                missingHighlights = await page.locator(":root").evaluate((_root, { ticket, marker }) => {
+                    const normalize = (value: string) => value.trim().replace(/\s+/g, " ");
+                    const root = document;
+                    root.querySelectorAll(`[${marker}]`).forEach(node => node.remove());
+                    const nodes = Array.from(root.querySelectorAll<HTMLElement>('a, button, div, span, p, label, input, textarea, h1, h2, h3, [role], [data-test-id]'));
+                    const renderedBounds = (node: HTMLElement) => {
+                        if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return node.getBoundingClientRect();
+                        const range = root.createRange();
+                        range.selectNodeContents(node);
+                        const text = range.getBoundingClientRect();
+                        return text.width && text.height ? text : node.getBoundingClientRect();
+                    };
+                    const eligible = (node: HTMLElement) => {
+                        const bounds = renderedBounds(node);
+                        const style = getComputedStyle(node);
+                        return bounds.width > 0 && bounds.height > 0 && bounds.width <= 520 && bounds.height <= 130 &&
+                            bounds.right > 0 && bounds.bottom > 0 && bounds.left < innerWidth && bounds.top < innerHeight && style.visibility === "visible";
+                    };
+                    const values = (node: HTMLElement) => [node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : node.innerText,
+                        node.getAttribute("aria-label"), node.getAttribute("title")].filter((value): value is string => Boolean(value)).map(normalize);
+                    const ticketText = new RegExp(`^(?:(?:new|open|pending|on[- ]hold|solved|closed)\\s+)?(?:ticket\\s*)?#\\s*${ticket.id}$|^ticket\\s+${ticket.id}$`, "i");
+                    const visible = nodes.filter(eligible);
+                    const ticketBox = visible.filter(node => values(node).some(value => ticketText.test(value)) ||
+                        (normalize(node.innerText ?? "") === String(ticket.id) &&
+                            /ticket[-_ ](?:id|number)/i.test(`${node.getAttribute("data-test-id") ?? ""} ${node.getAttribute("aria-label") ?? ""}`)))
+                        .sort((a, b) => renderedBounds(a).height * renderedBounds(a).width - renderedBounds(b).height * renderedBounds(b).width)[0];
+                    const userPath = ticket.requesterId ? `/agent/users/${ticket.requesterId}` : null;
+                    const requesterLink = userPath ? visible.find(node => {
+                        if (!(node instanceof HTMLAnchorElement) || !normalize(node.innerText)) return false;
+                        if (!URL.canParse(node.href, location.href)) return false;
+                        const href = new URL(node.href, location.href);
+                        return href.origin === location.origin && (href.pathname === userPath || href.pathname.startsWith(`${userPath}/`));
+                    }) : undefined;
+                    const requesterEmail = ticket.requesterEmail?.toLowerCase();
+                    const emailMatch = requesterEmail ? visible.find(node => values(node).some(value => value.toLowerCase() === requesterEmail)) : undefined;
+                    const requesterField = visible.find(node => {
+                        const testId = node.getAttribute("data-test-id") ?? "";
+                        const labels = [node.getAttribute("aria-label") ?? "",
+                            ...(node.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => root.getElementById(id)?.textContent ?? "")];
+                        if (node instanceof HTMLInputElement) labels.push(...Array.from(node.labels ?? [], label => label.textContent ?? ""));
+                        const isRequester = /(?:^|[-_])requester(?:$|[-_])/.test(testId) || labels.some(label => /^(?:requester|sender)(?:\s*[:*])?$/i.test(normalize(label)));
+                        const value = node instanceof HTMLInputElement ? node.value : node.innerText;
+                        return isRequester && Boolean(normalize(value ?? "")) && !/^(?:requester|sender)(?:\s*[:*])?$/i.test(normalize(value));
+                    });
+                    const requesterBox = requesterLink ?? emailMatch ?? requesterField;
+                    const outline = (node: HTMLElement | undefined, kind: string) => {
+                        if (!node) return;
+                        const bounds = renderedBounds(node);
+                        const box = root.createElement("div");
+                        box.setAttribute(marker, kind);
+                        box.setAttribute("aria-hidden", "true");
+                        Object.assign(box.style, { position: "fixed", pointerEvents: "none", zIndex: "2147483647", margin: "0",
+                            left: `${bounds.left}px`, top: `${bounds.top}px`, width: `${bounds.width}px`, height: `${bounds.height}px` });
+                        root.body.append(box);
+                    };
+                    outline(ticketBox, "ticket");
+                    outline(requesterBox, "requester");
+                    return [...(ticketBox ? [] : ["ticket ID"]), ...(requesterBox ? [] : ["requester"])];
+                }, { ticket, marker }, { timeout: remaining() });
+                if (!missingHighlights.length || Date.now() >= highlightDeadline) break;
+                await delay(100);
+            } while (Date.now() < highlightDeadline);
+        }
+        const bytes = await page.screenshot({
+            type: "png", timeout: remaining(), caret: "hide", scale: "css",
+            ...(ticket ? { style: `
+                [${marker}="ticket"] { outline: 3px solid #e56000 !important; outline-offset: 3px !important; }
+                [${marker}="requester"] { outline: 3px solid #176cb5 !important; outline-offset: 3px !important; }
+            ` } : {}),
+        });
+        if (page.isClosed() || page.url() !== url) throw new ScreenshotWithheld("Screenshot withheld: the page changed during capture.");
+        return { bytes, maskedCategories: [], missingHighlights };
+    } finally {
+        if (ticket && !page.isClosed() && page.url() === url) {
+            await page.locator(`[${marker}]`).evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => undefined);
         }
     }
-    const categories = new Set();
-    let unsafe = false;
-    let changed = false;
-    const containsSecret = text => secrets.some(secret => text.includes(secret));
-    const occurrences = (text, secret) => text.split(secret).length - 1;
-    const visible = element => {
-        const style = getComputedStyle(element);
-        return style.visibility === "visible" && element.getClientRects().length > 0;
-    };
-    const flag = (element, category) => {
-        if (element === document.body || element === document.documentElement) {
-            unsafe = true;
-            return;
-        }
-        categories.add(category);
-        if (mark) element.setAttribute(attribute, "");
-        else if (!element.hasAttribute(attribute)) changed = true;
-    };
-    for (const element of elements.reverse()) {
-        if (!visible(element)) {
-            if (getComputedStyle(element).display === "contents" && containsSecret(element.innerText ?? "")) unsafe = true;
-            continue;
-        }
-        if (element.matches("[data-qa-sensitive], [data-sensitive]")) {
-            flag(element, "Sensitive area");
-            continue;
-        }
-        if (secrets.length && element.matches("canvas, video, object, embed")) {
-            if (!element.closest("[data-qa-sensitive], [data-sensitive]")) unsafe = true;
-            continue;
-        }
-        if (element.matches("input, textarea, select, [contenteditable]")) {
-            const value = String(element.value ?? element.innerText ?? "").trim();
-            if (!value) {
-                if (containsSecret(element.getAttribute("placeholder") ?? "")) flag(element, "Credential");
-                continue;
-            }
-            const hints = [
-                element.id, element.getAttribute("name"), element.getAttribute("type"),
-                element.getAttribute("autocomplete"), element.getAttribute("aria-label"),
-                element.getAttribute("placeholder"), ...Array.from(element.labels ?? [], label => label.textContent),
-            ].join(" ").replace(/[_-]+/g, " ");
-            if (/password|passwd|\bpwd\b/i.test(hints)) flag(element, "Password");
-            else if (/one time|\botp\b|\btotp\b|verification code|authenticator|passcode|\bpin\b/i.test(hints)) flag(element, "Verification code");
-            else if (/\b(?:username|e ?mail)\b|user name|login id/i.test(hints)) flag(element, "Sign-in identifier");
-            else if (/secret|token|api key|private key/i.test(hints) || containsSecret(value)) flag(element, "Credential");
-            continue;
-        }
-        const directText = Array.from(element.childNodes)
-            .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent ?? "").join("");
-        const labeledSecret = /\b(?:password|passcode|secret|api key|access token|verification code)\s*[:=]\s*\S|\bBearer\s+[\w.+/-]{8,}/i;
-        if (containsSecret(directText) || labeledSecret.test(directText)) {
-            flag(element, "Credential");
-        } else if (secrets.length && containsSecret(element.textContent ?? "")) {
-            const rendered = element.innerText ?? "";
-            const splitSecret = secrets.some(secret => occurrences(rendered, secret) >
-                Array.from(element.children).reduce((count, child) => count + occurrences(child.innerText ?? "", secret), 0));
-            if (splitSecret) flag(element, "Credential");
-        }
-        if (secrets.length && (containsSecret(getComputedStyle(element, "::before").content) ||
-            containsSecret(getComputedStyle(element, "::after").content))) {
-            flag(element, "Credential");
-        }
-    }
-    return { categories: Array.from(categories), unsafe, changed };
-`) as (root: Element, input: { attribute: string; mark: boolean; secrets: string[] }) => {
-    categories: ScreenshotMaskCategory[];
-    unsafe: boolean;
-    changed: boolean;
-};
+}
 
-export async function capturePage(page: Page, timeout: number, sensitiveValues: readonly string[] = [], headingText?: string): Promise<{
+type TicketScreenshotContext = { id: number; status?: unknown; priority?: unknown; type?: unknown };
+
+export async function capturePage(page: Page, timeout: number, sensitiveValues: readonly string[] = [], expectedText?: string, highlight = false, ticket?: TicketScreenshotContext): Promise<{
     bytes: Buffer;
     maskedCategories: ScreenshotMaskCategory[];
 }> {
-    const attribute = "data-qa-screenshot-" + randomUUID();
-    const secrets = [...new Set(sensitiveValues.filter(value => value.trim()))];
-    const frames = page.frames();
-    const frameUrls = frames.map(frame => frame.url());
+    const url = page.url();
+    const marker = `data-qa-${randomUUID()}`;
+    const targetAttribute = `${marker}-target`;
+    const revealAttribute = `${marker}-reveal`;
+    const maskAttribute = `${marker}-mask`;
     const deadline = Date.now() + Math.min(timeout, 10000);
     const remaining = () => Math.max(1, deadline - Date.now());
-    const headingAttribute = `${attribute}-heading`;
-    const heading = page.locator(`[${headingAttribute}]`);
-    if (headingText !== undefined) {
-        try {
-            const target = page.getByRole("heading", { name: headingText, exact: true }).filter({ visible: true });
-            const verified = await target.evaluate((element, { headingAttribute, headingText }) => {
-                const normalized = (text: string) => text.trim().replace(/\s+/g, " ");
-                if (!(element instanceof HTMLElement) || normalized(element.innerText) !== normalized(headingText) ||
-                    Array.from(element.querySelectorAll("*")).some(child => !["SPAN", "B", "STRONG", "EM", "I"].includes(child.tagName))) return false;
-                element.setAttribute(headingAttribute, "");
-                return true;
-            }, { headingAttribute, headingText }, { timeout: remaining() });
-            if (!verified) throw new Error("Heading contents did not match.");
-        } catch {
-            throw new ScreenshotWithheld("Screenshot withheld: the configured evidence heading could not be verified.");
-        }
-    }
-    const inspect = (mark: boolean) => Promise.all(frames.map(frame =>
-        frame.locator(":root").evaluate(inspectScreenshotFrame, { attribute, mark, secrets }, { timeout: remaining() }),
-    ));
-    let before;
+    const revealTarget = expectedText !== undefined && !sensitiveValues.some(value => value.trim() && expectedText.includes(value));
+    const allowedTicketValues = ticket ? [
+        typeof ticket.status === "string" && /^(new|open|pending|hold|solved|closed)$/i.test(ticket.status) ? ticket.status.toLowerCase() : null,
+        typeof ticket.priority === "string" && /^(low|normal|high|urgent)$/i.test(ticket.priority) ? ticket.priority.toLowerCase() : null,
+        typeof ticket.type === "string" && /^(question|incident|problem|task)$/i.test(ticket.type) ? ticket.type.toLowerCase() : null,
+    ].filter((value): value is string => value !== null) : [];
+    const target = page.locator(`[${targetAttribute}]`);
     try {
-        before = await inspect(true);
-    } catch {
-        throw new ScreenshotWithheld("Screenshot withheld: a browser frame could not be inspected for sensitive data.");
-    }
-    if (before.some(frame => frame.unsafe)) {
-        throw new ScreenshotWithheld("Screenshot withheld: sensitive data may be visible in a region that cannot be safely masked.");
-    }
+        const found = await page.locator(":root").evaluate((_root, { expectedText, targetAttribute, revealAttribute, maskAttribute, revealTarget, ticketId, allowedTicketValues }) => {
+            const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+            const textOf = (node: HTMLElement) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : node.innerText;
+            const safeMain = 'main, [role="main"]';
+            const heading = 'h1, h2, h3, [role="heading"]';
+            const editor = 'input[type="text"], input:not([type]), textarea';
+            const privateRegion = 'input, textarea, select, [contenteditable], iframe, canvas, video, object, embed, img, table, [role="grid"], [role="dialog"], [data-sensitive], [data-qa-sensitive]';
+            const privateContainer = 'table, [role="grid"], [role="dialog"], [data-sensitive], [data-qa-sensitive]';
+            const visible = (node: HTMLElement) => {
+                const bounds = node.getBoundingClientRect();
+                return bounds.width > 0 && bounds.height > 0 && getComputedStyle(node).visibility === "visible";
+            };
+            const reveal = (node: HTMLElement) => {
+                const channels = getComputedStyle(node).color.match(/\d+/g)?.slice(0, 3).map(Number);
+                const bright = channels?.length === 3 && (channels[0]! * 0.299 + channels[1]! * 0.587 + channels[2]! * 0.114) > 150;
+                node.setAttribute(revealAttribute, bright ? "light" : "dark");
+            };
+            const roots: (Document | ShadowRoot)[] = [document];
+            const nodes: HTMLElement[] = [];
+            for (const root of roots) {
+                for (const node of root.querySelectorAll("*")) {
+                    if (node.shadowRoot) roots.push(node.shadowRoot);
+                    if (node instanceof HTMLElement) nodes.push(node);
+                }
+            }
+            const exact = expectedText ? nodes.filter(node =>
+                (node.childElementCount === 0 || node.matches(heading) || node.matches(editor)) && !node.closest(privateContainer) &&
+                !node.matches("html, body, script, style, template, noscript") && visible(node) && normalize(textOf(node) ?? "") === normalize(expectedText),
+            ) : [];
+            const selected = exact.find(node => node.matches(heading) && node.closest(safeMain))
+                ?? exact.find(node => node.matches(editor) && node.closest(safeMain))
+                ?? exact.find(node => node.matches(heading)) ?? exact.find(node => node.matches(editor))
+                ?? exact.find(node => node.closest(safeMain)) ?? exact[0];
+            if (selected) {
+                selected.setAttribute(targetAttribute, "");
+                if (revealTarget) reveal(selected);
+                else selected.setAttribute(maskAttribute, "");
+            }
 
-    const screenshotOptions = {
-        type: "png" as const, timeout: remaining(), caret: "hide" as const,
-        mask: frames.map(frame => frame.locator("[" + attribute + "]")),
-    };
-    const bytes = headingText === undefined
-        ? await page.screenshot(screenshotOptions)
-        : await heading.screenshot({
-            ...screenshotOptions,
+            const safeChrome = new Set(["Home", "Views", "Search", "Tickets", "Zendesk", "Support"]);
+            const safeLabels = new Set(["ticket", "requester", "assignee", "group", "brand", "priority", "status", "type", "tags", "subject", "ticket status", "ticket type", "ticket id", "ticket fields", "public reply", "internal note"]);
+            const ticketLabels = ticketId ? new Set([`#${ticketId}`, `# ${ticketId}`, `ticket #${ticketId}`, `ticket # ${ticketId}`, `ticket ${ticketId}`]) : new Set<string>();
+            for (const node of nodes) {
+                if (node === selected || node.childElementCount !== 0 || !visible(node) || node.matches(privateRegion) || node.closest(privateContainer)) continue;
+                const text = normalize(node.innerText ?? "");
+                const lower = text.toLowerCase();
+                if ((node.closest('nav, [role="navigation"]') && safeChrome.has(text)) ||
+                    (ticketId && (ticketLabels.has(lower) || safeLabels.has(lower) || allowedTicketValues.includes(lower)))) {
+                    reveal(node);
+                }
+            }
+
+            for (const node of nodes) {
+                if (node === selected || node.contains(selected ?? null) || !visible(node)) continue;
+                if (node.matches(privateRegion)) {
+                    node.setAttribute(maskAttribute, "");
+                } else if (!node.closest(`[${revealAttribute}]`) && !node.querySelector(`[${revealAttribute}]`) &&
+                    Array.from(node.childNodes).some(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim())) {
+                    if (!node.matches("html, body, script, style, template, noscript")) node.setAttribute(maskAttribute, "");
+                }
+            }
+            return Boolean(selected);
+        }, { expectedText, targetAttribute, revealAttribute, maskAttribute, revealTarget, ticketId: ticket?.id, allowedTicketValues }, { timeout: remaining() });
+        if (highlight && !found) throw new ScreenshotWithheld("Screenshot withheld: the verified ticket subject was no longer visible.");
+        if (highlight) await target.scrollIntoViewIfNeeded({ timeout: remaining() });
+        const bytes = await page.screenshot({
+            type: "png", timeout: remaining(), caret: "hide", scale: "css",
+            mask: [page.locator(`[${maskAttribute}]`)], maskColor: "#d9e0e7",
             style: `
-                *:not([${headingAttribute}]):not([${headingAttribute}] *) { visibility: hidden !important; }
-                [${headingAttribute}] { background-color: white !important; color: black !important; }
-                [${headingAttribute}], [${headingAttribute}] * { visibility: visible !important; background-image: none !important; }
-                *::before, *::after { content: none !important; }
+                * { color: transparent !important; -webkit-text-fill-color: transparent !important;
+                    text-shadow: none !important; background-image: none !important; list-style-image: none !important;
+                    border-image-source: none !important; }
+                *::before, *::after, *::marker { content: none !important; }
+                iframe, canvas, video, object, embed, img, svg { visibility: hidden !important; }
+                [${revealAttribute}], [${revealAttribute}] * { color: #172b3e !important; -webkit-text-fill-color: #172b3e !important; }
+                [${revealAttribute}="light"], [${revealAttribute}="light"] * { color: #f8fbff !important; -webkit-text-fill-color: #f8fbff !important; }
+                ${highlight ? `[${targetAttribute}] { outline: 3px solid #bf5700 !important; outline-offset: 3px !important; }
+                [${targetAttribute}][${revealAttribute}] { background-color: #fff4d6 !important; }
+                [${targetAttribute}][${revealAttribute}], [${targetAttribute}][${revealAttribute}] * {
+                    color: #172b3e !important; -webkit-text-fill-color: #172b3e !important;
+                }` : ""}
             `,
         });
-
-    let after;
-    try {
-        after = await inspect(false);
-    } catch {
-        throw new ScreenshotWithheld("Screenshot withheld: the page changed before masking could be verified.");
+        if (page.isClosed() || page.url() !== url || (highlight && !await target.evaluate((node, expected) => {
+            const value = node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : (node as HTMLElement).innerText;
+            return value?.trim().replace(/\s+/g, " ") === expected?.trim().replace(/\s+/g, " ");
+        }, expectedText, { timeout: remaining() }).catch(() => false))) {
+            throw new ScreenshotWithheld("Screenshot withheld: the page changed before the ticket evidence could be verified.");
+        }
+        return { bytes, maskedCategories: ["Sensitive area"] };
+    } finally {
+        if (!page.isClosed() && page.url() === url) {
+            await page.locator(`[${targetAttribute}], [${revealAttribute}], [${maskAttribute}]`).evaluateAll((nodes, attributes) => {
+                for (const node of nodes) for (const attribute of attributes) node.removeAttribute(attribute);
+            }, [targetAttribute, revealAttribute, maskAttribute]).catch(() => undefined);
+        }
     }
-    const currentFrames = page.frames();
-    if (currentFrames.length !== frames.length || currentFrames.some(frame => !frames.includes(frame) || frame.url() !== frameUrls[frames.indexOf(frame)])
-        || after.some(frame => frame.changed || frame.unsafe)
-        || (headingText !== undefined && (await heading.count() !== 1 ||
-            (await heading.innerText({ timeout: remaining() })).trim().replace(/\s+/g, " ") !== headingText.trim().replace(/\s+/g, " ")))) {
-        throw new ScreenshotWithheld("Screenshot withheld: the page changed before masking could be verified.");
-    }
-    const maskedCategories = new Set(before.flatMap(frame => frame.categories));
-    if (headingText !== undefined) maskedCategories.add("Sensitive area");
-    return { bytes, maskedCategories: [...maskedCategories] };
 }
+
 export async function saveScreenshot(directory: string, attempt: AttemptResult, bytes: Buffer, maskedCategories: ScreenshotMaskCategory[] = []): Promise<ScreenshotEvidence> {
     const filename = screenshotFilename(attempt, attempt.attempt, attempt.status);
     await fs.writeFile(path.join(directory, filename), bytes, { flag: "wx", mode: 0o600 });
