@@ -18,6 +18,7 @@ import {
     hasOAuthPlaceholder,
     isDirectZendeskApiCase,
     isExplicitLoginUrl,
+    isZendeskAgentUrl,
     isZendeskApiUrl,
     MissingZendeskAccountSessionError,
     MissingZendeskOAuthError,
@@ -51,7 +52,7 @@ import {
     substituteRuntimeTokensInCase,
     type LinkedSubmissionRecord,
 } from "./ticket-chaining.js";
-import { blocked, extractAttemptFailureReason, identity, summarize, type AttemptResult, type CaseResult } from "./results.js";
+import { blocked, extractAttemptFailureReason, identity, sourceKey, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
     buildFailureEvidence,
@@ -169,7 +170,8 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
             ? browserChatSetupRequired : "Conversation/hybrid adapter is not implemented.";
     const ticketNavigation = submittedTicketNavigation(item);
     const subjectFills = item.actions.filter(action => action.type === "fill" && action.value.includes(TICKET_RUN_ID));
-    const submissionCase = options.ticketSubmissionCases?.get(sourceKey(item));
+    const submissionCase = options.ticketSubmissionCases?.get(sourceKey(item))
+        ?? parseSubmissionCaseDependency(options.caseValidation?.get(item.testCaseId), item);
     const verifiesSubmittedTicket = item.assertions.some(assertion =>
         (assertion.type === "external" && assertion.resource === SUBMITTED_TICKET_RESOURCE) ||
         (assertion.type === "url" && assertion.expected.includes(SUBMITTED_TICKET_ID)) ||
@@ -268,7 +270,7 @@ export async function executeAttempt(
     attempt: AttemptNumber,
     options: RunnerOptions,
     progress?: (message: string) => void,
-    extra?: {
+    extra?: TicketCaseHandoff & {
         trackTicket?: boolean;
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
     },
@@ -279,6 +281,19 @@ export async function executeAttempt(
     let blockedNavigation: { origin: string | null } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const ticketNavigation = submittedTicketNavigation(item);
+    const subjectFill = ticketSubjectFill(item);
+    const submittedSubject = subjectFill ? subjectFill.value.replaceAll(TICKET_RUN_ID, `QA-${randomUUID()}`) : extra?.submission?.subject;
+    const emailFill = subjectFill ? item.actions.find(action => action.type === "fill" &&
+        /\be-?mail\b/i.test(`${action.locator.name ?? ""} ${action.locator.value}`) && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(action.value)) : undefined;
+    const requesterEmail = emailFill?.type === "fill" ? emailFill.value : extra?.submission?.requesterEmail;
+    let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
+    let openedSubmittedTicket = false;
+    const checksZendeskView = item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
+        item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
+        item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
+        item.assertions.some(assertion => assertion.type === "url" && isZendeskAgentUrl(assertion.expected) &&
+            new URL(assertion.expected).pathname.startsWith("/agent/filters/"));
     const ticketTracker =
         validation?.apiValidation?.enabled || extra?.trackTicket
             ? new TicketCaptureTracker(validation)
@@ -333,15 +348,9 @@ export async function executeAttempt(
         throw new Error("Browser page closed or crashed."); if (blockedNavigation)
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
-    try {
-        if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) {
-            throw new MissingZendeskAccountSessionError();
-        }
-        if (isDirectApiCase) {
-            result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
-        }
-        context = await browser.newContext({ serviceWorkers: "block", ...(effectiveStorageState ? { storageState: effectiveStorageState } : {}) });
-        await context.route("**/*", async (route) => {
+    const openBrowserPage = async (storageState?: RunnerOptions["storageState"]) => {
+        const nextContext = await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
+        await nextContext.route("**/*", async (route) => {
             const request = route.request();
             let isMainFrame = true;
             try {
@@ -356,9 +365,9 @@ export async function executeAttempt(
                 catch {
                     const blockedOrigin = sanitizeOrigin(request.url()) ?? "unknown origin";
                     if (isMainFrame) {
-                        blockedNavigation = true;
+                        recordBlockedNavigation(request.url());
                         logCollector.push("error", "runner", `Blocked unapproved main-frame navigation (${blockedOrigin}).`, activeStepIndex);
-                    } else {
+                    } else if (!isZendeskBackgroundFrame(request)) {
                         logCollector.push("warn", "runner", `Aborted unapproved background iframe navigation (${blockedOrigin}).`, activeStepIndex);
                     }
                     await route.abort();
@@ -378,7 +387,7 @@ export async function executeAttempt(
                             assertApprovedUrl(redirectUrl, origins);
                         } catch {
                             if (isMainFrame) {
-                                blockedNavigation = true;
+                                recordBlockedNavigation(redirectUrl ?? request.url());
                             }
                             await route.abort();
                             return;
@@ -390,7 +399,7 @@ export async function executeAttempt(
                 }
                 return;
             }
-            if (!effectiveOAuthToken && !effectiveStorageState && options.storageState && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
+            if (!effectiveOAuthToken && !storageState && options.storageState && request.isNavigationRequest() && isZendeskApiUrl(request.url())) {
                 // Help Center form case whose final step navigates to /api/v2/... while the user
                 // is signed in via Zendesk Account Sign-In: Chromium strips manual `cookie` headers
                 // in `route.continue()`, so fetch via Node with the saved session cookies and
@@ -416,10 +425,12 @@ export async function executeAttempt(
                         });
                         const location = apiRes.headers.get("location");
                         if (location && apiRes.status >= 300 && apiRes.status < 400) {
+                            let redirectUrl: string | undefined;
                             try {
-                                assertApprovedUrl(new URL(location, request.url()).href, options.origins);
+                                redirectUrl = new URL(location, request.url()).href;
+                                assertApprovedUrl(redirectUrl, options.origins);
                             } catch {
-                                if (isMainFrame) blockedNavigation = true;
+                                if (isMainFrame) recordBlockedNavigation(redirectUrl ?? request.url());
                                 await route.abort();
                                 return;
                             }
@@ -438,9 +449,9 @@ export async function executeAttempt(
             }
             await route.fallback();
         });
-        page = await context.newPage();
-        ticketTracker?.attachToPage(page);
-        page.on("crash", () => {
+        const nextPage = await nextContext.newPage();
+        ticketTracker?.attachToPage(nextPage);
+        nextPage.on("crash", () => {
             crashed = true;
             logCollector.push("error", "runner", "Browser page crashed.", activeStepIndex);
         });
@@ -458,8 +469,11 @@ export async function executeAttempt(
         return { context: nextContext, page: nextPage };
     };
     try {
-        if ((isDirectApiCase || ticketNavigation) && !effectiveStorageState) throw new MissingZendeskAccountSessionError();
-        if (isDirectApiCase || ticketNavigation) result.runtime.authMode = "zendesk_account_session";
+        if (ticketNavigation && !effectiveStorageState) throw new MissingZendeskAccountSessionError();
+        if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) throw new MissingZendeskAccountSessionError();
+        if (isDirectApiCase || ticketNavigation) {
+            result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
+        }
         if (ticketNavigation && !submittedSubject) throw new SubmittedTicketLookupError("Run the linked submission case in the same run before confirming its Zendesk ticket.");
         ({ context, page } = await openBrowserPage(subjectFill ? undefined : effectiveStorageState));
         const loginFlowDetected = caseInvolvesLogin(item);
@@ -857,7 +871,7 @@ export async function executeAttempt(
         }
         result.finishedAt = new Date().toISOString();
     }
-    if (result.status === "PASS" && subjectFill && !ticketNavigation && submittedSubject) handoff?.recordSubmission?.({ subject: submittedSubject, requesterEmail });
+    if (result.status === "PASS" && subjectFill && !ticketNavigation && submittedSubject) extra?.recordSubmission?.({ subject: submittedSubject, requesterEmail });
     return result;
 }
 export async function runBrowserCases(items: readonly InstructionCase[], options: RunnerOptions, progress: (message: string) => void = () => { }): Promise<CaseResult[]> {
@@ -1009,6 +1023,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     continue;
                 }
                 const attempts: AttemptResult[] = [];
+                const maxAttempts = MAX_ATTEMPTS;
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
                     const activeBrowser = await ensureBrowser();
