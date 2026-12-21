@@ -694,7 +694,7 @@ export function normalizePlannerOutput(
   }
 }
 
-export async function planTestCase(input: PlannerInput): Promise<PlannerResult> {
+export async function planTestCase(input: PlannerInput, signal?: AbortSignal): Promise<PlannerResult> {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not configured in apps/worker/.env");
@@ -709,7 +709,7 @@ export async function planTestCase(input: PlannerInput): Promise<PlannerResult> 
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: JSON.stringify(input) },
     ],
-  });
+  }, signal ? { signal } : undefined);
   await recordUsage(response);
   const content = response.choices[0]?.message.content;
   if (!content) throw new PlannerOutputError(`AI returned an empty response for ${input.testCaseId}`);

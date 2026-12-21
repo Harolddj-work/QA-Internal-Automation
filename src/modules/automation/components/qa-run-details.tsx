@@ -85,6 +85,7 @@ function runStatusToBadge(status: string): StatusBadgeProps["status"] {
   if (status === "QUEUED") return "QUEUED";
   if (status === "RUNNING") return "RUNNING";
   if (status === "COMPLETED") return "COMPLETED";
+  if (status === "CANCELLED") return "CANCELLED";
   return "FAILED";
 }
 
@@ -170,7 +171,7 @@ export function QaRunDetails({
         if (disposed) return;
         setRun(value);
         setPollError("");
-        if (value.status !== "COMPLETED" && value.status !== "FAILED") {
+        if (value.status === "QUEUED" || value.status === "RUNNING") {
           timer = setTimeout(poll, 1500);
         }
       } catch (cause) {
@@ -452,7 +453,9 @@ export function QaRunDetails({
         ? "Run in Progress"
         : run.status === "COMPLETED"
           ? "Execution Summary"
-          : "Run Failed";
+          : run.status === "CANCELLED"
+            ? "Run Cancelled"
+            : "Run Failed";
 
   const canonicalCounts = reportModel?.totals.counts ?? run.result?.counts;
   const comparison = reportModel?.comparison;

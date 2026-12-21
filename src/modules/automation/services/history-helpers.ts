@@ -12,6 +12,7 @@ const RUN_STATUS_SORT_ORDER: Record<RunStatus, number> = {
   QUEUED: 1,
   COMPLETED: 2,
   FAILED: 3,
+  CANCELLED: 4,
 };
 
 export const DEFAULT_HISTORY_FILTERS: HistoryFilterOptions = {
@@ -143,7 +144,7 @@ export function computeHistorySummaryMetrics(
       completedRuns += 1;
     } else if (run.runStatus === "FAILED") {
       failedRuns += 1;
-    } else {
+    } else if (run.runStatus === "QUEUED" || run.runStatus === "RUNNING") {
       activeOrQueuedRuns += 1;
     }
 

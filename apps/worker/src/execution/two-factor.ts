@@ -61,6 +61,7 @@ export interface TwoFactorRequestContext {
   pageUrl: string;
   prompt: string;
   progress?: ((message: string) => void) | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 const LOGIN_CONTEXT_PATTERN =
@@ -146,6 +147,7 @@ async function sleep(ms: number): Promise<void> {
  * and polls for the user's submitted code up to `timeoutMs` (default 2 minutes).
  */
 export async function requestTwoFactorCode(ctx: TwoFactorRequestContext): Promise<string> {
+  ctx.signal?.throwIfAborted();
   if (!ctx.interactionDirectory) {
     throw new TwoFactorTimeoutError(ctx.timeoutMs);
   }
@@ -179,6 +181,7 @@ export async function requestTwoFactorCode(ctx: TwoFactorRequestContext): Promis
 
   try {
     while (Date.now() < deadline) {
+      ctx.signal?.throwIfAborted();
       try {
         const raw = await fs.readFile(responsePath, "utf8");
         const parsed = JSON.parse(raw) as Partial<TwoFactorResponsePayload>;

@@ -59,6 +59,7 @@ const STATUS_ICONS: Record<StatusValue, React.ComponentType<{ className?: string
   COMPLETED: CheckCircle2,
   FAIL: XCircle,
   FAILED: XCircle,
+  CANCELLED: Ban,
   FLAKY: AlertTriangle,
   CANNOT_RUN: Ban,
   RUNNING: Loader2,

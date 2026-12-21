@@ -33,6 +33,7 @@ import {
 } from "@/shared/components/ui/table";
 import { ProjectMembersPanel } from "@/modules/projects/components/project-members-panel";
 import { ProjectActivityDialog } from "@/modules/projects/components/project-activity-dialog";
+import { CancelRunButton } from "@/modules/automation/components/cancel-run-button";
 import { QaTemplateActivity } from "@/modules/test-cases/components/qa-template-activity";
 import { TabNav } from "@/shared/components/ui/tabs";
 import {
@@ -160,6 +161,14 @@ export default async function ProjectPage({
     ? await supabase.from("qa_jobs").select("run_id").in("run_id", runIds)
     : null;
   const managedRuns = new Set((jobs?.data ?? []).map((job) => job.run_id));
+  const activeRunIds = (history.data ?? [])
+    .filter(entry => entry.activity === "Automation run" && (entry.status === "QUEUED" || entry.status === "RUNNING"))
+    .map(entry => entry.id);
+  const ownActiveRuns = activeTab === "runs" && activeRunIds.length
+    ? await supabase.from("execution_runs").select("id").in("id", activeRunIds)
+        .eq("user_id", profile.id).in("status", ["QUEUED", "RUNNING"])
+    : null;
+  const cancellableRuns = new Set((ownActiveRuns?.data ?? []).map(run => run.id));
 
   const roster: Array<{
     id: string;
@@ -519,6 +528,9 @@ export default async function ProjectPage({
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right">
                               <div className="inline-flex items-center justify-end gap-1.5">
+                                {membership.data === true && cancellableRuns.has(entry.id) && (
+                                  <CancelRunButton target={{ runId: entry.id }} label={entry.workbook_name ?? "automation"} />
+                                )}
                                 {managedRuns.has(entry.id) ? (
                                   <Button
                                     variant="outline"

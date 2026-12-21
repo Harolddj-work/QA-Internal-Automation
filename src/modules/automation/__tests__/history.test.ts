@@ -183,6 +183,14 @@ describe("Execution History Logic & Repository (Task 4)", () => {
     assert.equal(summary.realRunsCount, 0);
   });
 
+  it("counts cancelled runs in history without treating them as active or failed", () => {
+    const run = { ...DEMO_EXECUTION_HISTORY_RUNS[0]!, runStatus: "CANCELLED" as const };
+    const summary = computeHistorySummaryMetrics([run]);
+    assert.equal(summary.totalRuns, 1);
+    assert.equal(summary.activeOrQueuedRuns, 0);
+    assert.equal(summary.failedRuns, 0);
+  });
+
   it("11. handles missing optional metadata safely", () => {
     assert.equal(formatHistoryTimestamp(undefined), "—");
     assert.equal(formatHistoryTimestamp("not-a-date"), "—");

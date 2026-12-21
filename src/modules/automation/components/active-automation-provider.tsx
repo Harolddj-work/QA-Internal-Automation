@@ -238,6 +238,8 @@ export function ActiveAutomationProvider({
       {activeRun && (
         <AutomationProgressModal
           key={activeRun.interactionId}
+          interactionId={activeRun.interactionId}
+          onCancelled={() => finishActiveRun(activeRun.interactionId)}
           fileName={activeRun.fileName}
           progress={progress}
           totalCasesOverride={activeRun.totalCases}

@@ -74,6 +74,11 @@ export const RUN_STATUS_META: Record<RunStatus, StatusTokenMeta> = {
     className:
       "bg-[var(--status-failed-bg)] text-[var(--status-failed-fg)] border-[var(--status-failed-border)]",
   },
+  CANCELLED: {
+    label: "Cancelled",
+    description: "Run stopped at the submitter’s request.",
+    className: "border-[var(--border-subtle)] bg-[var(--surface-secondary)] text-[var(--text-secondary)]",
+  },
 };
 
 export type QaWorkflowStatus =

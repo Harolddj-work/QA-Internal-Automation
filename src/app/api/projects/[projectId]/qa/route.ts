@@ -20,6 +20,7 @@ import {
   storeVaultCredentials,
 } from "@/infrastructure/security/qa-credential-vault";
 import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
+import { isExecutionRunCancelled } from "@/modules/automation/services/run-cancellation";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
@@ -545,7 +546,8 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         zendeskOAuthKey: runOptions.zendeskOAuthKey,
         zendeskSubdomain: runOptions.zendeskSubdomain,
       });
-      return Response.json({ data, ...(run ? { run } : {}) }, { headers: privateHeaders });
+      const cancelled = !run && await isExecutionRunCancelled(auth.supabase, data);
+      return Response.json({ data, ...(run ? { run } : {}), ...(cancelled ? { status: "CANCELLED" } : {}) }, { headers: privateHeaders });
     }
 
     return Response.json(

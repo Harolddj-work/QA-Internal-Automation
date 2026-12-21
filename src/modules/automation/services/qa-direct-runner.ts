@@ -8,6 +8,7 @@ import { parseEnv } from "node:util";
 import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-core";
 import { getSupabaseServerConfig } from "@/config/env";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { isExecutionRunCancelled, watchRunCancellation } from "./run-cancellation";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
 import {
   getZendeskAccountSessionStatus,
@@ -140,6 +141,13 @@ export async function executeQaRunDirectly(input: {
   const leaseToken = randomUUID();
   const leaseUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
+  if (input.interactionId) {
+    const { error } = await admin.from("execution_runs")
+      .update({ interaction_id: input.interactionId })
+      .eq("id", input.runId).eq("user_id", input.userId).is("interaction_id", null);
+    if (error) throw new Error("Unable to register the test run.");
+  }
+
   const { data: jobRow, error: jobError } = await admin
     .from("qa_jobs")
     .select("selection,environment,environment_credentials")
@@ -169,10 +177,15 @@ export async function executeQaRunDirectly(input: {
   }
   if (!claim) return null;
 
-  await admin
+  const { data: started, error: startError } = await admin
     .from("execution_runs")
     .update({ status: "RUNNING", started_at: new Date().toISOString() })
-    .eq("id", input.runId);
+    .eq("id", input.runId)
+    .eq("status", "QUEUED")
+    .select("id")
+    .maybeSingle();
+  if (startError) throw new Error("Unable to start the test run.");
+  if (!started) return null;
 
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "qa-direct-run-"));
   const workerDirectory = IS_VERCEL
@@ -186,9 +199,12 @@ export async function executeQaRunDirectly(input: {
   );
   const interactionDir = path.join(tempDir, "interaction");
   const uploadedKeys: string[] = [];
+  const cancellation = watchRunCancellation(admin, input.runId);
   let stage = "prepare the selected test cases";
 
   try {
+    await cancellation.check();
+    cancellation.signal.throwIfAborted();
     await mkdir(path.dirname(artifactRoot), { recursive: true });
     if (input.interactionId) {
       await mkdir(interactionDir, { recursive: true, mode: 0o700 });
@@ -285,6 +301,7 @@ export async function executeQaRunDirectly(input: {
         evidenceSecrets: secretValues,
         progress: console.log,
         env: runtimeEnv,
+        signal: cancellation.signal,
         validation: {
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
           conversationOrigins: new Set(normalizeOrigins(environment ? runtimeEnv.QA_ALLOWED_ORIGINS ?? ""
@@ -302,6 +319,7 @@ export async function executeQaRunDirectly(input: {
     }
 
     stage = "save execution results and evidence";
+    cancellation.signal.throwIfAborted();
     const rawResults = JSON.parse(await readFile(output.executionResults, "utf8")) as {
       generatedAt: string;
       cases: CaseResult[];
@@ -365,6 +383,7 @@ export async function executeQaRunDirectly(input: {
     let storedPrefix: string | null = artifactPrefix;
     try {
       const uploadFile = async (name: string, filePath: string, contentType: string) => {
+        cancellation.signal.throwIfAborted();
         const objectKey = `${artifactPrefix}/${name}`;
         const { error } = await admin.storage
           .from(QA_RESULTS_BUCKET)
@@ -383,6 +402,7 @@ export async function executeQaRunDirectly(input: {
         }
       }
     } catch (storageError) {
+      cancellation.signal.throwIfAborted();
       console.warn("Unable to upload QA artifacts to Supabase Storage; using local artifacts:", storageError);
       if (uploadedKeys.length) {
         await admin.storage.from(QA_RESULTS_BUCKET).remove(uploadedKeys).catch(() => undefined);
@@ -390,6 +410,7 @@ export async function executeQaRunDirectly(input: {
       storedPrefix = null;
     }
 
+    cancellation.signal.throwIfAborted();
     const { error: finishError, data: finishOk } = await admin.rpc("qa_finish_job", {
       job: input.runId,
       token: leaseToken,
@@ -410,11 +431,12 @@ export async function executeQaRunDirectly(input: {
       workbookUrl: `/api/automation/${input.runId}/workbook`,
     };
   } catch (error) {
+    const cancelled = cancellation.signal.aborted || await isExecutionRunCancelled(admin, input.runId);
     const message =
       error instanceof Error && error.message
         ? error.message
         : `Unable to ${stage}.`;
-    await admin
+    if (!cancelled) await admin
       .rpc("qa_finish_job", {
         job: input.runId,
         token: leaseToken,
@@ -426,8 +448,13 @@ export async function executeQaRunDirectly(input: {
     if (uploadedKeys.length) {
       await admin.storage.from(QA_RESULTS_BUCKET).remove(uploadedKeys).catch(() => undefined);
     }
+    if (cancelled) {
+      await rm(artifactRoot, { recursive: true, force: true }).catch(() => undefined);
+      return null;
+    }
     throw new Error(message);
   } finally {
+    cancellation.stop();
     if (input.interactionId) {
       unregisterAutomationInteraction(input.interactionId);
     }

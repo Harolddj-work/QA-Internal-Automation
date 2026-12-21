@@ -1073,7 +1073,7 @@ export function QaCaseLibrary({
       });
 
       try {
-        const response = await qaRequest<{ data: string; run?: InlineRunResult }>(path, {
+        const response = await qaRequest<{ data: string; run?: InlineRunResult; status?: "CANCELLED" }>(path, {
           action: "run",
           ...(payload.selected ? { selected: payload.selected } : {}),
           ...(payload.previous ? { previous: payload.previous } : {}),
@@ -1108,6 +1108,9 @@ export function QaCaseLibrary({
           window.setTimeout(() => {
             resultsSection.current?.scrollIntoView({ behavior: "smooth", block: "start" });
           }, 100);
+        } else if (response.status === "CANCELLED") {
+          setMessage("Run cancelled.");
+          router.refresh();
         } else {
           setMessage("The run was picked up by the queue worker. Open Runs & History to follow it.");
           router.refresh();

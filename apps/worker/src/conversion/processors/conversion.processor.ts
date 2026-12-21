@@ -1,5 +1,5 @@
 import { PipelineInputSchema, InstructionCaseSchema } from "../schemas/instruction.schema.js";
-import { normalizePlannerOutput, planTestCase, PlannerOutputError } from "../ai/planner.js";
+import { normalizePlannerOutput, planTestCase, PlannerOutputError } from "../ai/planner.ts";
 import { validatePlan } from "../validators/instruction.validator.js";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
@@ -116,7 +116,7 @@ export async function convertPipelineData(
   onProgress?: (message: string) => void,
   limit?: number,
   plannerOverride?: (input: Parameters<typeof planTestCase>[0]) => Promise<PlannerResult>,
-  options?: { deterministicOnly?: boolean; browserMode?: string },
+  options?: { deterministicOnly?: boolean; browserMode?: string; signal?: AbortSignal },
 ) {
   const input: PipelineInput = PipelineInputSchema.parse(raw);
   assertUniqueSourceIdentity(input);
@@ -166,6 +166,7 @@ export async function convertPipelineData(
   let totalStepsRequiringClarification = 0;
 
   for (const [index, testCase] of selectedCases.entries()) {
+    options?.signal?.throwIfAborted();
     onProgress?.(`Converting ${index + 1}/${selectedCases.length}: ${testCase.testCaseId}`);
     const base = {
       testCaseId: testCase.testCaseId,
@@ -258,7 +259,7 @@ export async function convertPipelineData(
         aiCallsForCase = 1;
         totalAiCalls += 1;
         aiAssistedExpectedOutput = needsAiForExpectedOutput;
-        const aiPlan = await (plannerOverride ?? planTestCase)(scopedInput);
+        const aiPlan = await (plannerOverride ? plannerOverride(scopedInput) : planTestCase(scopedInput, options?.signal));
         const aiActions: Record<string, unknown>[] = assertAiActionsTraceable(aiPlan.actions, deterministic.unresolvedSteps, testCase.testCaseId)
           .map((action) => ({ ...(action as unknown as Record<string, unknown>), mappingSource: "AI" as const }));
         const combinedActions: Record<string, unknown>[] = [
@@ -383,6 +384,7 @@ export async function convertPipelineData(
         stepDispositions: deterministic.stepDispositions,
       });
     } catch (error) {
+      options?.signal?.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       const invalidPlannerOutput = error instanceof PlannerOutputError;
       const failureStatus = invalidPlannerOutput ? "INVALID" : "CONVERSION_ERROR";

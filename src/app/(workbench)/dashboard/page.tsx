@@ -20,6 +20,7 @@ const VALID_RUN_STATUSES = new Set<RunStatus>([
   "RUNNING",
   "COMPLETED",
   "FAILED",
+  "CANCELLED",
 ]);
 
 function normalizeRunStatus(value: unknown): RunStatus {

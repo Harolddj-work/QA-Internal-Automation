@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { capturePage, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -516,6 +517,7 @@ export async function executeAttempt(
                         attempt,
                         pageUrl: validation ? new URL(page.url()).origin : page.url(),
                         prompt: action.description || "Enter the 2FA verification code to continue automation.",
+                        signal: options.signal,
                         progress,
                     });
                     suppliedTwoFactor = true;
@@ -561,6 +563,7 @@ export async function executeAttempt(
                             pageUrl: validation ? new URL(page!.url()).origin : page!.url(),
                             prompt: detected.promptHint
                                 ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
+                            signal: options.signal,
                             progress,
                         });
                         suppliedTwoFactor = true;
@@ -931,7 +934,13 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         return browser;
     };
 
+    let closingBrowser: Promise<void> | undefined;
+    const closeBrowserOnAbort = () => {
+        closingBrowser = browser?.close().catch(() => undefined);
+    };
+    options.signal?.addEventListener("abort", closeBrowserOnAbort, { once: true });
     try {
+        options.signal?.throwIfAborted();
         const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation);
         const runToken = generateQaRunId();
         const referencedSubmissionIds = new Set<string>();
@@ -1027,6 +1036,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
                     const activeBrowser = await ensureBrowser();
+                    options.signal?.throwIfAborted();
                     if (!activeBrowser) {
                         const launchError = "Chromium failed to relaunch for retry attempt.";
                         attempts.push({
@@ -1097,7 +1107,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     });
                     const waitMs = retryBackoffMs(n, options.retryDelayMs);
                     if (waitMs > 0) {
-                        await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+                        await delay(waitMs, undefined, { signal: options.signal });
                     }
                 }
                 const summary = summarize(item, attempts, evidenceContext);
@@ -1180,8 +1190,11 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         }
     }
     finally {
-        if (browser)
+        options.signal?.removeEventListener("abort", closeBrowserOnAbort);
+        if (closingBrowser) await closingBrowser;
+        else if (browser)
             await browser.close().catch(() => { progress("Browser shutdown warning; completed attempt results retained."); });
     }
+    options.signal?.throwIfAborted();
     return results;
 }

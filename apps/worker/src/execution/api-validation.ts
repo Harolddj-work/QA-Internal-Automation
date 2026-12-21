@@ -164,8 +164,8 @@ export class TicketCaptureTracker {
     url?: string;
     value?: string;
     description?: string;
-    sourceStep?: string;
-    locator?: { value?: string; name?: string };
+    sourceStep?: string | undefined;
+    locator?: { value?: string; name?: string | undefined };
   }): void {
     const hint = `${action.description ?? ""} ${action.sourceStep ?? ""} ${action.locator?.value ?? ""} ${action.locator?.name ?? ""}`;
     if (action.type === "navigate" && typeof action.url === "string") {

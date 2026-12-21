@@ -54,7 +54,7 @@ function validateHandoff(prepared: PreparedWorkbook, pipeline: Pipeline, plans: 
             throw new Error("Instruction source context differs from pipeline; reconversion is required.");
     }
 }
-async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv, validation: WorkflowInput["validation"], evidenceSecrets: readonly string[]) {
+async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: InstructionCase[], report: Report, dir: string, snapshot: string, base: string, sourceSha256: string, progress: (message: string) => void, env: NodeJS.ProcessEnv, validation: WorkflowInput["validation"], evidenceSecrets: readonly string[], signal?: AbortSignal) {
     validateHandoff(prepared, pipeline, plans, report); // No browser actions before all row checks pass.
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
@@ -64,7 +64,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         const submission = parseTestData(item.testData).find(({ key }) => key.toLowerCase() === "submission case");
         if (submission) ticketSubmissionCases.set(sourceKey(item), submission.value);
     }
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, ...validation, evidenceSecrets };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, ...validation, evidenceSecrets, ...(signal ? { signal } : {}) };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -75,6 +75,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         totalCases: plans.length,
     });
     const executed = await runBrowserCases(plans, runnerOptions, progress);
+    signal?.throwIfAborted();
     const runMap = indexBySource(executed);
     const runMetadata = resolveTargetMetadata(env, [...runnerOptions.origins][0] ?? null);
     const results: CaseResult[] = prepared.cases.map(c => {
@@ -139,6 +140,7 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
             : undefined,
     );
     await embedScreenshots(prepared, results, screenshotDirectory);
+    signal?.throwIfAborted();
     maskWorkbookEvidence(prepared, evidenceSecrets);
     await saveWorkbook(prepared, output);
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
@@ -181,6 +183,7 @@ export interface WorkflowInput {
 
     progress?: (message: string) => void;
     evidenceSecrets?: readonly string[];
+    signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
     validation?: {
         caseValidation: ReadonlyMap<string, QaCaseContent>;
@@ -194,6 +197,7 @@ export interface WorkflowInput {
 
 export async function runWorkflow(input: WorkflowInput) {
     const { original, env = process.env } = input;
+    (input.signal ?? input.validation?.signal)?.throwIfAborted();
     if (path.extname(original).toLowerCase() !== ".xlsx")
         throw new Error("Only .xlsx workbooks are supported.");
     const root = path.resolve(input.outputDir ?? "artifacts/workflow");
@@ -222,6 +226,8 @@ async function runPreparedWorkflow(
     snapshot: string, base: string, evidenceSecrets: readonly string[],
 ) {
     const { existing } = input;
+    const signal = input.signal ?? input.validation?.signal;
+    signal?.throwIfAborted();
     const progress = (message: string) => input.progress?.(redactEvidenceValue(message, evidenceSecrets));
     const sourceSha256 = await hash(snapshot);
     progress(`Run directory: ${dir}`);
@@ -269,7 +275,7 @@ async function runPreparedWorkflow(
                 percent: 18,
                 totalCases: readyCount,
             });
-            const { convertPipelineData } = await import("../conversion/processors/conversion.processor.js");
+            const { convertPipelineData } = await import("../conversion/processors/conversion.processor.ts");
             const { writeConversionOutputs } = await import("../conversion/outputs/instruction.compiler.js");
             const converted = await convertPipelineData(conversionInput, (message) => {
                 progress(message);
@@ -288,7 +294,7 @@ async function runPreparedWorkflow(
                         currentTestCaseId: redactEvidenceValue(match[3] ?? "", evidenceSecrets),
                     });
                 }
-            });
+            }, undefined, undefined, signal ? { signal } : undefined);
             const outputs = await writeConversionOutputs(workDir, base, converted.instructions, converted.report);
             plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
             report = ReportSchema.parse(await readJson(outputs.reportFile));
@@ -324,5 +330,6 @@ async function runPreparedWorkflow(
         plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
-    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, validation, evidenceSecrets);
+    signal?.throwIfAborted();
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, validation, evidenceSecrets, signal);
 }

@@ -3,6 +3,7 @@ import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { getSupabaseServerConfig } from "@/config/env";
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { loadRunComparison } from "@/modules/automation/services/previous-qa-run";
+import { cancelExecutionRun } from "@/modules/automation/services/run-cancellation";
 import { failureCategories, isRecord } from "@/modules/reviews/services/qa-workflow";
 import {
   summarizeRunCertifications,
@@ -100,7 +101,9 @@ export async function POST(request: Request, { params }: Context) {
   if (!isValidUuid(runId)) return fail("Run not found.", 404);
   const body: unknown = await request.json().catch(() => null);
   if (!isRecord(body)) return fail("Invalid run action.", 400);
-  if (body.action === "2fa") {
+  if (body.action === "cancel") {
+    return cancelExecutionRun(auth.supabase, { target: runId });
+  } else if (body.action === "2fa") {
     if (typeof body.challengeId !== "string" || !isValidUuid(body.challengeId)) return fail("Invalid verification challenge.", 400);
     const code = typeof body.code === "string" ? body.code.trim() : "";
     if (body.cancel !== true && (!code || code.length > 64 || /[\r\n]/.test(code))) return fail("Enter a valid verification code.", 400);

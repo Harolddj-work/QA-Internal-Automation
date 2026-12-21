@@ -28,6 +28,7 @@ import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-require
 import { materializeZendeskStorageStateFile } from "@/modules/workbooks/services/zendesk-account-session";
 import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { runWorkerCommand } from "@/modules/automation/services/worker-command";
+import { isExecutionRunCancelled, watchRunCancellation } from "@/modules/automation/services/run-cancellation";
 import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
 import { requireWorkbookProject, safeWorkbookName } from "@/modules/workbooks/services/workbook-project";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
@@ -442,6 +443,7 @@ export async function POST(
       workbook_id: validatedWorkbookId,
       project_id: projectId,
       status: "RUNNING",
+      interaction_id: interactionId,
       started_at: startedAt,
       metadata: {
         sourceFileName: workbookName,
@@ -460,7 +462,20 @@ export async function POST(
     );
   }
 
+  const cancellation = watchRunCancellation(historyClient, runId);
+  const cancelFile = path.join(temporaryDirectory, "cancel-run");
+  let markerWrite: Promise<void> | undefined;
+  if (!IS_VERCEL) {
+    cancellation.signal.addEventListener("abort", () => {
+      markerWrite = writeFile(cancelFile, "", { mode: 0o600 }).catch(error => {
+        console.error("Unable to notify the workbook worker of cancellation.", error);
+      });
+    }, { once: true });
+  }
+  const uploadedArtifacts: string[] = [];
   try {
+    await cancellation.check();
+    cancellation.signal.throwIfAborted();
     const workbookBytes = new Uint8Array(
       await upload.arrayBuffer()
     );
@@ -516,11 +531,12 @@ export async function POST(
         outputDir: artifactRoot,
         progress: console.log,
         env: { ...process.env, ...workflowEnv },
+        signal: cancellation.signal,
       });
       resultsPath = workflow.executionResults;
       outputWorkbookPath = workflow.outputWorkbook;
     } else {
-      await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], workflowEnv);
+      await runWorkerCommand("workflow", ["run", workbookPath, artifactRoot], { ...workflowEnv, QA_RUN_CANCEL_FILE: cancelFile });
       const runDirectory = await findWorkflowRunDirectory(auth.user.id, runId);
       if (!runDirectory) {
         throw new Error("The workflow did not produce exactly one result directory.");
@@ -530,6 +546,7 @@ export async function POST(
       outputWorkbookPath = path.join(runDirectory, `${baseName}.results.xlsx`);
     }
 
+    cancellation.signal.throwIfAborted();
     const executionResults: unknown = JSON.parse(
       await readFile(resultsPath, "utf8")
     );
@@ -576,11 +593,14 @@ export async function POST(
         );
       }
 
+      uploadedArtifacts.push(storagePath);
+      cancellation.signal.throwIfAborted();
+      const resultsStoragePath = `${auth.user.id}/${runId}/execution-results.json`;
       const { error: resultsUploadError } =
         await auth.supabase.storage
           .from(ARTIFACT_BUCKET)
           .upload(
-            `${auth.user.id}/${runId}/execution-results.json`,
+            resultsStoragePath,
             await readFile(resultsPath),
             {
               contentType: "application/json",
@@ -593,6 +613,7 @@ export async function POST(
           `Failed to upload execution results: ${resultsUploadError.message}`
         );
       }
+      uploadedArtifacts.push(resultsStoragePath);
     }
 
     const passedCases = Number(
@@ -613,6 +634,7 @@ export async function POST(
 
     const totalCases = executionResults.cases.length;
 
+    cancellation.signal.throwIfAborted();
     const { data: updated, error: updateRunError } = await historyClient
       .from("execution_runs")
       .update({
@@ -632,6 +654,7 @@ export async function POST(
       .eq("id", runId)
       .eq("user_id", auth.user.id)
       .eq("project_id", projectId)
+      .eq("status", "RUNNING")
       .select("id")
       .maybeSingle();
     if (updateRunError || !updated) {
@@ -651,6 +674,13 @@ export async function POST(
       workbookUrl: `/api/automation/${runId}/workbook`,
     });
   } catch (error) {
+    if (cancellation.signal.aborted || await isExecutionRunCancelled(historyClient, runId)) {
+      if (uploadedArtifacts.length) {
+        await historyClient.storage.from(ARTIFACT_BUCKET).remove(uploadedArtifacts).catch(() => undefined);
+      }
+      await rm(artifactRoot, { recursive: true, force: true }).catch(console.error);
+      return Response.json({ error: "Run cancelled." }, { status: 409 });
+    }
     console.error("Workbook automation failed:", error);
     const { error: historyError } = await historyClient
       .from("execution_runs")
@@ -660,7 +690,8 @@ export async function POST(
       })
       .eq("id", runId)
       .eq("user_id", auth.user.id)
-      .eq("project_id", projectId);
+      .eq("project_id", projectId)
+      .eq("status", "RUNNING");
     if (historyError) {
       console.error("Unable to mark execution run as failed.", historyError.code);
     }
@@ -673,6 +704,8 @@ export async function POST(
       { status: 500 }
     );
   } finally {
+    cancellation.stop();
+    await markerWrite;
     if (interactionId) {
       unregisterAutomationInteraction(interactionId);
     }

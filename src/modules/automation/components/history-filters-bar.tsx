@@ -92,6 +92,7 @@ export function HistoryFiltersBar({
                 <SelectItem value="RUNNING">Running</SelectItem>
                 <SelectItem value="COMPLETED">Completed</SelectItem>
                 <SelectItem value="FAILED">Failed</SelectItem>
+                <SelectItem value="CANCELLED">Cancelled</SelectItem>
               </SelectContent>
             </Select>
           </div>

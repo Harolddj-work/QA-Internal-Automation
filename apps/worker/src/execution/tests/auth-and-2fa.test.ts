@@ -312,6 +312,28 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     }
   });
 
+  it("clears a pending 2FA challenge when the run is cancelled", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-2fa-run-cancel-"));
+    const controller = new AbortController();
+    try {
+      await assert.rejects(requestTwoFactorCode({
+        interactionDirectory: dir,
+        timeoutMs: 5000,
+        testCaseId: "TC-2FA-4",
+        sourceSheet: "Login",
+        sourceRow: 6,
+        attempt: 1,
+        pageUrl: "https://example.test/two_factor",
+        prompt: "Enter 2FA code",
+        signal: controller.signal,
+        progress: () => controller.abort(new Error("Run cancelled.")),
+      }), /Run cancelled/);
+      assert.deepEqual(await fs.readdir(dir), []);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("extracts ticket IDs from Zendesk URLs and applies guardrails when API is not set up", async () => {
     assert.equal(
       extractTicketIdFromUrl("https://harayabank.zendesk.com/hc/en-us/requests/1072639"),

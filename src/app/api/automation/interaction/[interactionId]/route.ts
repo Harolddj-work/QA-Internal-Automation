@@ -1,5 +1,6 @@
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
+import { cancelExecutionRun } from "@/modules/automation/services/run-cancellation";
 import {
   readInteractionChallenge,
   submitInteractionResponse,
@@ -63,6 +64,9 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   }
 
   const record = body as Record<string, unknown>;
+  if (record.action === "cancel-run") {
+    return cancelExecutionRun(auth.supabase, { interaction: interactionId });
+  }
   const challengeId = typeof record.challengeId === "string" ? record.challengeId : "";
   const code = typeof record.code === "string" ? record.code : undefined;
   const cancelled = record.cancel === true || record.cancelled === true;

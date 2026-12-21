@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { access } from "node:fs/promises";
 import { runWorkflow, writeback } from "./workflow.js";
 async function main(): Promise<void> {
     const [command, original, ...args] = process.argv.slice(2);
@@ -7,8 +8,21 @@ async function main(): Promise<void> {
         return;
     }
     if (command === "run" && original && args.length <= 1) {
-        const result = await runWorkflow({ original, ...(args[0] ? { outputDir: args[0] } : {}), progress: console.log });
-        console.log(JSON.stringify(result, null, 2));
+        const controller = new AbortController();
+        const cancelFile = process.env.QA_RUN_CANCEL_FILE;
+        const checkCancellation = async () => {
+            if (cancelFile && await access(cancelFile).then(() => true, () => false)) {
+                controller.abort(new Error("Run cancelled."));
+            }
+        };
+        const timer = cancelFile ? setInterval(() => { void checkCancellation(); }, 500) : undefined;
+        try {
+            await checkCancellation();
+            const result = await runWorkflow({ original, ...(args[0] ? { outputDir: args[0] } : {}), progress: console.log, signal: controller.signal });
+            console.log(JSON.stringify(result, null, 2));
+        } finally {
+            clearInterval(timer);
+        }
         return;
     }
     if (command === "execute" && original && args.length >= 3 && args.length <= 4) {

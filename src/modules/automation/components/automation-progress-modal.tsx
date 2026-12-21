@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "@/shared/components/ui/dialog";
 import { Progress } from "@/shared/components/ui/progress";
+import { CancelRunButton } from "@/modules/automation/components/cancel-run-button";
 import type {
   AutomationProgressPhase,
   AutomationProgressSnapshot,
@@ -34,6 +35,8 @@ export interface AutomationProgressModalProps {
   fileName: string | null;
   progress: AutomationProgressSnapshot | null;
   totalCasesOverride?: number;
+  interactionId: string;
+  onCancelled: () => void;
   /**
    * When true (e.g. while a 2FA challenge modal is active), hide the panel
    * visually without unmounting it so elapsed time, logs, and panel mode
@@ -80,6 +83,8 @@ export function AutomationProgressModal({
   fileName,
   progress,
   totalCasesOverride,
+  interactionId,
+  onCancelled,
   suspended = false,
 }: AutomationProgressModalProps) {
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
@@ -350,6 +355,9 @@ export function AutomationProgressModal({
               </ul>
             ) : null}
           </div>
+        </div>
+        <div className="flex justify-end border-t border-[var(--border-subtle)] px-4 py-3">
+          <CancelRunButton target={{ interactionId }} onCancelled={onCancelled} />
         </div>
       </aside>
 

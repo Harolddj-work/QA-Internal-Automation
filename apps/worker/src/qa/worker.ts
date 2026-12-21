@@ -82,7 +82,10 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         heartbeat = syncInteraction(db, job, interaction, secret, publish).then(() => {
             if (publish) lastSync = Date.now();
         }).catch(() => {
-            if (!lastSync || Date.now() - lastSync > 45_000) controller.abort();
+            return db.from("execution_runs").select("status").eq("id", job.runId).maybeSingle().then(({ data }) => {
+                if (data?.status === "CANCELLED") controller.abort(new Error("Run cancelled."));
+                else if (!lastSync || Date.now() - lastSync > 45_000) controller.abort();
+            });
         }).finally(() => { heartbeat = undefined; });
     };
     const timer = setInterval(sync, 800);
@@ -135,6 +138,7 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         if (cases.length !== job.selection.length || new Set(cases.map(item => item.caseId)).size !== cases.length) throw new Error("Result rows do not match the case selection.");
         const counts = Object.fromEntries(outcomeStatuses.map(status => [status, cases.filter(item => item.status === status).length]));
         const upload = async (name: string, file: string, contentType: string) => {
+            controller.signal.throwIfAborted();
             const objectKey = `${artifactPrefix}/${name}`;
             const { error } = await db.storage.from(bucket).upload(objectKey, await fs.readFile(file), { contentType, upsert: false });
             if (error) throw new Error("Unable to store QA evidence.");
@@ -146,6 +150,7 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
                 await upload(shot.filename, path.join(path.dirname(output.executionResults), "screenshots", shot.filename), "image/png");
             }
         }
+        controller.signal.throwIfAborted();
         const { error, data } = await db.rpc("qa_finish_job", { job: job.runId, token: job.lease,
             outcome: {
                 counts,
@@ -161,7 +166,12 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         // A network failure may occur after the commit. Confirm ownership before removing artifacts.
         const problem = error instanceof ProjectEnvironmentError ? error.message : `The worker could not ${stage}.`;
         const response = await db.rpc("qa_finish_job", { job: job.runId, token: job.lease, outcome: null, artifact: null, problem });
-        if (!response.error && response.data === true && uploaded.length) await db.storage.from(bucket).remove(uploaded);
+        if (uploaded.length) {
+            const run = await db.from("execution_runs").select("status").eq("id", job.runId).maybeSingle();
+            if ((!response.error && response.data === true) || run.data?.status === "CANCELLED") {
+                await db.storage.from(bucket).remove(uploaded);
+            }
+        }
     } finally {
         clearInterval(timer);
         await heartbeat;

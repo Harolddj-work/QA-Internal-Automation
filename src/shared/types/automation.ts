@@ -8,7 +8,7 @@
 
 export type TestOutcome = "PASS" | "FAIL" | "FLAKY" | "CANNOT_RUN";
 
-export type RunStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+export type RunStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type ExecutionMode = "simulated" | "playwright-worker";
 
