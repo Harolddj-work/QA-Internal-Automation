@@ -2219,56 +2219,25 @@ export function QaCaseLibrary({
                     )}
                   </TableCell>
 
-                      const menuItems: ActionMenuItem[] = [
-                        {
-                          id: "preview",
-                          label: "Preview",
-                          icon: <Eye className="h-3.5 w-3.5" />,
-                          onSelect: () => setPreviewCase(item),
-                        },
-                        ...(canEdit && !item.retired
-                          ? [{ id: "edit", label: "Edit", icon: <Pencil className="h-3.5 w-3.5" />, disabled: isBusy, onSelect: () => setEditor(item) }]
-                          : []),
-                        {
-                          id: "history",
-                          label: "History",
-                          icon: <History className="h-3.5 w-3.5" />,
-                          href: `/projects/${projectId}/cases/${item.id}`,
-                        },
-                        ...(canEdit && !item.retired
-                          ? [{
-                              id: "retire",
-                              label: "Retire",
-                              icon: <Archive className="h-3.5 w-3.5" />,
-                              disabled: isBusy,
-                              onSelect: () => { setError(""); setRetirement(item); },
-                            }]
-                          : []),
-                        ...(canEdit
-                          ? [{
-                              id: "delete",
-                              label: "Delete",
-                              icon: <Trash2 className="h-3.5 w-3.5" />,
-                              disabled: isBusy,
-                              destructive: true,
-                              onSelect: () => { setError(""); setDeleteConfirmText(""); setDeletionTarget(item); },
-                            }]
-                          : []),
-                      ];
-
-                      return (
-                        <div className="flex items-center gap-2">
-                          {canRunCase ? (
-                            <Button size="sm" variant="secondary" disabled={isBusy} title={`Run ${item.case_key}`} onClick={() => startRun({ selected: [item.id], label: `${item.case_key} — ${item.content.title}`, initiator: "single" })}>
-                              {isInActiveRun ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
-                              {isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run"}
-                            </Button>
-                          ) : canPrepareCase ? (
-                            <Button size="sm" variant="outline" disabled={isBusy} title={`Prepare ${item.case_key}`} onClick={() => void submit({ action: "prepare", selected: [item.id] }, "")}>
-                              <WandSparkles className="h-3 w-3" aria-hidden="true" /> Prepare
-                            </Button>
-                          ) : canEdit && item.retired ? (
-                            <Button size="sm" variant="outline" disabled={isBusy} onClick={() => void submit({ action: "restore", id: item.id }, "Case restored.")}>Restore</Button>
+                  {/* Actions */}
+                  <TableCell className="whitespace-nowrap text-right align-middle">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {canRunCase ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={isBusy}
+                          title={`Run ${item.case_key}`}
+                          onClick={() =>
+                            startRun({
+                              selected: [item.id],
+                              label: `${item.case_key} — ${item.content.title}`,
+                              initiator: "single",
+                            })
+                          }
+                        >
+                          {isInActiveRun ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           ) : (
                             <Play className="h-3 w-3" aria-hidden="true" />
                           )}

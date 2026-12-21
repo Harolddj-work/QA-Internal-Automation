@@ -1387,8 +1387,6 @@ function ResultCase({
   onClassify?: ((value: string) => void) | undefined;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
-  const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
-  const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
   const passedAfterRetry =
     item.passedAfterRetry === true
     || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
@@ -1492,6 +1490,8 @@ function ResultCaseBody({
   borderedTop?: boolean;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
+  const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
+  const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
   const passedAfterRetry =
     item.passedAfterRetry === true
     || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
