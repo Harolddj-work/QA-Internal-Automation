@@ -15,6 +15,7 @@ import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, runAction, runA
 import {
     hasOAuthPlaceholder,
     isDirectZendeskApiCase,
+    isExplicitLoginUrl,
     isZendeskApiUrl,
     MissingZendeskAccountSessionError,
     MissingZendeskOAuthError,
@@ -237,12 +238,24 @@ export async function executeAttempt(
         context = await browser.newContext({ serviceWorkers: "block", ...(effectiveStorageState ? { storageState: effectiveStorageState } : {}) });
         await context.route("**/*", async (route) => {
             const request = route.request();
+            let isMainFrame = true;
+            try {
+                isMainFrame = request.frame().parentFrame() === null;
+            } catch {
+                isMainFrame = false;
+            }
             if (request.isNavigationRequest()) {
                 try {
                     assertApprovedUrl(request.url(), options.origins);
                 }
                 catch {
-                    blockedNavigation = true;
+                    const blockedOrigin = sanitizeOrigin(request.url()) ?? "unknown origin";
+                    if (isMainFrame) {
+                        blockedNavigation = true;
+                        logCollector.push("error", "runner", `Blocked unapproved main-frame navigation (${blockedOrigin}).`, activeStepIndex);
+                    } else {
+                        logCollector.push("warn", "runner", `Aborted unapproved background iframe navigation (${blockedOrigin}).`, activeStepIndex);
+                    }
                     await route.abort();
                     return;
                 }
@@ -257,7 +270,9 @@ export async function executeAttempt(
                         try {
                             assertApprovedUrl(new URL(location, request.url()).href, options.origins);
                         } catch {
-                            blockedNavigation = true;
+                            if (isMainFrame) {
+                                blockedNavigation = true;
+                            }
                             await route.abort();
                             return;
                         }
@@ -334,10 +349,57 @@ export async function executeAttempt(
                     if (!options.environmentLogin) throw new Error("An environment login is required for this step.");
                     usedEnvironmentLogin = true;
                 }
-                await runAction(page, action, options.origins, options.timeout, {
-                    zendeskOAuthToken: effectiveOAuthToken,
-                    ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
-                });
+                const urlBeforeAction = page.url();
+                const maybeHandleLiveTwoFactor = async () => {
+                    const detected = await detectLiveTwoFactorInput(page!);
+                    const signature = detected ? `${page!.url()}::${detected.selector}` : null;
+                    if (detected && signature && signature !== handledLiveTwoFactorSignature) {
+                        const code = await requestTwoFactorCode({
+                            interactionDirectory: options.interactionDirectory,
+                            timeoutMs: twoFactorTimeoutMs,
+                            testCaseId: item.testCaseId,
+                            sourceSheet: item.sourceSheet,
+                            sourceRow: item.sourceRow,
+                            attempt,
+                            pageUrl: validation ? new URL(page!.url()).origin : page!.url(),
+                            prompt: detected.promptHint
+                                ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
+                            progress,
+                        });
+                        suppliedTwoFactor = true;
+                        sensitiveValues.push(code);
+                        await fillAndSubmitDetectedTwoFactor(page!, detected, code, options.timeout);
+                        handledLiveTwoFactorSignature = signature;
+                        checkPage();
+                    }
+                };
+                try {
+                    await runAction(page, action, options.origins, options.timeout, {
+                        zendeskOAuthToken: effectiveOAuthToken,
+                        ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
+                    });
+                } catch (navError) {
+                    // During login/2FA flows, an in-flight auth redirect can interrupt an immediate
+                    // page.goto() with ERR_ABORTED / navigation interrupted. Wait for the redirect
+                    // (and any 2FA challenge) to settle, then retry the navigation once cleanly.
+                    const navMsg = navError instanceof Error ? navError.message : "";
+                    if (
+                        loginFlowDetected
+                        && action.type === "navigate"
+                        && /ERR_ABORTED|interrupted by another navigation/i.test(navMsg)
+                    ) {
+                        await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 5000) }).catch(() => undefined);
+                        await page.waitForTimeout(800).catch(() => undefined);
+                        checkPage();
+                        await maybeHandleLiveTwoFactor();
+                        await runAction(page, action, options.origins, options.timeout, {
+                            zendeskOAuthToken: effectiveOAuthToken,
+                            ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
+                        });
+                    } else {
+                        throw navError;
+                    }
+                }
                 checkPage();
                 if (action.type === "navigate" && isZendeskApiUrl(action.url)) {
                     const preText = await page.locator("pre").first().textContent({ timeout: 2000 }).catch(() => null);
@@ -359,8 +421,6 @@ export async function executeAttempt(
                         }
                     }
                 }
-                result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
-
                 const nextAction = item.actions[index + 1];
                 const nextIsExplicitTwoFactor = nextAction ? isExplicitTwoFactorAction(nextAction) : false;
                 if (
@@ -368,32 +428,29 @@ export async function executeAttempt(
                     && !nextIsExplicitTwoFactor
                     && (action.type === "click" || action.type === "press" || action.type === "navigate")
                 ) {
+                    const submittedFromLoginPage = (action.type === "click" || action.type === "press") && isExplicitLoginUrl(urlBeforeAction);
+                    if (submittedFromLoginPage) {
+                        // Wait for the login POST to redirect away from /access/normal (to either
+                        // a 2FA challenge or the authenticated app) before inspecting the DOM.
+                        await page
+                            .waitForURL((url) => url.toString() !== urlBeforeAction, { timeout: Math.min(options.timeout, 8000) })
+                            .catch(() => undefined);
+                    }
                     if (action.type === "click" || action.type === "press") {
                         await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 3000) }).catch(() => undefined);
                         await page.waitForTimeout(700).catch(() => undefined);
                     }
-                    const detected = await detectLiveTwoFactorInput(page);
-                    const signature = detected ? `${page.url()}::${detected.selector}` : null;
-                    if (detected && signature && signature !== handledLiveTwoFactorSignature) {
-                        const code = await requestTwoFactorCode({
-                            interactionDirectory: options.interactionDirectory,
-                            timeoutMs: twoFactorTimeoutMs,
-                            testCaseId: item.testCaseId,
-                            sourceSheet: item.sourceSheet,
-                            sourceRow: item.sourceRow,
-                            attempt,
-                            pageUrl: validation ? new URL(page.url()).origin : page.url(),
-                            prompt: detected.promptHint
-                                ?? "A 2FA verification prompt was detected during login. Enter the verification code to continue.",
-                            progress,
-                        });
-                        suppliedTwoFactor = true;
-                        sensitiveValues.push(code);
-                        await fillAndSubmitDetectedTwoFactor(page, detected, code, options.timeout);
-                        handledLiveTwoFactorSignature = signature;
+                    await maybeHandleLiveTwoFactor();
+                    if (submittedFromLoginPage && nextAction?.type === "navigate" && isExplicitLoginUrl(page.url())) {
+                        await page
+                            .waitForURL((url) => !isExplicitLoginUrl(url.toString()), { timeout: Math.min(options.timeout, 10000) })
+                            .catch(() => undefined);
+                        await page.waitForLoadState("domcontentloaded", { timeout: Math.min(options.timeout, 3000) }).catch(() => undefined);
                         checkPage();
+                        await maybeHandleLiveTwoFactor();
                     }
                 }
+                result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
             }
             catch (error) {
                 if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
@@ -435,7 +492,14 @@ export async function executeAttempt(
                         sensitiveValues,
                     })
                     : await runAssertion(page, assertion, options.assertionTimeout, options.captureText, validation ? {
-                        method: validation.assertionMethods[String(index + 1)] ?? validation.method,
+                        method: validation.assertionMethods[String(index + 1)]
+                            ?? (
+                                validation.method === "exact"
+                                && (assertion.type === "url" || assertion.type === "text")
+                                && assertion.match === "contains"
+                                    ? "contains"
+                                    : validation.method
+                            ),
                         sensitiveValues,
                         semantic: options.semantic,
                     } : undefined);

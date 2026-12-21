@@ -348,6 +348,8 @@ export async function fillAndSubmitDetectedTwoFactor(
     focusTarget = input;
   }
 
+  const urlBeforeSubmit = page.url();
+
   // Try clicking a visible verify/submit button; fall back to pressing Enter.
   const submitCandidates = [
     page.locator('button[type="submit"], input[type="submit"]').first(),
@@ -371,7 +373,11 @@ export async function fillAndSubmitDetectedTwoFactor(
     await focusTarget.press("Enter", { timeout });
   }
 
-  // Allow post-2FA navigation or state update to settle cleanly.
+  // Wait for the post-2FA redirect/navigation to complete before continuing so the
+  // next step (e.g. navigating to an authenticated URL) does not collide with it.
+  await page
+    .waitForURL((url) => url.toString() !== urlBeforeSubmit, { timeout: Math.min(timeout, 10000) })
+    .catch(() => undefined);
   await page.waitForLoadState("domcontentloaded", { timeout: Math.min(timeout, 5000) }).catch(() => undefined);
-  await sleep(300);
+  await sleep(500);
 }

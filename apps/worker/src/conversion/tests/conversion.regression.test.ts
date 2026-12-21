@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizePlannerOutput } from "../ai/planner.js";
-import { validatePlan } from "../validators/instruction.validator.js";
+import { normalizePlannerOutput } from "../ai/planner.ts";
+import { mapTestCaseDeterministically } from "../utils/deterministic.mapper.ts";
+import { validatePlan } from "../validators/instruction.validator.ts";
 import { InstructionCaseSchema } from "../schemas/instruction.schema.js";
 import { convertPipelineData } from "../processors/conversion.processor.js";
 
@@ -124,6 +125,92 @@ test("keeps Email browser workflows on the Playwright adapter", () => {
   const validation = validatePlan(plan, "The confirmation is displayed.", "Email");
   assert.deepEqual(validation.requiredAdapters, ["playwright"]);
   assert.equal(validation.status, "READY");
+});
+
+test("normalizes AI assertion operator alias and primitive/object external fields without failing strict schema", () => {
+  const plan = normalizePlannerOutput({
+    ...emptyPlannerFields,
+    actions: [{
+      type: "navigate",
+      url: "https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+      sourceStep: "1. Navigate to ticket",
+    }],
+    assertions: [
+      {
+        type: "url",
+        expected: "con-blinkcx1.zendesk.com/agent/tickets/1072639",
+        operator: "contains",
+        description: "URL contains ticket path",
+      },
+      {
+        type: "visible",
+        locator: { strategy: "text", value: "Haraya_Route_T1_Retail_Default" },
+        operator: "visible",
+        description: "Trigger name is visible",
+      },
+      {
+        type: "external",
+        target: "zendesk_api",
+        resource: "https://con-blinkcx1.zendesk.com/api/v2/triggers/18627468438031.json",
+        operator: "equals",
+        field: "active",
+        expected: true,
+        correlation: { ticketId: "1072639" },
+        description: "Trigger is active",
+      },
+    ],
+  }, "Web");
+
+  assert.equal(plan.assertions.length, 3);
+  assert.equal(plan.assertions[0]?.type === "url" ? plan.assertions[0].match : null, "contains");
+  assert.equal(plan.assertions[1]?.type, "visible");
+  assert.equal(plan.assertions[2]?.type === "external" ? plan.assertions[2].operation : null, "equals");
+  assert.equal(plan.assertions[2]?.type === "external" ? plan.assertions[2].expected : null, "true");
+  assert.equal(plan.assertions[2]?.type === "external" ? plan.assertions[2].correlation : null, '{"ticketId":"1072639"}');
+});
+
+test("maps UAT-EV-001 Zendesk Agent UI login + quoted URL contains + text visibility deterministically with zero AI fallback", () => {
+  const mapped = mapTestCaseDeterministically({
+    sourceSheet: "Event Logs & SLA",
+    sourceRow: 3,
+    testCaseId: "UAT-EV-001",
+    channel: "Web",
+    actorRole: "Agent",
+    testScenario: "Agent opens ticket 1072639 and verifies Event logs",
+    preCondition: "Agent account has access to con-blinkcx1.zendesk.com",
+    testData: [
+      "LOGIN_URL: https://con-blinkcx1.zendesk.com/access/normal",
+      "TICKET_UI_URL: https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+    ].join("\n"),
+    testSteps: [
+      "1. Navigate to https://con-blinkcx1.zendesk.com/access/normal",
+      '2. Enter "agent@example.com" into "Email" field',
+      '3. Enter "secret" into "Password" field',
+      '4. Click button "Sign in"',
+      "5. Navigate to https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+      '6. Click button "Events"',
+    ].join("\n"),
+    expectedOutput: [
+      'URL contains "con-blinkcx1.zendesk.com/agent/tickets/1072639"',
+      '"Haraya_Route_T1_Retail_Default" is visible',
+      '"HarayaBank_T1RetailSupport" is visible',
+    ].join("\n"),
+    originalStatus: "Not yet Started",
+    classification: "READY_FOR_PLANNING",
+    issues: [],
+  });
+
+  assert.equal(mapped.actions.length, 6);
+  assert.equal(mapped.assertions.length, 3);
+  assert.equal(mapped.unresolvedSteps.length, 0);
+  assert.equal(mapped.expectedOutputMapped, true);
+  assert.equal(mapped.clarificationQuestions.length, 0);
+  assert.equal((mapped.assertions[0] as { type: string; match: string; expected: string }).type, "url");
+  assert.equal((mapped.assertions[0] as { type: string; match: string; expected: string }).match, "contains");
+  assert.equal(
+    (mapped.assertions[0] as { type: string; match: string; expected: string }).expected,
+    "con-blinkcx1.zendesk.com/agent/tickets/1072639",
+  );
 });
 
 test("accepts CONVERSION_ERROR as a non-executable conversion status", () => {

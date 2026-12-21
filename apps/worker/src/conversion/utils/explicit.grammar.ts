@@ -342,6 +342,7 @@ const PAGE_IDENTITY = /^(?:the\s+)?([A-Za-z][\w &'-]*?)\s+page\s+(?:is|gets|shou
 const REMAINS_ON = /^(?:the\s+)?(?:browser|user|page|app(?:lication)?)?\s*(?:remains|stays|is still|continues)\s+on\s+(?:the\s+)?([A-Za-z][\w &'-]*?)\s+page$/i;
 const NAVIGATES = /^(?:the\s+)?(?:browser|user|page|app(?:lication)?)?\s*(?:navigates|is redirected|redirects|is taken|goes)\s+to\s+(https?:\/\/[^\s,;]+?)[.,;]?$/i;
 const URL_IS = /^(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+(?:is|equals|contains|should be|becomes)\s+(https?:\/\/[^\s,;]+?)[.,;]?$/i;
+const URL_CONTAINS = /^(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+contains\s+(?:["“']([^"”'\s,;]+)["”']|([^\s,;]+?))[.,;]?$/i;
 
 function splitSentences(value: string): string[] {
   return value
@@ -446,10 +447,16 @@ function classifyClause(
   const text = clause.replace(/^(?:then|also)\s+/i, "").trim();
 
   // 1) URL claims
-  let match = text.match(NAVIGATES) ?? text.match(URL_IS);
-  if (match?.[1]) {
+  let match = text.match(NAVIGATES) ?? text.match(URL_IS) ?? text.match(URL_CONTAINS);
+  const matchedUrl = match?.[1] ?? match?.[2];
+  if (matchedUrl) {
+    const urlPlaceholder = findPlaceholder(matchedUrl);
+    if (urlPlaceholder) {
+      return { kind: "BLOCKED", question: `Expected Output contains an unfilled placeholder ("${urlPlaceholder}") in "${text}". What exact value or condition should be verified?` };
+    }
+    const isExact = /\b(?:url|address)\s+(?:is|equals|should be|becomes)\b/i.test(text);
     return { kind: "ASSERT", subject: [], notes: [], assertions: [{
-      type: "url", expected: match[1], match: "contains",
+      type: "url", expected: matchedUrl, match: isExact ? "exact" : "contains",
       description: "Verify the current URL against the explicitly stated expected URL.",
     }] };
   }
@@ -656,6 +663,7 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   // XPath check (e.g. https://*.zendesk.com or //pre[contains(.,'"ticket"')])
   // does not falsely bail out of deterministic browser assertions.
   const proseWithoutUrlsOrXpath = expected
+    .replace(/(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+(?:is|equals|contains|should be|becomes)\s+["“']?\S+["”']?/gi, " ")
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\(?\/\/[^\s]+/g, " ");
   if (/\b(ticket|zendesk|cognigy|protected|lookup|backend|handover|hand.?off|transfer|reference number|assistance number|representative)\b/i.test(proseWithoutUrlsOrXpath)) {

@@ -89,6 +89,28 @@ describe("Zendesk OAuth & 2FA Execution Helpers", () => {
     assert.equal(isDirectZendeskApiCase(agentCase), false);
     assert.equal(requiresZendeskAccountSession(agentCase), true);
 
+    const explicitLoginAgentCase = {
+      actions: [
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/access/normal",
+          description: "Open Zendesk login page",
+        },
+        {
+          type: "fill",
+          description: "Fill Password field",
+          sourceStep: '3. Enter "secret" into "Password" field',
+        },
+        {
+          type: "navigate",
+          url: "https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+          description: "Open ticket after explicit login",
+        },
+      ],
+    };
+    assert.equal(isDirectZendeskApiCase(explicitLoginAgentCase), false);
+    assert.equal(requiresZendeskAccountSession(explicitLoginAgentCase), false);
+
     assert.equal(isTransientError(new MissingZendeskAccountSessionError()), false);
   });
 

@@ -116,15 +116,48 @@ export function isDirectZendeskApiCase(item: ApiCaseClassificationInput): boolea
   return true;
 }
 
+const LOGIN_PATH_PATTERN = /\/(?:access\/(?:normal|login|unauthenticated|two_factor)|auth\/v2\/login|verification\/|login|signin|sign-in)(?:\/|$|\?)/i;
+
+export function isExplicitLoginUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return LOGIN_PATH_PATTERN.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true if the test case itself explicitly logs in (starts on a login URL
+ * such as `/access/normal` or `/login`, or fills a password field). Such cases
+ * must run in a fresh unauthenticated browser context so an existing saved session
+ * does not redirect past the login form.
+ */
+export function isExplicitLoginCase(item: ApiCaseClassificationInput): boolean {
+  const firstAction = item.actions[0];
+  if (firstAction?.type === "navigate" && typeof firstAction.url === "string" && isExplicitLoginUrl(firstAction.url)) {
+    return true;
+  }
+  return item.actions.some((action) => {
+    if (action.type !== "fill") return false;
+    const hint = `${action.description ?? ""} ${action.sourceStep ?? ""}`;
+    return /\b(?:password|passwd|pwd)\b|#user_password/i.test(hint);
+  });
+}
+
 /**
  * Returns true if the test case should load the QA user's logged-in Zendesk
  * account browser session (`storageState`): either a direct Zendesk API call
- * or an Agent workspace (`/agent/...`) case. Public Help Center forms (`/hc/...`)
- * stay in a fresh anonymous context so end-user fields remain visible.
+ * or an Agent workspace (`/agent/...`) case that does NOT perform its own login.
+ * Public Help Center forms (`/hc/...`) and explicit login flows stay in a fresh
+ * anonymous context.
  */
 export function requiresZendeskAccountSession(item: ApiCaseClassificationInput): boolean {
   if (isDirectZendeskApiCase(item)) {
     return true;
+  }
+  if (isExplicitLoginCase(item)) {
+    return false;
   }
   return item.actions.some(
     (action) => action.type === "navigate" && typeof action.url === "string" && isZendeskAgentUrl(action.url),
