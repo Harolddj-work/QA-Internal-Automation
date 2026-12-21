@@ -10,11 +10,13 @@ import {
 import type { QaResultCase, QaRun } from "../../reviews/services/qa-workflow.ts";
 import type { QaRunCertificationRecord } from "../../reviews/services/run-certification.ts";
 import type { RunComparison } from "./run-comparison.ts";
+import type { ConversationTurnResult } from "../../../../apps/worker/src/execution/results.ts";
 
 export const RUN_REPORT_SHEET_NAMES = {
   summary: "Run Summary",
   results: "Test Results",
   details: "Execution Details",
+  turns: "Conversation Turn Log",
   comparison: "Run Comparison",
 } as const;
 
@@ -37,13 +39,18 @@ export interface RunReportAttemptRow {
   status: string;
   actions: string[];
   assertions: Array<{
+    status: string;
     detail: string;
     method?: string;
+    score?: number;
     expected?: string;
     observed?: string;
+    explanation?: string;
+    matchedAnswer?: string;
   }>;
   errors: string[];
   screenshotCount: number;
+  turns?: ConversationTurnResult[];
 }
 
 export interface RunReportCaseRow {
@@ -55,6 +62,7 @@ export interface RunReportCaseRow {
   statusLabel: string;
   classification: string;
   matchingMethod: string;
+  plainLanguageSummary: string;
   channel: string;
   actorRole: string;
   testData: string;
@@ -322,6 +330,87 @@ export function formatRunReportFileName(
   return `${prefix}_${shortId}.${extension}`;
 }
 
+/**
+ * Builds a concise plain-language summary of why a test case failed, errored, or needs review,
+ * so QA can understand the outcome immediately without reading raw Playwright action logs (AIV-01).
+ */
+export function buildPlainLanguageCaseSummary(item: {
+  status: OutcomeStatus;
+  remarks?: string;
+  attempts?: readonly {
+    status?: string;
+    failureReason?: string;
+    turns?: readonly ConversationTurnResult[];
+    assertions?: readonly {
+      status?: string;
+      detail?: string;
+      validation?: {
+        method?: string;
+        score?: number;
+        explanation?: string;
+      };
+    }[];
+    errors?: readonly string[];
+  }[];
+}): string {
+  if (item.status === "PASS") {
+    const lastAttempt = item.attempts?.at(-1);
+    if (lastAttempt?.turns?.length) {
+      return `All ${lastAttempt.turns.length} conversation turn${lastAttempt.turns.length === 1 ? "" : "s"} passed.`;
+    }
+    return "All configured checks passed.";
+  }
+  if (item.status === "SKIPPED") {
+    return sanitizeText(item.remarks) || "Case was skipped.";
+  }
+
+  const nonPassingAttempts = [...(item.attempts ?? [])]
+    .reverse()
+    .filter((attempt) => attempt.status !== "PASS");
+  const decisiveAttempt = nonPassingAttempts[0] ?? item.attempts?.at(-1);
+  const turnAttempt =
+    nonPassingAttempts.find((attempt) => attempt.turns && attempt.turns.length > 0)
+    ?? [...(item.attempts ?? [])].reverse().find((attempt) => attempt.turns && attempt.turns.length > 0);
+
+  if (turnAttempt?.turns?.length) {
+    const problemTurn =
+      turnAttempt.turns.find((turn) => turn.status === "ERROR")
+      ?? turnAttempt.turns.find((turn) => turn.status === "FAIL")
+      ?? turnAttempt.turns.find((turn) => turn.status === "REVIEW");
+    if (problemTurn) {
+      const scoreText = problemTurn.score !== undefined ? ` (${problemTurn.score}%)` : "";
+      const outcomeWord =
+        problemTurn.status === "REVIEW"
+          ? "needs manual review"
+          : problemTurn.status === "ERROR"
+            ? "hit an execution error"
+            : "failed";
+      return `Turn ${problemTurn.number} ${outcomeWord} [${problemTurn.method}${scoreText}]: ${sanitizeText(problemTurn.explanation)}`;
+    }
+  }
+
+  const failingAssertion = decisiveAttempt?.assertions?.find((assertion) => assertion.status !== "PASS");
+  if (failingAssertion?.validation?.explanation) {
+    const methodPart = failingAssertion.validation.method
+      ? `[${failingAssertion.validation.method}${failingAssertion.validation.score !== undefined ? ` · ${failingAssertion.validation.score}%` : ""}] `
+      : "";
+    return `${methodPart}${sanitizeText(failingAssertion.validation.explanation)}`;
+  }
+
+  if (decisiveAttempt?.failureReason?.trim()) {
+    return sanitizeText(decisiveAttempt.failureReason);
+  }
+  if (decisiveAttempt?.errors?.length) {
+    return sanitizeText(decisiveAttempt.errors[0]);
+  }
+  if (item.remarks?.trim()) {
+    return sanitizeText(item.remarks);
+  }
+  return item.status === "BLOCKED"
+    ? "This case requires clarification or manual review before passing."
+    : "This case did not pass; review the check details below.";
+}
+
 export function buildRunReportModel(input: BuildRunReportInput): RunReportModel {
   const snapshotByCaseId = new Map(
     input.selection.map((item) => [item.caseId, item.content]),
@@ -335,16 +424,30 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
       status: attempt.status,
       actions: (attempt.actions ?? []).map((action) => sanitizeText(action.detail)),
       assertions: (attempt.assertions ?? []).map((assertion) => ({
+        status: assertion.status,
         detail: sanitizeText(assertion.detail),
         ...(assertion.validation
           ? {
               method: assertion.validation.method,
+              ...(assertion.validation.score !== undefined ? { score: assertion.validation.score } : {}),
               expected: sanitizeText(assertion.validation.expected),
               observed: sanitizeText(assertion.validation.observed),
+              explanation: sanitizeText(assertion.validation.explanation),
+              ...(assertion.validation.matchedAnswer
+                ? { matchedAnswer: sanitizeText(assertion.validation.matchedAnswer) }
+                : {}),
             }
           : {}),
       })),
       errors: (attempt.errors ?? []).map((entry) => sanitizeText(entry)),
+      ...(attempt.turns?.length ? { turns: attempt.turns.map((turn) => ({
+        ...turn,
+        input: sanitizeText(turn.input),
+        expected: turn.expected.map(sanitizeText),
+        actual: turn.actual === null ? null : sanitizeText(turn.actual),
+        explanation: sanitizeText(turn.explanation),
+        ...(turn.matchedAnswer ? { matchedAnswer: sanitizeText(turn.matchedAnswer) } : {}),
+      })) } : {}),
       screenshotCount: screenshots.filter((shot) => shot.attempt === attempt.attempt)
         .length,
     }));
@@ -358,6 +461,7 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
       statusLabel: outcomeLabels[item.status] ?? item.status,
       classification: input.classifications[item.caseId]?.trim() || "",
       matchingMethod: content?.method ?? "",
+      plainLanguageSummary: buildPlainLanguageCaseSummary(item),
       channel: sanitizeText(content?.channel),
       actorRole: sanitizeText(content?.actorRole),
       testData: sanitizeText(content?.testData),

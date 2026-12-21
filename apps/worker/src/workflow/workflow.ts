@@ -13,6 +13,7 @@ import { evaluateEvidenceCoverage, redactEvidenceValue, resolveTargetMetadata } 
 import { screenshotMaskCategories } from "../execution/screenshots.js";
 import { writeWorkflowProgress } from "./progress.js";
 import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
+import { resolveBrowserConversation } from "../qa/conversation-fields.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
 import type { EnvironmentLogin } from "../qa/project-environment.ts";
 const ReportSchema = z.object({ contractVersion: z.literal(4), sourceFile: z.string().nullable().optional(), sourceProcessedAt: z.string().nullable().optional(), cases: z.array(z.object({ sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), testCaseId: z.string().min(1), status: z.enum(["READY", "NEEDS_CLARIFICATION", "UNSUPPORTED", "INVALID", "CONVERSION_ERROR"]), issues: z.array(z.string()).optional(), clarificationQuestions: z.array(z.string()).optional() })) });
@@ -181,6 +182,7 @@ export interface WorkflowInput {
         signal?: AbortSignal;
         environmentLogin?: EnvironmentLogin;
         managedEnvironment?: boolean;
+        conversationOrigins?: ReadonlySet<string>;
     };
 }
 
@@ -227,11 +229,31 @@ async function runPreparedWorkflow(
     let pipeline: Pipeline;
     let plans: InstructionCase[] = [];
     let report: Report;
+    let validation = input.validation;
     if (!existing) {
         const summary = await processWorkbook(snapshot, path.join(workDir, `${base}.pipeline.xlsx`));
         await writeJson(path.join(workDir, `${base}.pipeline.json`), summary);
         pipeline = PipelineInputSchema.parse(summary);
-        const conversionInput = input.validation ? { ...summary, cases: summary.cases.filter(item => !input.validation?.caseValidation.get(item.testCaseId)?.skipReason) } : summary;
+        const chatErrors = new Map<string, string>();
+        if (validation) {
+            const caseValidation = new Map(validation.caseValidation);
+            for (const [id, content] of caseValidation) {
+                if (content.skipReason?.trim()) continue;
+                try {
+                    const conversation = resolveBrowserConversation(content, env.QA_CHAT_SELECTORS_BY_ORIGIN);
+                    if (conversation?.url.startsWith("{{BASE_URL}}")) throw new Error("Select a project environment to resolve the Chat URL.");
+                    if (conversation) caseValidation.set(id, { ...content, conversation });
+                } catch (error) {
+                    if (!(error instanceof Error)) throw error;
+                    chatErrors.set(id, error.message);
+                }
+            }
+            validation = { ...validation, caseValidation };
+        }
+        const conversionInput = { ...summary, cases: summary.cases.filter(item => {
+            const content = validation?.caseValidation.get(item.testCaseId);
+            return !content?.skipReason && !content?.conversation && !chatErrors.has(item.testCaseId);
+        }) };
         const readyCount = conversionInput.cases.filter(c => c.classification === "READY_FOR_PLANNING").length;
         if (readyCount > 0) {
             await writeWorkflowProgress(interactionDirectory, {
@@ -268,11 +290,33 @@ async function runPreparedWorkflow(
         else {
             report = { contractVersion: 4, cases: [] };
         }
+        for (const row of pipeline.cases) {
+            if (row.classification !== "READY_FOR_PLANNING") continue;
+            const { sourceSheet, sourceRow, testCaseId } = row;
+            const error = chatErrors.get(testCaseId);
+            if (error) {
+                report.cases.push({ sourceSheet, sourceRow, testCaseId, status: "NEEDS_CLARIFICATION", issues: [error] });
+                continue;
+            }
+            const content = validation?.caseValidation.get(testCaseId);
+            if (!content?.conversation || content.skipReason) continue;
+            const sourceTestSteps = row.testSteps ?? "";
+            plans.push({
+                sourceSheet, sourceRow, testCaseId, sourceTestSteps,
+                scenario: row.testScenario ?? null, preCondition: row.preCondition ?? null,
+                channel: row.channel ?? null, actorRole: row.actorRole ?? null,
+                status: "READY", executionProfile: { mode: "browser", conversationTransport: null },
+                actions: [{ type: "navigate", url: content.conversation.url, description: "Open the chat page", sourceStep: sourceTestSteps, mappingSource: "DETERMINISTIC" }],
+                assertions: [], verificationRequirements: [], unmappableSteps: [], clarificationQuestions: [], notes: [],
+                defaultAssertionApplied: false, requiredAdapters: ["playwright"],
+            });
+            report.cases.push({ sourceSheet, sourceRow, testCaseId, status: "READY" });
+        }
     }
     else {
         pipeline = PipelineInputSchema.parse(await readJson(path.resolve(existing.pipeline)));
         plans = PlaywrightInstructionFileSchema.parse(await readJson(path.resolve(existing.instructions))).testCases;
         report = ReportSchema.parse(await readJson(path.resolve(existing.report)));
     }
-    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, input.validation, evidenceSecrets);
+    return finish(prepared, pipeline, plans, report, dir, snapshot, base, sourceSha256, progress, env, validation, evidenceSecrets);
 }

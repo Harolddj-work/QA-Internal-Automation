@@ -12,6 +12,7 @@ import {
   formatReportTimestampUtc,
   type RunReportModel,
 } from "@/modules/automation/services/run-report";
+import { conversationTurnLabels } from "../../../../apps/worker/src/qa/contracts";
 
 export function QaRunPrintReport({
   report,
@@ -25,6 +26,10 @@ export function QaRunPrintReport({
   );
   const hasApiValidationCases = report.cases.some(
     (item) => item.apiValidation?.enabled,
+  );
+  const conversationCases = report.cases.filter((item) =>
+    item.attempts.some((attempt) => attempt.turns && attempt.turns.length > 0),
+  );
   );
   const hasSuiteChain = report.suite.some(
     (item) => item.runId !== report.runId,
@@ -240,16 +245,17 @@ export function QaRunPrintReport({
         <table className="qa-cert-cases-table">
           <thead>
             <tr>
-              <th style={{ width: "13%" }}>Case ID</th>
-              <th style={{ width: hasApiValidationCases ? "22%" : "28%" }}>Test Case</th>
-              <th style={{ width: "7%" }}>Ver</th>
-              <th style={{ width: "12%" }}>Outcome</th>
+              <th style={{ width: "11%" }}>Case ID</th>
+              <th style={{ width: "20%" }}>Test Case</th>
+              <th style={{ width: "6%" }}>Ver</th>
+              <th style={{ width: "10%" }}>Method</th>
+              <th style={{ width: "10%" }}>Outcome</th>
               {hasApiValidationCases && (
                 <th style={{ width: "14%" }}>API Validation (Beta)</th>
               )}
-              <th style={{ width: "7%" }}>Tries</th>
-              <th style={{ width: "11%" }}>Category</th>
-              <th style={{ width: hasApiValidationCases ? "14%" : "18%" }}>Summary / Remarks</th>
+              <th style={{ width: "6%" }}>Tries</th>
+              <th style={{ width: "10%" }}>Category</th>
+              <th style={{ width: hasApiValidationCases ? "13%" : "27%" }}>Plain-Language Summary</th>
             </tr>
           </thead>
           <tbody>
@@ -258,6 +264,7 @@ export function QaRunPrintReport({
                 <td className="qa-cert-case-id">{row.key}</td>
                 <td>{row.title}</td>
                 <td className="qa-cert-center">v{row.version}</td>
+                <td className="qa-cert-center">{row.matchingMethod || "—"}</td>
                 <td>
                   <span
                     className={cn(
@@ -287,13 +294,61 @@ export function QaRunPrintReport({
                       : "Unclassified")}
                 </td>
                 <td className="qa-cert-evidence">
-                  {row.remarks || row.actualResult || "—"}
+                  {row.plainLanguageSummary || row.remarks || row.actualResult || "—"}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </section>
+
+      {/* E2. Conversation Turn Log (AIV-01 & AIV-02) */}
+      {conversationCases.length > 0 ? (
+        <section className="qa-cert-section">
+          <h2 className="qa-cert-section-heading">
+            Conversation Turn Log ({conversationCases.length} case
+            {conversationCases.length === 1 ? "" : "s"})
+          </h2>
+          <table className="qa-cert-cases-table">
+            <thead>
+              <tr>
+                <th style={{ width: "10%" }}>Case</th>
+                <th style={{ width: "7%" }}>Turn</th>
+                <th style={{ width: "17%" }}>Input</th>
+                <th style={{ width: "18%" }}>Expected</th>
+                <th style={{ width: "18%" }}>Actual</th>
+                <th style={{ width: "10%" }}>Method</th>
+                <th style={{ width: "20%" }}>Result &amp; Explanation</th>
+              </tr>
+            </thead>
+            <tbody>
+              {conversationCases.flatMap((row) =>
+                row.attempts.flatMap((attempt) =>
+                  (attempt.turns ?? []).map((turn) => (
+                    <tr key={`${row.caseId}-a${attempt.attempt}-t${turn.number}`}>
+                      <td className="qa-cert-case-id">
+                        {row.key} (A{attempt.attempt})
+                      </td>
+                      <td className="qa-cert-center">#{turn.number}</td>
+                      <td>{turn.input}</td>
+                      <td>{turn.expected.join(" / ")}</td>
+                      <td>{turn.actual ?? "No reply captured"}</td>
+                      <td className="qa-cert-center">
+                        {turn.method}
+                        {turn.score !== undefined ? ` (${turn.score}%)` : ""}
+                      </td>
+                      <td className="qa-cert-evidence">
+                        <strong>{conversationTurnLabels[turn.status]}:</strong>{" "}
+                        {turn.explanation}
+                      </td>
+                    </tr>
+                  )),
+                ),
+              )}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
 
       {/* F. Non-Passing Case Drill-Down */}
       {nonPassingCases.length > 0 ? (
@@ -310,6 +365,7 @@ export function QaRunPrintReport({
                 <div className="qa-run-print-case-header">
                   <span>
                     <strong>{row.key}</strong> — {row.title} (v{row.version})
+                    {row.matchingMethod ? ` · Method: ${row.matchingMethod}` : ""}
                   </span>
                   <span
                     className={cn(
@@ -324,6 +380,12 @@ export function QaRunPrintReport({
                     {row.classification ? ` · ${row.classification}` : ""}
                   </span>
                 </div>
+
+                {row.plainLanguageSummary ? (
+                  <p className="qa-run-print-case-remarks">
+                    <strong>Plain-Language Summary:</strong> {row.plainLanguageSummary}
+                  </p>
+                ) : null}
 
                 <dl className="qa-run-print-case-fields">
                   <div>
@@ -356,6 +418,18 @@ export function QaRunPrintReport({
                             ? ` (${attempt.screenshotCount} screenshot${attempt.screenshotCount === 1 ? "" : "s"})`
                             : ""}
                         </p>
+                        {attempt.assertions.some((assertion) => assertion.method) ? (
+                          <ul className="qa-run-print-errors">
+                            {attempt.assertions.map((assertion, idx) => (
+                              <li key={`assert-${idx}`}>
+                                {assertion.method
+                                  ? `[${assertion.method}${assertion.score !== undefined ? ` · ${assertion.score}%` : ""}] `
+                                  : ""}
+                                {assertion.explanation || assertion.detail}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
                         {attempt.errors.length > 0 ? (
                           <ul className="qa-run-print-errors">
                             {attempt.errors.map((err, idx) => (

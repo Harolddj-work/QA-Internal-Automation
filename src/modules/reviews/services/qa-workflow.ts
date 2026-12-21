@@ -2,9 +2,12 @@ import {
   apiValidationFieldKeys,
   apiValidationFieldLabels,
   matchingMethods,
+  maxApprovedAnswers,
+  maxConversationTurns,
   type ApiValidationFieldKey,
   type ApiValidationFieldRule,
   type ApiValidationResult,
+  type BrowserConversation,
   type MatchingMethod,
   type OutcomeStatus,
   type QaCaseApiValidationConfig,
@@ -22,6 +25,8 @@ export {
   apiValidationFieldLabels,
   failureCategories,
   matchingMethods,
+  maxApprovedAnswers,
+  maxConversationTurns,
   outcomeLabels,
   outcomeStatuses,
   qaRoleLabels,
@@ -33,6 +38,7 @@ export type {
   ApiValidationFieldRule,
   ApiValidationResult,
   ApiValidationStatus,
+  BrowserConversation,
   QaCaseApiValidationConfig,
   QaCaseContent,
   QaRole,
@@ -223,6 +229,71 @@ export function parseApiValidationConfig(value: unknown): QaCaseApiValidationCon
   };
 }
 
+function parseConversation(value: unknown): BrowserConversation | undefined {
+  if (value === undefined) return;
+  if (!isRecord(value)) throw new Error("Enter the browser conversation settings.");
+  const readText = (field: unknown, label: string, limit: number) => {
+    if (typeof field !== "string" || !field.trim() || field.length > limit) {
+      throw new Error(`${label} must contain 1 to ${limit} characters.`);
+    }
+    const text = field.trim();
+    const reviewed = reviewCredentialText(text);
+    if (reviewed.redacted || reviewed.needsReview || /\{\{|__QA_ENV_/i.test(text.replace(/^\{\{BASE_URL\}\}/, ""))) {
+      throw new Error(`${label} must use test data without credentials or credential placeholders.`);
+    }
+    return text;
+  };
+  const url = readText(value.url, "Chat page URL", 1000);
+  try {
+    const expanded = url.replace(/^\{\{BASE_URL\}\}(?=\/|$)/, "https://environment.invalid");
+    const parsed = new URL(expanded);
+    if (!/^https?:\/\//i.test(expanded) || /[\s\\]/.test(expanded) || parsed.username || parsed.password || /[?&](?:token|access_token|code|password|client_secret|api[_-]?key)=/i.test(parsed.search)) throw new Error();
+  } catch {
+    throw new Error("Enter an HTTP or HTTPS chat page URL, or start the URL with {{BASE_URL}}.");
+  }
+  if (!Array.isArray(value.turns) || !value.turns.length || value.turns.length > maxConversationTurns) {
+    throw new Error(`Enter 1 to ${maxConversationTurns} conversation turns.`);
+  }
+  const readOptionalSelector = (field: unknown, label: string) =>
+    field === undefined || field === null || field === "" ? undefined : readText(field, label, 500);
+  const launcherFrameSelector = readOptionalSelector(value.launcherFrameSelector, "Launcher frame selector");
+  const launcherSelector = readOptionalSelector(value.launcherSelector, "Chat launcher selector");
+  const frameSelector = readOptionalSelector(value.frameSelector, "Chat frame selector");
+  const submitKey = value.submitKey === "Enter" ? "Enter" as const : undefined;
+  return {
+    url,
+    ...(launcherFrameSelector ? { launcherFrameSelector } : {}),
+    ...(launcherSelector ? { launcherSelector } : {}),
+    ...(frameSelector ? { frameSelector } : {}),
+    inputSelector: readText(value.inputSelector, "Message input selector", 500),
+    sendSelector: readText(value.sendSelector, "Send button selector", 500),
+    replySelector: readText(value.replySelector, "Bot reply selector", 500),
+    ...(submitKey ? { submitKey } : {}),
+    turns: value.turns.map((turn, index) => {
+      const label = `Turn ${index + 1}`;
+      if (!isRecord(turn) || !isMatchingMethod(turn.method) || !Array.isArray(turn.answers)
+        || !turn.answers.length || turn.answers.length > (turn.method === "semantic" ? maxApprovedAnswers : 1)) {
+        throw new Error(`${label} needs a matching method and expected answer. Semantic matching supports up to ${maxApprovedAnswers} approved answers.`);
+      }
+      const method = turn.method;
+      const answers = turn.answers.map((answer) => readText(answer, `${label} expected answer`, method === "regex" ? 300 : 500));
+      if (method === "regex") {
+        try { new RegExp(answers[0]!, "u"); }
+        catch { throw new Error(`${label} has an invalid regular expression.`); }
+      }
+      return {
+        input: readText(turn.input, `${label} message`, 500),
+        method,
+        answers,
+        ...(turn.setupTurn === true ? { setupTurn: true } : {}),
+      };
+    }),
+  };
+}
+
+  };
+}
+
 export function parseCaseContent(value: unknown): QaCaseContent {
   if (!isRecord(value)) throw new Error("Enter the test case details.");
   const draft = value.draft === true;
@@ -236,10 +307,11 @@ export function parseCaseContent(value: unknown): QaCaseContent {
     return reviewed.text;
   };
   const title = read("title", 240);
-  const precondition = read("precondition", 4000);
+  const conversation = parseConversation(value.conversation);
+  const precondition = read("precondition", 4000) || (conversation ? "Open the configured chat in a fresh browser session." : "");
   const testData = read("testData", 4000);
-  const steps = read("steps", 12000);
-  const expected = read("expected", 8000);
+  const steps = conversation ? `Navigate to ${conversation.url}` : read("steps", 12000);
+  const expected = conversation ? "Each bot reply matches its configured expectation." : read("expected", 8000);
   const loginGroup = value.loginGroup === undefined ? "" : read("loginGroup", 100);
   const skipReason = value.skipReason === undefined ? "" : read("skipReason", 1000);
   const readMeta = (name: string, limit: number): string | undefined => {
@@ -267,6 +339,7 @@ export function parseCaseContent(value: unknown): QaCaseContent {
   return {
     title, precondition, testData, steps, expected, method: value.method, assertionMethods: overrides, draft, loginGroup, skipReason,
     ...(apiValidation ? { apiValidation } : {}),
+    ...(conversation ? { conversation } : {}),
     ...(sourceFile ? { sourceFile } : {}),
     ...(sourceSheet ? { sourceSheet } : {}),
     ...(channel ? { channel } : {}),
