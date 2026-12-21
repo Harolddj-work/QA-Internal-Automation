@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import { safeObservation, type AssertionEvidence } from "../qa/matching.js";
 import { assertApprovedUrl, type Observation } from "./browser.js";
@@ -13,6 +14,77 @@ export class ZendeskApiAuthError extends Error {
     super(message);
     this.name = "ZendeskApiAuthError";
   }
+}
+
+export class SubmittedTicketLookupError extends Error {}
+
+export async function findSubmittedZendeskTicket(page: Page, origin: string, subject: string, options: {
+  origins: ReadonlySet<string>;
+  timeout: number;
+  oauthToken?: string | undefined;
+  signal?: AbortSignal | undefined;
+}): Promise<Record<string, unknown> & { id: number }> {
+  const url = new URL("/api/v2/tickets.json", origin);
+  url.searchParams.set("page[size]", "100");
+  url.searchParams.set("sort", "-id");
+  assertApprovedUrl(url.href, options.origins);
+  if (!isZendeskApiUrl(url.href)) throw new SubmittedTicketLookupError("The submitted ticket lookup requires an approved Zendesk API origin.");
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (options.oauthToken) headers.Authorization = `Bearer ${options.oauthToken}`;
+  const deadline = Date.now() + options.timeout;
+  for (let interval = 1000; Date.now() < deadline; interval = Math.min(interval * 2, 5000)) {
+    options.signal?.throwIfAborted();
+    let retryDelay = interval;
+    const response = await page.request.get(url.href, { headers, maxRedirects: 0, timeout: Math.max(1, Math.min(10000, deadline - Date.now())) });
+    try {
+      const status = response.status();
+      if (status === 401 || status === 403 || (status >= 300 && status < 400)) {
+        throw new ZendeskApiAuthError("The submitted ticket lookup requires an authorized Zendesk agent session or a tickets:read OAuth token.");
+      }
+      if (status === 429) {
+        const header = response.headers()["retry-after"];
+        const seconds = Number(header);
+        const retryAfter = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header ?? "") - Date.now();
+        if (Number.isFinite(retryAfter)) retryDelay = Math.max(retryDelay, retryAfter);
+      } else if (response.ok()) {
+        const payload: unknown = await response.json().catch(() => null);
+        if (!isPlainObject(payload) || !Array.isArray(payload.tickets)) {
+          throw new SubmittedTicketLookupError("Zendesk did not return a ticket list for the submitted ticket lookup.");
+        }
+        const matches = payload.tickets.filter((ticket): ticket is Record<string, unknown> => isPlainObject(ticket) && ticket.subject === subject);
+        if (matches.length > 1) throw new SubmittedTicketLookupError("More than one Zendesk ticket matched the exact submission subject.");
+        const match = matches[0];
+        if (match) {
+          const id = match.id;
+          if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+            throw new SubmittedTicketLookupError("The matched Zendesk ticket did not return a valid ticket ID.");
+          }
+          return { ...match, id };
+        }
+      } else if (status < 500) {
+        throw new SubmittedTicketLookupError(`Zendesk returned HTTP ${status} during the submitted ticket lookup.`);
+      }
+    } finally {
+      await response.dispose();
+    }
+    await delay(Math.min(retryDelay, Math.max(0, deadline - Date.now())), undefined, { signal: options.signal });
+  }
+  throw new SubmittedTicketLookupError("The ticket with this run’s exact subject did not appear in the recent Zendesk tickets before the lookup timed out.");
+}
+
+export async function verifySubmittedZendeskSubject(page: Page, subject: string, timeout: number, signal?: AbortSignal): Promise<Observation> {
+  const deadline = Date.now() + timeout;
+  do {
+    signal?.throwIfAborted();
+    if (await page.getByText(subject, { exact: true }).filter({ visible: true }).count() ||
+        await page.locator('input:not([type="hidden"]), textarea').evaluateAll((elements, expected) => elements.some(element =>
+          (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.value === expected &&
+          element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible"), subject)) {
+      return { passed: true, detail: "Agent Workspace displayed the exact subject submitted in this run." };
+    }
+    await delay(Math.min(100, Math.max(0, deadline - Date.now())), undefined, { signal });
+  } while (Date.now() < deadline);
+  return { passed: false, detail: "Agent Workspace did not display the exact subject submitted in this run." };
 }
 
 export interface CachedApiResponse {

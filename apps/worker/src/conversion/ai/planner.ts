@@ -403,6 +403,11 @@ export function ensureExpectedOutcomeCoverage(
   const questions = Array.isArray(result.clarificationQuestions) ? result.clarificationQuestions : [];
   const notes = Array.isArray(result.notes) ? result.notes : [];
   const source = expectedOutput.toLowerCase();
+  const ticketCreationSource = source.replace(
+    /\bno\s+(?:(?:zendesk|assistance)\s+)*tickets?\s+(?:is|are|was|were|(?:will|should|must)\s+be)\s+(?:opened|created|modified|submitted)(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:opened|created|modified|submitted))*\b/g,
+    "",
+  );
+  const requiresTicketCreation = /assistance ticket|ticket.{0,40}(created|create)|create.{0,40}ticket/i.test(ticketCreationSource);
 
   // A response assertion is retained only when its exact expected wording is
   // explicitly quoted in Expected Output. Otherwise it is semantic, not literal.
@@ -497,7 +502,7 @@ export function ensureExpectedOutcomeCoverage(
     });
   }
 
-  if (/assistance ticket|ticket.{0,40}(created|create)|create.{0,40}ticket/i.test(source)) {
+  if (requiresTicketCreation) {
     const hasCorrelatedTicketAssertion = assertions.some((item) =>
       item.type === "external" && item.target === "zendesk_api" && String(item.resource ?? "").toLowerCase() === "ticket" && item.operation === "exists" && typeof item.correlation === "string" && item.correlation.trim(),
     );
@@ -573,7 +578,7 @@ export function ensureExpectedOutcomeCoverage(
   if (/protected.{0,30}lookup|lookup.{0,30}protected/i.test(source)) {
     coveredQuestionPatterns.push(/protected.{0,40}lookup|lookup.{0,40}protected|cognigy.{0,50}(event|audit|identifier|interaction)|interaction.{0,50}(event|audit|identifier)/i);
   }
-  if (/assistance ticket|ticket.{0,40}(created|create)|create.{0,40}ticket/i.test(source)) {
+  if (requiresTicketCreation) {
     coveredQuestionPatterns.push(/ticket.{0,50}(correlat|identify|zendesk)|correlat.{0,50}ticket/i);
   }
   if (/live.agent|handover|hand.?off|transfer to (a )?(live|human)|live agent transfer/i.test(source)) {

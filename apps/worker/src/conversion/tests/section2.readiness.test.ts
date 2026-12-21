@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { normalizePlannerOutput, PlannerOutputError } from "../ai/planner.js";
+import { ensureExpectedOutcomeCoverage, normalizePlannerOutput, PlannerOutputError } from "../ai/planner.js";
 import { convertPipelineData } from "../processors/conversion.processor.js";
 import { mapTestCaseDeterministically } from "../utils/deterministic.mapper.js";
 import { writeConversionOutputs } from "../outputs/instruction.compiler.js";
@@ -36,6 +36,24 @@ const plannerFields = {
   clarificationQuestions: [],
   notes: [],
 };
+
+test("a read-only ticket view does not require evidence of ticket creation", () => {
+  const manualQuestion = "What evidence shows that no ticket was modified?";
+  const result: Record<string, unknown> = { clarificationQuestions: [manualQuestion] };
+  const readOnlyOutcome = "The selected view heading and ticket list are displayed. No ticket is opened, created, modified or submitted.";
+
+  ensureExpectedOutcomeCoverage(readOnlyOutcome, result);
+
+  assert.deepEqual(result.verificationRequirements, []);
+  assert.deepEqual(result.clarificationQuestions, [manualQuestion]);
+
+  const creationResult: Record<string, unknown> = {};
+  ensureExpectedOutcomeCoverage(`${readOnlyOutcome} An assistance ticket is created for a separate interaction.`, creationResult);
+  assert.deepEqual(
+    (creationResult.verificationRequirements as Array<{ capability: string }>).map(requirement => requirement.capability),
+    ["ticket_exists"],
+  );
+});
 
 test("all deterministic outputs carry deterministic provenance and complete source traceability", async () => {
   const previousMode = process.env.CONVERSION_AI_MODE;

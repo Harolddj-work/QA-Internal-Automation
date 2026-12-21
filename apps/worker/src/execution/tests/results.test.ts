@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { Page } from "playwright";
 import { ATTEMPT_NUMBERS, type AttemptNumber } from "../attempt-policy.js";
 import { classify, sourceKey, indexBySource, summarize, type AttemptResult, type StepStatus } from "../results.js";
 import { matches } from "../browser.js";
@@ -10,6 +11,7 @@ import {
 } from "../ticket-chaining.js";
 import {
     evaluateZendeskApiPayload,
+    findSubmittedZendeskTicket,
     resolveZendeskExternalAssertionUrl,
     ZendeskApiAuthError,
     type ZendeskExternalAssertion,
@@ -25,6 +27,23 @@ for (const [statuses, expected] of [[['PASS'], 'PASS'], [['FAIL', 'FAIL', 'FAIL'
 test("source identity distinguishes duplicate case IDs across sheets", () => { assert.notEqual(sourceKey(id), sourceKey({ ...id, sourceSheet: "Other" })); assert.equal(indexBySource([id, { ...id, sourceSheet: "Other" }]).size, 2); assert.throws(() => indexBySource([id, { ...id, testCaseId: "T-2" }]), /Duplicate source row/); });
 test("literal matching does not interpret regular expression metacharacters", () => { assert.equal(matches("abc", ".*", "contains"), false); assert.equal(matches("abc?x=1", "?x=1", "contains"), true); assert.equal(matches("abc/", "abc", "exact"), false); });
 test("mixed attempt summary retains real observations", () => { const a = attempt("FAIL", 1); a.assertions = [{ index: 0, status: "FAIL", detail: "Element visible: false." }]; const r = summarize(id, [a, attempt("PASS", 2), attempt("PASS", 3)]); assert.equal(r.status, "FLAKY"); assert.match(r.actualResult, /Element visible: false/); assert.match(r.remarks, /Investigate timing/); });
+test("correlates the submitted ticket by exact subject and reports its ID", async () => {
+    const origin = "https://qa-fixture.zendesk.com";
+    const subject = "Retail Routing QA-fixture-token";
+    const expected = { id: 1234, subject };
+    const options = { origins: new Set([origin]), timeout: 1000 };
+    const page = (tickets: object[]) => ({ request: { get: async (url: string, request: { maxRedirects: number }) => {
+        assert.equal(new URL(url).origin, origin);
+        assert.equal(request.maxRedirects, 0);
+        return { status: () => 200, ok: () => true, json: async () => ({ tickets }), dispose: async () => undefined };
+    } } }) as unknown as Page;
+    const matched = await findSubmittedZendeskTicket(page([{ id: 1235, subject: `${subject} unrelated` }, expected]), origin, subject, options);
+    assert.equal(matched.id, expected.id);
+    await assert.rejects(findSubmittedZendeskTicket(page([expected, { id: 1235, subject }]), origin, subject, options), /More than one Zendesk ticket/);
+    const result = attempt("PASS", 1);
+    result.runtime.submittedTicketId = matched.id;
+    assert.match(summarize(id, [result]).actualResult, /Zendesk ticket #1234/);
+});
 const options: RunnerOptions = { origins: new Set(["https://example.test"]), timeout: 1000, assertionTimeout: 500, headless: true, allowRepeat: true, captureText: false };
 const good: InstructionCase = { ...id, channel: "Web", actorRole: null, scenario: "Test", preCondition: "Fresh context", sourceTestSteps: "Navigate to https://example.test/", executionProfile: { mode: "browser", conversationTransport: null }, status: "READY", actions: [{ type: "navigate", url: "https://example.test/", description: "Navigate", sourceStep: "Navigate to https://example.test/", mappingSource: "DETERMINISTIC" }], assertions: [{ type: "url", expected: "https://example.test/", match: "exact", description: "URL", mappingSource: "DETERMINISTIC" }], verificationRequirements: [], unmappableSteps: [], clarificationQuestions: [], notes: [], defaultAssertionApplied: false, requiredAdapters: ["playwright"] };
 test("preflight accepts grounded browser plan", () => assert.equal(preflight(good, options), null));

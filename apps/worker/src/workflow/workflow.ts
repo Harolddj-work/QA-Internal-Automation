@@ -4,6 +4,7 @@ import os from "node:os";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../conversion/schemas/instruction.schema.js";
+import { parseTestData } from "../conversion/utils/explicit.grammar.js";
 import { processWorkbook } from "../pipeline/processWorkbook.js";
 import { applyResults, embedScreenshots, maskWorkbookEvidence, prepareWorkbook, saveWorkbook, workbookEvidenceSecrets, type PreparedWorkbook } from "../excel-update/update.js";
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
@@ -58,7 +59,12 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const reportMap = indexBySource(report.cases);
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ...validation, evidenceSecrets };
+    const ticketSubmissionCases = new Map<string, string>();
+    for (const item of prepared.cases) {
+        const submission = parseTestData(item.testData).find(({ key }) => key.toLowerCase() === "submission case");
+        if (submission) ticketSubmissionCases.set(sourceKey(item), submission.value);
+    }
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, ...validation, evidenceSecrets };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",

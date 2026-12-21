@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { capturePage, readScreenshot, ScreenshotWithheld } from "../screenshots.js";
+import { capturePage, captureZendeskUatPage, readScreenshot, ScreenshotWithheld } from "../screenshots.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium, type Browser } from "playwright";
@@ -72,32 +72,78 @@ test("the runner stops after a pass and caps a persistent failure at three attem
     }
 });
 
-test("masks visible credential values in the final image while leaving a blank login form visible", async () => {
+test("native ticket screenshot retains page pixels, highlights the verified subject, and masks unrelated content", async () => {
     const browser = await chromium.launch({ headless: true });
     try {
-        const page = await browser.newPage({ viewport: { width: 480, height: 300 } });
-        await page.setContent('<input type="email"><input type="password">');
-        assert.deepEqual((await capturePage(page, 10000)).maskedCategories, []);
+        const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+        await page.setContent(`<nav style="position:absolute;inset:0 auto 0 0;width:90px;background:#214b72">
+            <button style="position:absolute;left:10px;top:10px;width:65px;height:30px">Views</button>
+            <span style="position:absolute;left:10px;top:45px;color:white">Matched QA ticket</span>
+        </nav><main style="position:absolute;inset:0 0 0 90px;background:#ecf5ff">
+            <h1 style="position:absolute;left:20px;top:24px;width:250px;height:40px;margin:0;background:#263139;color:#233448">Matched QA ticket</h1>
+            <span style="position:absolute;left:280px;top:10px;width:110px;background:white">Ticket #85130</span>
+            <span style="position:absolute;left:405px;top:10px;width:80px;background:white">Normal</span>
+            <table style="position:absolute;top:90px;left:10px;width:250px;height:150px;background:red"><tr><td>Private ticket</td></tr></table>
+            <div role="dialog" style="position:absolute;top:40px;left:350px;width:180px;height:200px;background:red">Private preview</div>
+        </main>`);
+        const evidence = await capturePage(page, 10000, [], "Matched QA ticket", true, { id: 85130, priority: "normal" });
+        assert.deepEqual(evidence.maskedCategories, ["Sensitive area"]);
+        const pixels = await page.evaluate(async (png) => {
+            const img = new Image();
+            img.src = `data:image/png;base64,${png}`;
+            await img.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = img.width;
+            canvas.height = img.height;
+            const context = canvas.getContext("2d")!;
+            context.drawImage(img, 0, 0);
+            return [[20, 100], [130, 280], [105, 44], [350, 50], [475, 12], [565, 12], [200, 150], [470, 130]].map(([x, y]) =>
+                Array.from(context.getImageData(x!, y!, 1, 1).data));
+        }, evidence.bytes.toString("base64"));
+        assert.deepEqual(pixels, [
+            [33, 75, 114, 255], [236, 245, 255, 255], [191, 87, 0, 255], [255, 244, 214, 255],
+            [255, 255, 255, 255], [255, 255, 255, 255], [217, 224, 231, 255], [217, 224, 231, 255],
+        ]);
+        await assert.rejects(capturePage(page, 250, [], "Different ticket", true), ScreenshotWithheld);
+        await page.setContent('<main><input value="Editable QA subject"></main>');
+        const editable = await capturePage(page, 10000, [], "Editable QA subject", true);
+        assert.equal(editable.bytes.readUInt32BE(16), 640);
+        assert.deepEqual(editable.maskedCategories, ["Sensitive area"]);
+    } finally {
+        await browser.close();
+    }
+});
 
-        const password = "fixture-screenshot-secret";
-        await page.setContent('<input id="password" type="password" style="position:absolute;left:20px;top:20px;width:100px;height:24px">' +
-            '<p id="echo" style="position:absolute;left:20px;top:70px;width:300px;height:24px"><span>fixture-screenshot-</span><span>secret</span></p>');
-        await page.locator("#password").fill(password);
-        const evidence = await capturePage(page, 10000, [password]);
-        assert.deepEqual(new Set(evidence.maskedCategories), new Set(["Password", "Credential"]));
-        const pixels = await page.evaluate(
-            "new Promise(resolve => {const img = new Image(); img.onload = () => {" +
-            "const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;" +
-            "const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);" +
-            "resolve(['#password','#echo'].map(selector => { const r = document.querySelector(selector).getBoundingClientRect();" +
-            "return Array.from(ctx.getImageData(Math.floor(r.left + 5), Math.floor(r.top + 5), 1, 1).data); }));" +
-            "}; img.src = 'data:image/png;base64," + evidence.bytes.toString("base64") + "';})",
-        );
-        assert.deepEqual(pixels, [[255, 0, 255, 255], [255, 0, 255, 255]]);
-        await page.setContent("<h1>Signed in</h1>");
-        assert.deepEqual((await capturePage(page, 10000, [password])).maskedCategories, []);
-        await page.setContent('<canvas width="100" height="100"></canvas>');
-        await assert.rejects(capturePage(page, 10000, [password]), ScreenshotWithheld);
+test("Zendesk UAT captures the unmasked viewport and boxes the exact ticket ID and requester", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+        const url = "https://qa-zendesk-fixture.invalid/agent/tickets/85130";
+        await page.route(url, route => route.fulfill({ contentType: "text/html", body: `
+            <span style="position:absolute;left:40px;top:20px;width:180px;height:30px">Ticket #85130</span>
+            <a href="/agent/users/96" style="position:absolute;left:40px;top:70px;width:160px;height:30px">QA Requester</a>
+            <a href="/agent/users/97" style="position:absolute;left:40px;top:120px;width:160px;height:30px">Other user</a>
+            <div style="position:absolute;left:300px;top:100px;width:180px;height:90px;background:red">Synthetic Zendesk content</div>
+        ` }));
+        await page.goto(url);
+        const agent = await captureZendeskUatPage(page, 5000, { id: 85130, requesterId: 96 });
+        const submission = await captureZendeskUatPage(page, 5000);
+        assert.deepEqual(agent.missingHighlights, []);
+        assert.deepEqual(agent.maskedCategories, []);
+        assert.deepEqual(submission.maskedCategories, []);
+        const pixels = async (bytes: Buffer) => page.evaluate(async (png) => {
+            const img = new Image();
+            img.src = `data:image/png;base64,${png}`;
+            await img.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = img.width;
+            canvas.height = img.height;
+            const context = canvas.getContext("2d")!;
+            context.drawImage(img, 0, 0);
+            return [[35, 35], [35, 85], [35, 135], [320, 140]].map(([x, y]) => Array.from(context.getImageData(x!, y!, 1, 1).data));
+        }, bytes.toString("base64"));
+        assert.deepEqual(await pixels(agent.bytes), [[229, 96, 0, 255], [23, 108, 181, 255], [255, 255, 255, 255], [255, 0, 0, 255]]);
+        assert.deepEqual(await pixels(submission.bytes), [[255, 255, 255, 255], [255, 255, 255, 255], [255, 255, 255, 255], [255, 0, 0, 255]]);
     } finally {
         await browser.close();
     }

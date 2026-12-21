@@ -1,5 +1,6 @@
 /** Strict browser authoring contract v1; independent of the legacy heuristics. */
 import type { DeterministicMapping } from "./deterministic.mapper.js";
+import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 
 type Input = {
   testSteps?: string | null | undefined;
@@ -56,8 +57,9 @@ function url(raw: string): string {
 // uniqueness, element type and existence. No XPath/regex/selector-engine chains.
 const ident = '[A-Za-z_][A-Za-z0-9_-]*';
 const attr = `\\[${ident}(?:=${quoted})?\\]`;
-const qualifier = `(?:[#.]${ident}|${attr}|:(?:first-child|last-child|nth-child\\([1-9][0-9]*\\)))`;
 const tag = '(?:a|button|input|select|option|textarea|form|div|span|p|label|ul|ol|li|table|thead|tbody|tr|td|th|main|section|article|header|footer|nav|h[1-6]|img|svg|path|fieldset|legend|details|summary|dialog)';
+const simpleAlternative = `(?:${tag}|${attr})`;
+const qualifier = `(?:[#.]${ident}|${attr}|:(?:visible|first-child|last-child|nth-child\\([1-9][0-9]*\\)|is\\(${simpleAlternative}(?:,${simpleAlternative})+\\)))`;
 const compound = `(?:${ident}|\\*)?(?:${qualifier})+|(?:${tag}|\\*)`;
 const cssPattern = new RegExp(`^(?:${compound})(?:(?:\\s+|\\s*[>+~]\\s*)(?:${compound}))*$`);
 function css(raw: string): Locator {
@@ -118,7 +120,10 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   uncheck: { method: 'locator.uncheck', rules: [{ syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) }] },
   hover: { method: 'locator.hover', rules: [{ syntax: 'Hover over SELECTOR', pattern: /^Hover over (.+)$/i, parse: m => locAction('hover', css(m[1]!)) }] },
   press: { method: 'locator.press', rules: [{ syntax: 'Press KEY in SELECTOR', pattern: /^Press (Enter|Tab|Escape|Space|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End) in (.+)$/, parse: m => locAction('press', css(m[2]!), { key: m[1] }) }] },
-  wait: { method: 'locator.waitFor', rules: [{ syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) }] },
+  wait: { method: 'locator.waitFor', rules: [
+    { syntax: 'Wait for heading "NAME" to be visible', pattern: new RegExp(`^Wait for heading (${quoted}) to be visible$`, 'i'), parse: m => locAction('waitFor', role('heading', m[1]!), { state: 'visible' }) },
+    { syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) },
+  ] },
 };
 export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   {
@@ -175,6 +180,11 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
   const sortPattern = /^The first product displayed is ([A-Za-z0-9][A-Za-z0-9 -]*) and its price is (\$\d+\.\d{2})\.$/;
   for (const [index, line] of expectedLines.entries()) {
     try {
+      const submitted = submittedTicketField(line);
+      if (submitted) {
+        assertions.push({ ...submitted, mappingSource: 'DETERMINISTIC' });
+        continue;
+      }
       const sort = line.match(sortPattern);
       const results = sort ? [locAction('text', css(dataValue(data, 'First product name selector')), { expected: sort[1], match: 'exact' }), locAction('text', css(dataValue(data, 'First product price selector')), { expected: sort[2], match: 'exact' })] : [parseRule(STRICT_BROWSER_ASSERTIONS, line, data)];
       for (const item of results) assertions.push({ ...item, description: `Registered final assertion from Expected Output line ${index + 1}.`, sourceStep: line, mappingSource: 'DETERMINISTIC' });
