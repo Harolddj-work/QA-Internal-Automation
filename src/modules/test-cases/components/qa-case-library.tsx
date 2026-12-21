@@ -21,7 +21,6 @@ import {
   Lock,
   Pencil,
   Play,
-  PlayCircle,
   Plug,
   Plus,
   RotateCcw,
@@ -201,6 +200,12 @@ interface InlineRunResult {
   counts: Record<QaResultCase["status"], number>;
   cases: QaResultCase[];
   workbookUrl: string;
+}
+
+interface WorkbookRunRequest {
+  selected: string[];
+  label: string;
+  initiator: "all" | "selected" | "single";
 }
 
 function extractOriginsFromTexts(texts: Iterable<string>): string[] {
@@ -425,7 +430,6 @@ export function QaCaseLibrary({
     item: LibraryCase;
     preparation: CasePreparation;
   } | null>(null);
-  const [selectionDialogOpen, setSelectionDialogOpen] = useState(false);
 
   // Unified Workbook Upload & Preview state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -452,7 +456,7 @@ export function QaCaseLibrary({
   const [isRunning, setIsRunning] = useState(false);
   const [runningLabel, setRunningLabel] = useState<string | null>(null);
   const [runningCaseIds, setRunningCaseIds] = useState<string[]>([]);
-  const [runInitiator, setRunInitiator] = useState<"all" | "selected" | "single" | null>(null);
+  const [runInitiator, setRunInitiator] = useState<WorkbookRunRequest["initiator"] | null>(null);
   const [casePage, setCasePage] = useState(1);
   const [casePageSize, setCasePageSize] = useState(10);
   const [activeInteractionId, setActiveInteractionId] = useState<string | null>(null);
@@ -481,18 +485,14 @@ export function QaCaseLibrary({
   const [zendeskAccountSession, setZendeskAccountSession] =
     useState<SignedInZendeskAccount | null>(null);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
-  const [pendingRunPayload, setPendingRunPayload] = useState<{
-    selected?: string[];
-    previous?: string;
-    label: string;
-    initiator?: "all" | "selected" | "single";
+  const [pendingRunPayload, setPendingRunPayload] = useState<(WorkbookRunRequest & {
     matchedSignals: string[];
     detectedSubdomain: string | null;
     requiresOAuth: boolean;
     requiresAccountLogin: boolean;
     apiCallSignals: string[];
     apiSubdomain: string | null;
-  } | null>(null);
+  }) | null>(null);
   const [pendingAccountModalOpen, setPendingAccountModalOpen] = useState(false);
 
   useEffect(() => {
@@ -758,6 +758,9 @@ export function QaCaseLibrary({
     () => selected.filter((id) => ready.some((item) => item.id === id)),
     [selected, ready],
   );
+  const hasRunSelection = selectedActive.length > 0;
+  const bulkRunIds = hasRunSelection ? selectedReady : ready.map((item) => item.id);
+  const isBulkRunning = isRunning && (runInitiator === "all" || runInitiator === "selected");
   const allPageSelected =
     pagedVisibleActive.length > 0 && pagedVisibleActive.every((item) => selected.includes(item.id));
   const allVisibleSelected =
@@ -1033,12 +1036,7 @@ export function QaCaseLibrary({
 
   const executeRunDirect = useCallback(
     async (
-      payload: {
-        selected?: string[];
-        previous?: string;
-        label: string;
-        initiator?: "all" | "selected" | "single";
-      },
+      payload: WorkbookRunRequest,
       oauthOverrides?: { oauthKey?: string; oauthSessionId?: string },
     ) => {
       const interactionId = crypto.randomUUID();
@@ -1051,15 +1049,13 @@ export function QaCaseLibrary({
         ?? projectAuthRequirements.zendeskSubdomain
         ?? ""
       ).trim();
-      const targetIds = payload.selected?.length
-        ? payload.selected
-        : ready.map((item) => item.id);
+      const targetIds = payload.selected;
 
       setBusy(true);
       setIsRunning(true);
       setRunningLabel(payload.label);
       setRunningCaseIds(targetIds);
-      setRunInitiator(payload.initiator ?? null);
+      setRunInitiator(payload.initiator);
       setActiveInteractionId(interactionId);
       setActiveProgress(null);
       setActiveTwoFactorChallenge(null);
@@ -1075,9 +1071,8 @@ export function QaCaseLibrary({
       try {
         const response = await qaRequest<{ data: string; run?: InlineRunResult; status?: "CANCELLED" }>(path, {
           action: "run",
-          ...(payload.selected ? { selected: payload.selected } : {}),
-          ...(payload.previous ? { previous: payload.previous } : {}),
-          ...(!payload.previous && environmentId ? { environmentId } : {}),
+          selected: targetIds,
+          ...(environmentId ? { environmentId } : {}),
           interactionId,
           ...(!requiresEnvironment && allowedOrigins.trim() ? { allowedOrigins: allowedOrigins.trim() } : {}),
           ...(!requiresEnvironment && effectiveKey ? { zendeskOAuthKey: effectiveKey } : {}),
@@ -1129,7 +1124,7 @@ export function QaCaseLibrary({
         finishActiveRun(interactionId);
       }
     },
-    [path, projectId, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, zendeskAccountSession, projectAuthRequirements, router, ready, initialOutcomes, startActiveRun, finishActiveRun],
+    [path, projectId, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, zendeskAccountSession, projectAuthRequirements, router, initialOutcomes, startActiveRun, finishActiveRun],
   );
 
   const allApiEnabledCases = useMemo(
@@ -1244,16 +1239,9 @@ export function QaCaseLibrary({
     [effectiveCases, path, router],
   );
 
-  function startRun(payload: {
-    selected?: string[];
-    previous?: string;
-    label: string;
-    initiator?: "all" | "selected" | "single";
-  }) {
-    if (isBusy) return;
-    const targetCases = payload.selected
-      ? effectiveCases.filter((item) => payload.selected!.includes(item.id))
-      : active.filter((item) => !item.content.draft);
+  function startRun(payload: WorkbookRunRequest) {
+    if (isBusy || !payload.selected.length) return;
+    const targetCases = effectiveCases.filter((item) => payload.selected.includes(item.id));
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
     );
@@ -1261,7 +1249,7 @@ export function QaCaseLibrary({
       void executeRunDirect(payload);
       return;
     }
-    if (!payload.previous && targetUsesEnvironmentVars) {
+    if (targetUsesEnvironmentVars) {
       setError("Select a project environment before running cases that use environment variables (such as {{BASE_URL}}).");
       return;
     }
@@ -1822,56 +1810,29 @@ export function QaCaseLibrary({
                   Add
                 </Button>
 
-                {/* Explicit Selected Execution Scope (shown when eligible cases are checked) */}
-                {selectedReady.length > 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={isBusy}
-                    title={`Run ${selectedReady.length} selected eligible test case(s)`}
-                    onClick={() =>
-                      startRun({
-                        selected: selectedReady,
-                        label: `Selected cases (${selectedReady.length})`,
-                        initiator: "selected",
-                      })
-                    }
-                  >
-                    {isRunning && runInitiator === "selected" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    {isRunning && runInitiator === "selected"
-                      ? "Running…"
-                      : `Selected (${selectedReady.length})`}
-                  </Button>
-                )}
-
-                {/* Primary: Run (All Eligible Cases — scope explicitly communicated) */}
                 <Button
                   type="button"
                   size="sm"
-                  variant={ready.length > 0 ? "default" : "outline"}
-                  disabled={isBusy || !ready.length}
-                  title={`Run all ${ready.length} eligible ready cases`}
+                  disabled={isBusy || !bulkRunIds.length}
+                  title={hasRunSelection && !bulkRunIds.length
+                    ? "No selected cases are ready to run."
+                    : undefined}
                   onClick={() =>
                     startRun({
-                      selected: ready.map((item) => item.id),
-                      label: `All ready cases (${ready.length})`,
-                      initiator: "all",
+                      selected: bulkRunIds,
+                      label: `${hasRunSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
+                      initiator: hasRunSelection ? "selected" : "all",
                     })
                   }
                 >
-                  {isRunning && runInitiator === "all" ? (
+                  {isBulkRunning ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
                     <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  {isRunning && runInitiator === "all"
+                  {isBulkRunning
                     ? "Running…"
-                    : `Run (${ready.length})`}
+                    : `Run ${hasRunSelection ? "selected" : "all"} (${bulkRunIds.length})`}
                 </Button>
               </div>
             </div>
@@ -1908,57 +1869,17 @@ export function QaCaseLibrary({
           </section>
       )}
 
-      {/* Controlled Selection Action Bar (opens "What would you like to do?" dialog) */}
-      {canEdit && selectedActive.length > 0 && (
-        <div
-          role="region"
-          aria-label="Selected test cases actions"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--nav-active-border)] bg-[var(--nav-active-bg)] px-4 py-2.5 text-sm"
-        >
-          <p className="font-medium text-[var(--nav-active-fg)]">
-            {selectedActive.length}{" "}
-            {selectedActive.length === 1 ? "case" : "cases"} selected
-            <span className="ml-2 text-xs font-normal text-[var(--text-secondary)]">
-              ({selectedReady.length} ready to run)
-            </span>
-          </p>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              disabled={isBusy}
-              onClick={() => setSelectionDialogOpen(true)}
-            >
-              Actions
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={isBusy}
-              onClick={() => setSelected([])}
-            >
-              Clear
-            </Button>
-          </div>
-        </div>
-      )}
-
       {/* Inline Test Run Results (runs directly here without navigating away) */}
       {inlineRun && (
         <div ref={resultsSection} className="scroll-mt-24">
           <InlineRunResultsPanel
+            key={inlineRun.runId}
             projectId={projectId}
             run={inlineRun}
             casesById={new Map(cases.map((c) => [c.id, c]))}
             decryptedByToken={decryptedByToken}
             onRevealTokens={revealVaultTokens}
             canEdit={canEdit}
-            busy={isBusy}
-            onRerunFailed={() =>
-              startRun({
-                previous: inlineRun.runId,
-                label: `Rerun failed (${inlineRun.counts.FAIL ?? 0})`,
-              })
-            }
             onDismiss={() => setInlineRun(null)}
           />
         </div>
@@ -2099,6 +2020,7 @@ export function QaCaseLibrary({
               {selectedActive.length}
             </strong>{" "}
             case{selectedActive.length === 1 ? "" : "s"} selected
+            {selectedReady.length !== selectedActive.length ? ` (${selectedReady.length} ready to run)` : ""}
             {visibleActive.length > pagedVisibleActive.length
               ? ` across pages (${pagedVisibleActive.filter((item) => selected.includes(item.id)).length} on this page)`
               : ""}
@@ -2906,84 +2828,6 @@ export function QaCaseLibrary({
       </Dialog>
 
       {/* Checkbox Selection Action Dialog */}
-      <Dialog
-        open={selectionDialogOpen}
-        onOpenChange={setSelectionDialogOpen}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>What would you like to do?</DialogTitle>
-            <DialogDescription>
-              You have selected {selectedActive.length}{" "}
-              {selectedActive.length === 1 ? "test case" : "test cases"}.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-3 text-sm">
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 p-3 text-xs text-[var(--text-secondary)]">
-              <p>
-                <strong className="text-[var(--text-primary)]">
-                  {preparationIds.length}
-                </strong>{" "}
-                selected {preparationIds.length === 1 ? "case is" : "cases are"} eligible
-                for preparation.
-              </p>
-              <p className="mt-1">
-                <strong className="text-[var(--text-primary)]">
-                  {selectedReady.length}
-                </strong>{" "}
-                selected {selectedReady.length === 1 ? "case is" : "cases are"} prepared
-                and eligible to run.
-              </p>
-              {selectedActive.length > selectedReady.length && (
-                <p className="mt-1.5 text-[var(--status-flaky-fg)]">
-                  Some selected cases are not yet prepared or are ineligible and will not
-                  be executed until prepared.
-                </p>
-              )}
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 sm:justify-between">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setSelectionDialogOpen(false)}
-            >
-              Cancel
-            </Button>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={isBusy || !preparationIds.length}
-                onClick={() => {
-                  setSelectionDialogOpen(false);
-                  void submit({ action: "prepare", selected: preparationIds }, "");
-                }}
-              >
-                <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Prepare
-              </Button>
-              <Button
-                type="button"
-                disabled={isBusy || !selectedReady.length}
-                onClick={() => {
-                  setSelectionDialogOpen(false);
-                  startRun({
-                    selected: selectedReady,
-                    label: `Selected cases (${selectedReady.length})`,
-                  });
-                }}
-              >
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                Run
-              </Button>
-            </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       {/* Live Execution Progress & 2FA Modals are rendered globally by ActiveAutomationProvider so they stay fixed while scrolling and persist across page navigation */}
 
       <ApiValidationFieldsModal
@@ -3022,7 +2866,6 @@ export function QaCaseLibrary({
           void executeRunDirect(
             {
               selected: next.selected,
-              previous: next.previous,
               label: next.label,
               initiator: next.initiator,
             },
@@ -3054,7 +2897,6 @@ export function QaCaseLibrary({
           void executeRunDirect(
             {
               selected: next.selected,
-              previous: next.previous,
               label: next.label,
               initiator: next.initiator,
             },
@@ -3073,8 +2915,6 @@ function InlineRunResultsPanel({
   decryptedByToken,
   onRevealTokens,
   canEdit,
-  busy,
-  onRerunFailed,
   onDismiss,
 }: {
   projectId: string;
@@ -3083,12 +2923,13 @@ function InlineRunResultsPanel({
   decryptedByToken: Readonly<Record<string, string>>;
   onRevealTokens: (tokens: string[], caseId?: string) => Promise<Record<string, string>>;
   canEdit: boolean;
-  busy: boolean;
-  onRerunFailed: () => void;
   onDismiss: () => void;
 }) {
   const [showCredentials, setShowCredentials] = useState(false);
   const [revealing, setRevealing] = useState(false);
+  const [resultPage, setResultPage] = useState(1);
+  const [resultPageSize, setResultPageSize] = useState(10);
+  const pagedResults = paginateItems(run.cases, resultPage, resultPageSize);
 
   const resultVaultTokens = useMemo(() => {
     const tokens = new Set<string>();
@@ -3179,12 +3020,6 @@ function InlineRunResultsPanel({
               Download Excel Results
             </a>
           </Button>
-          {canEdit && (run.counts.FAIL ?? 0) > 0 && (
-            <Button size="sm" disabled={busy} onClick={onRerunFailed}>
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Rerun Failed ({run.counts.FAIL})
-            </Button>
-          )}
           <Button asChild size="sm" variant="ghost">
             <Link href={`/projects/${projectId}/runs/${run.runId}`}>Open Full Run</Link>
           </Button>
@@ -3223,7 +3058,7 @@ function InlineRunResultsPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {run.cases.map((row) => (
+                {pagedResults.map((row) => (
                   <tr key={`api-summary-${row.caseId}`}>
                     <td className="px-3 py-2 font-medium text-[var(--text-primary)]">
                       {row.key}
@@ -3245,7 +3080,7 @@ function InlineRunResultsPanel({
         )}
 
         <div className="space-y-2.5">
-          {run.cases.map((item) => {
+          {pagedResults.map((item) => {
             const sourceCase = casesById.get(item.caseId);
             const screenshots = workflowScreenshotPreviews(run.runId, item.screenshots);
             const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
@@ -3450,6 +3285,20 @@ function InlineRunResultsPanel({
             );
           })}
         </div>
+        {(run.cases.length > 10 || resultPageSize !== 10) && (
+          <Pagination
+            currentPage={resultPage}
+            totalItems={run.cases.length}
+            pageSize={resultPageSize}
+            itemLabel="case results"
+            ariaLabel="Latest test run results pagination"
+            onPageChange={setResultPage}
+            onPageSizeChange={(size) => {
+              setResultPageSize(size);
+              setResultPage(1);
+            }}
+          />
+        )}
       </CardContent>
     </Card>
   );
