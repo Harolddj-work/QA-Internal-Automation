@@ -4,7 +4,7 @@ import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
 import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
-export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "waitFor"]);
+export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
     const exact = spec.exact === undefined ? {} : { exact: spec.exact };
@@ -93,6 +93,63 @@ export async function runAction(
         case "hover":
             await target.hover({ timeout });
             break;
+        case "scroll": {
+            const deadline = Date.now() + timeout;
+            const visibleTarget = target.filter({ visible: true }).first();
+            const isFound = async () => (await visibleTarget.count()) > 0;
+
+            if (await isFound()) {
+                await visibleTarget.scrollIntoViewIfNeeded({ timeout: Math.max(500, deadline - Date.now()) });
+                break;
+            }
+
+            // Iteratively scroll scrollable containers (e.g. Zendesk Agent Event Logs)
+            // and the page viewport until the target element/text becomes visible.
+            while (Date.now() < deadline) {
+                const scrolled = await page.evaluate(() => {
+                    let moved = false;
+                    const candidates = Array.from(document.querySelectorAll<HTMLElement>("*")).filter((el) => {
+                        const style = window.getComputedStyle(el);
+                        const overflowY = style.overflowY;
+                        return (
+                            (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay")
+                            && el.scrollHeight > el.clientHeight + 20
+                            && el.clientHeight >= 120
+                        );
+                    });
+                    for (const el of candidates) {
+                        const before = el.scrollTop;
+                        const step = Math.max(250, Math.round(el.clientHeight * 0.75));
+                        el.scrollTop = Math.min(el.scrollHeight, before + step);
+                        if (el.scrollTop > before) moved = true;
+                    }
+                    const winBefore = window.scrollY;
+                    window.scrollBy(0, Math.max(300, Math.round(window.innerHeight * 0.75)));
+                    if (window.scrollY > winBefore) moved = true;
+                    return moved;
+                });
+
+                await page.waitForTimeout(250);
+                if (await isFound()) {
+                    await visibleTarget.scrollIntoViewIfNeeded({ timeout: Math.max(500, deadline - Date.now()) });
+                    return;
+                }
+                if (!scrolled) {
+                    // Wait briefly for lazy-loaded items after reaching bottom, then check once more.
+                    await page.waitForTimeout(400);
+                    if (await isFound()) {
+                        await visibleTarget.scrollIntoViewIfNeeded({ timeout: Math.max(500, deadline - Date.now()) });
+                        return;
+                    }
+                    break;
+                }
+            }
+
+            // Final wait so Playwright raises a clear timeout error if still not found.
+            await visibleTarget.waitFor({ state: "visible", timeout: Math.max(500, deadline - Date.now()) });
+            await visibleTarget.scrollIntoViewIfNeeded({ timeout: 2000 });
+            break;
+        }
         case "waitFor": {
             // For visible waits using a wildcard XPath (e.g. (//*[contains(...,"...")])[last()]),
             // exclude non-rendered tags (<script>/<style>) and hidden DOM nodes so embedded JSON

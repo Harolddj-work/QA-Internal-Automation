@@ -142,6 +142,7 @@ function actionDetails(action: PlannedAction): string {
     case "check":
     case "uncheck":
     case "hover":
+    case "scroll":
       return locatorLabel(action.locator);
     case "fill":
     case "select":

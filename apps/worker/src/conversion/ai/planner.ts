@@ -110,6 +110,7 @@ function actionDescription(action: JsonRecord): string {
     case "uncheck": return "Uncheck the specified control.";
     case "press": return "Press the specified key on the targeted element.";
     case "hover": return "Hover over the specified interface element.";
+    case "scroll": return "Scroll until the specified interface element or text is visible.";
     case "waitFor": return "Wait for the specified element to reach the requested state.";
     case "sendMessage": return "Send the specified message through the selected conversation transport.";
     case "expectResponse": return "Check for the specified conversation response.";
@@ -149,7 +150,7 @@ function normalizeActions(
 ): unknown[] {
   if (!Array.isArray(value)) throw new PlannerOutputError("Planner output must include an actions array.");
   const inferredTransport = getTransport(channel);
-  const browserActions = new Set(["click", "fill", "select", "check", "uncheck", "press", "hover", "waitFor"]);
+  const browserActions = new Set(["click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
   const knownActions = new Set(["navigate", ...browserActions, "sendMessage", "expectResponse", "unsupported"]);
 
   return value.flatMap((item, index) => {

@@ -119,6 +119,11 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   check: { method: 'locator.check', rules: [{ syntax: 'Check SELECTOR', pattern: /^Check (.+)$/i, parse: m => locAction('check', css(m[1]!)) }] },
   uncheck: { method: 'locator.uncheck', rules: [{ syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) }] },
   hover: { method: 'locator.hover', rules: [{ syntax: 'Hover over SELECTOR', pattern: /^Hover over (.+)$/i, parse: m => locAction('hover', css(m[1]!)) }] },
+  scroll: { method: 'locator.scrollIntoViewIfNeeded', rules: [
+    { syntax: 'Scroll until "TEXT" is visible', pattern: new RegExp(`^Scroll(?:\\s+down|\\s+up)?(?:\\s+(?:the\\s+|in\\s+the\\s+|through\\s+the\\s+)?[^"'“”]+?)?\\s+(?:until|till)\\s+(?:the\\s+text\\s+)?(${quoted})(?:\\s+(?:is|becomes)\\s+(?:visible|displayed|shown|found))?$`, 'i'), parse: m => locAction('scroll', { strategy: 'text', value: literal(m[1]!), exact: false }) },
+    { syntax: 'Scroll to "TEXT"', pattern: new RegExp(`^Scroll\\s+(?:down\\s+)?to\\s+(?:the\\s+text\\s+)?(${quoted})$`, 'i'), parse: m => locAction('scroll', { strategy: 'text', value: literal(m[1]!), exact: false }) },
+    { syntax: 'Scroll to SELECTOR', pattern: /^Scroll(?:\s+down)?\s+to\s+(.+)$/i, parse: m => locAction('scroll', css(m[1]!)) },
+  ] },
   press: { method: 'locator.press', rules: [{ syntax: 'Press KEY in SELECTOR', pattern: /^Press (Enter|Tab|Escape|Space|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End) in (.+)$/, parse: m => locAction('press', css(m[2]!), { key: m[1] }) }] },
   wait: { method: 'locator.waitFor', rules: [
     { syntax: 'Wait for heading "NAME" to be visible', pattern: new RegExp(`^Wait for heading (${quoted}) to be visible$`, 'i'), parse: m => locAction('waitFor', role('heading', m[1]!), { state: 'visible' }) },

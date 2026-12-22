@@ -143,7 +143,7 @@ export async function executeQaRunDirectly(input: {
 }): Promise<DirectQaRunResult | null> {
   const admin = createSupabaseAdminClient();
   const leaseToken = randomUUID();
-  const leaseUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const leaseUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
   if (input.interactionId) {
     const { error } = await admin.from("execution_runs")
@@ -204,6 +204,33 @@ export async function executeQaRunDirectly(input: {
   const interactionDir = path.join(tempDir, "interaction");
   const uploadedKeys: string[] = [];
   const cancellation = watchRunCancellation(admin, input.runId);
+  // Periodically renew the job lease using Supabase's own clock (qa_sync_job)
+  // so long multi-case runs never expire their lease before qa_finish_job commits.
+  const renewLease = async () => {
+    try {
+      const { data: synced } = await admin.rpc("qa_sync_job", {
+        job: input.runId,
+        token: leaseToken,
+        next_progress: null,
+        next_challenge: null,
+      });
+      if (synced !== true) {
+        await admin
+          .from("qa_jobs")
+          .update({ lease_until: new Date(Date.now() + 15 * 60 * 1000).toISOString() })
+          .eq("run_id", input.runId)
+          .eq("lease", leaseToken);
+      }
+    } catch {
+      // Best-effort heartbeat; commit step will handle final verification.
+    }
+  };
+  const leaseHeartbeat = setInterval(() => {
+    if (!cancellation.signal.aborted) {
+      void renewLease();
+    }
+  }, 45_000);
+  leaseHeartbeat.unref?.();
   let stage = "prepare the selected test cases";
 
   try {
@@ -426,15 +453,53 @@ export async function executeQaRunDirectly(input: {
     }
 
     cancellation.signal.throwIfAborted();
-    const { error: finishError, data: finishOk } = await admin.rpc("qa_finish_job", {
+    await renewLease();
+    const outcomePayload = {
+      counts,
+      cases,
+      generatedAt: rawResults.generatedAt,
+      ...(rawResults.environment ? { environment: rawResults.environment } : {}),
+    };
+    let { error: finishError, data: finishOk } = await admin.rpc("qa_finish_job", {
       job: input.runId,
       token: leaseToken,
-      outcome: { counts, cases, generatedAt: rawResults.generatedAt, ...(rawResults.environment ? { environment: rawResults.environment } : {}) },
+      outcome: outcomePayload,
       artifact: storedPrefix,
     });
 
+    // If the lease expired right before commit (e.g. long run or clock skew) while
+    // this runner still owns the lease token, refresh lease_until and retry once.
+    if (!finishError && finishOk !== true) {
+      const { data: refreshed } = await admin
+        .from("qa_jobs")
+        .update({ lease_until: new Date(Date.now() + 15 * 60 * 1000).toISOString() })
+        .eq("run_id", input.runId)
+        .eq("lease", leaseToken)
+        .select("run_id")
+        .maybeSingle();
+      if (refreshed) {
+        const retry = await admin.rpc("qa_finish_job", {
+          job: input.runId,
+          token: leaseToken,
+          outcome: outcomePayload,
+          artifact: storedPrefix,
+        });
+        finishError = retry.error;
+        finishOk = retry.data;
+      }
+    }
+
     if (finishError || finishOk !== true) {
-      throw new Error("Unable to commit test run results.");
+      console.error("[qa-direct-runner] qa_finish_job failed:", {
+        runId: input.runId,
+        finishOk,
+        finishError,
+      });
+      throw new Error(
+        finishError?.message
+          ? `Unable to commit test run results (${finishError.message}).`
+          : "Unable to commit test run results.",
+      );
     }
 
     return {
@@ -469,6 +534,7 @@ export async function executeQaRunDirectly(input: {
     }
     throw new Error(message);
   } finally {
+    clearInterval(leaseHeartbeat);
     cancellation.stop();
     if (input.interactionId) {
       unregisterAutomationInteraction(input.interactionId);
