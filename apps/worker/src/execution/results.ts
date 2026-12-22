@@ -12,6 +12,8 @@ import type {
     conversationTurnLabels,
     MatchingMethod,
     NluValidationResult,
+    QaThresholdBand,
+    QaThresholdConfig,
     RepeatedRequestClassification,
 } from "../qa/contracts.ts";
 import {
@@ -118,6 +120,14 @@ export interface ConversationTurnResult {
     score?: number | undefined;
     /** Approved reference answer that matched when multiple references were provided. */
     matchedAnswer?: string | undefined;
+    /** AIV-06: true when semantic score landed in the Needs Review band. */
+    needsReviewBand?: boolean | undefined;
+    /** AIV-06: threshold band applied to this turn. */
+    thresholdBand?: QaThresholdBand | undefined;
+    /** AIV-06: audited threshold snapshot active when evaluating this turn. */
+    appliedThresholds?: QaThresholdConfig | undefined;
+    /** AIV-06: model identifier used for semantic evaluation. */
+    modelVersion?: string | undefined;
     /** Optional AIV-03 deterministic NLU validation outcome for this turn. */
     nluValidation?: NluValidationResult | undefined;
     /** Optional AIV-04 branch transition outcome for this turn. */

@@ -264,15 +264,57 @@ export interface BrowserConversation {
     /** Optional AIV-05 conversation-level behavioral & policy validation checks. */
     behaviorChecks?: BehaviorCheckConfig[] | undefined;
 }
-export const outcomeStatuses = ["PASS", "FAIL", "FLAKY", "ERROR", "SKIPPED", "BLOCKED"] as const;
+export const outcomeStatuses = ["PASS", "FAIL", "NEEDS_REVIEW", "FLAKY", "ERROR", "SKIPPED", "BLOCKED"] as const;
 export type OutcomeStatus = typeof outcomeStatuses[number];
 export const failureCategories = ["Product", "Test", "Automation", "Environment", "Data", "AI Variance"] as const;
 export const qaRoles = ["qa", "qa_senior", "qa_manager"] as const;
 export type QaRole = typeof qaRoles[number];
 export const qaRoleLabels: Record<QaRole, string> = { qa: "QA", qa_senior: "QA Senior", qa_manager: "QA Manager" };
 export const outcomeLabels: Record<OutcomeStatus, string> = {
-    PASS: "Passed", FAIL: "Failed", FLAKY: "Flaky", ERROR: "Execution error", SKIPPED: "Skipped", BLOCKED: "Blocked",
+    PASS: "Passed",
+    FAIL: "Failed",
+    NEEDS_REVIEW: "Needs Review",
+    FLAKY: "Flaky",
+    ERROR: "Execution error",
+    SKIPPED: "Skipped",
+    BLOCKED: "Blocked",
 };
+
+export type QaThresholdBand = "pass" | "needs_review" | "fail";
+
+export interface QaThresholdConfig {
+    /** Minimum score (1..100, inclusive) required for an automatic PASS verdict. */
+    passThreshold: number;
+    /** Score below this value (0..99, exclusive) results in an automatic FAIL verdict. Scores in [failThreshold, passThreshold) land in the Needs Review band. */
+    failThreshold: number;
+}
+
+export const DEFAULT_QA_THRESHOLDS: QaThresholdConfig = {
+    passThreshold: 80,
+    failThreshold: 50,
+};
+
+export interface QaThresholdAuditEntry {
+    id: string;
+    actorName: string;
+    previous: QaThresholdConfig | null;
+    next: QaThresholdConfig;
+    reason: string;
+    createdAt: string;
+}
+
+export const qaOverrideStatuses = ["PASS", "FAIL"] as const;
+export type QaVerdictOverrideStatus = typeof qaOverrideStatuses[number];
+
+export interface QaVerdictOverride {
+    caseId: string;
+    originalStatus: OutcomeStatus;
+    overrideStatus: QaVerdictOverrideStatus;
+    reason: string;
+    actorId: string | null;
+    actorName: string;
+    updatedAt: string;
+}
 
 export const apiValidationFieldKeys = [
     "brand_id",
@@ -373,7 +415,9 @@ export interface QaCaseSnapshot {
 
 export function qaOutcome(row: { status: string; disposition: string; attempts?: readonly { runtime: Record<string, unknown> }[] }): OutcomeStatus {
     if (row.disposition === "ALREADY_PASSED" || row.disposition === "NOT_SELECTED") return "SKIPPED";
-    if (row.disposition !== "EXECUTED" || row.attempts?.some(attempt => attempt.runtime.reviewRequired === true)) return "BLOCKED";
+    if (row.disposition !== "EXECUTED") return "BLOCKED";
+    if (row.attempts?.some(attempt => attempt.runtime.needsReview === true)) return "NEEDS_REVIEW";
+    if (row.attempts?.some(attempt => attempt.runtime.reviewRequired === true)) return "BLOCKED";
     if (row.status === "PASS" || row.status === "FAIL" || row.status === "FLAKY") return row.status;
     return "ERROR";
 }

@@ -5,9 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { outcomeStatuses, qaOutcome, type QaCaseSnapshot } from "./contracts.ts";
+import { DEFAULT_QA_THRESHOLDS, outcomeStatuses, qaOutcome, type QaCaseSnapshot, type QaThresholdConfig } from "./contracts.ts";
 import { openResponse } from "./sealed-response.ts";
 import { createSemanticEvaluator } from "./semantic.ts";
+import { safeParseQaThresholdConfig } from "./thresholds.ts";
 import { writeQaWorkbook } from "./workbook.ts";
 import { runWorkflow } from "../workflow/workflow.ts";
 import type { CaseResult } from "../execution/results.ts";
@@ -99,7 +100,20 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         await writeQaWorkbook(source, selection);
         process.env.QA_USAGE_PROJECT_ID = job.projectId;
         process.env.QA_USAGE_ACTIVITY = "Automation planning";
-        const semantic = createSemanticEvaluator();
+        let thresholds: QaThresholdConfig = { ...DEFAULT_QA_THRESHOLDS };
+        try {
+            const { data: projectRow } = await db
+                .from("projects")
+                .select("qa_thresholds")
+                .eq("id", job.projectId)
+                .maybeSingle();
+            if (projectRow && "qa_thresholds" in projectRow && projectRow.qa_thresholds) {
+                thresholds = safeParseQaThresholdConfig(projectRow.qa_thresholds);
+            }
+        } catch {
+            // Fall back to default thresholds if AIV-06 migration has not been applied yet.
+        }
+        const semantic = createSemanticEvaluator(process.env, thresholds);
         stage = "execute the selected test cases";
         const output = await runWorkflow({
             original: source, outputDir: root,
@@ -156,6 +170,7 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
                 counts,
                 cases,
                 generatedAt: result.generatedAt,
+                thresholds,
                 ...(result.environment ? { environment: result.environment } : {}),
                 ...(result.evidenceCoverage ? { evidenceCoverage: result.evidenceCoverage } : {}),
             }, artifact: artifactPrefix,

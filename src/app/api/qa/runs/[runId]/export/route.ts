@@ -6,7 +6,7 @@ import {
   formatRunReportFileName,
 } from "@/modules/automation/services/run-report";
 import { buildRunReportExcelBuffer } from "@/modules/automation/services/run-report-excel";
-import type { QaCaseSnapshot } from "../../../../../../../apps/worker/src/qa/contracts";
+import type { QaCaseSnapshot, QaThresholdConfig, QaVerdictOverride } from "../../../../../../../apps/worker/src/qa/contracts";
 import type { QaResultCase, QaRun } from "@/modules/reviews/services/qa-workflow";
 import {
   summarizeRunCertifications,
@@ -43,7 +43,7 @@ export async function GET(
     return fail("Unsupported export format. Use format=xlsx.", 400);
   }
 
-  const [runRes, jobRes, classificationsRes] = await Promise.all([
+  const [runRes, jobRes, classificationsRes, overridesRes] = await Promise.all([
     auth.supabase
       .from("execution_runs")
       .select("id,project_id,status,started_at,completed_at,created_at")
@@ -58,10 +58,17 @@ export async function GET(
       .from("qa_failure_classifications")
       .select("case_id,category")
       .eq("run_id", runId),
+    auth.supabase
+      .from("qa_verdict_overrides")
+      .select("case_id,original_status,override_status,reason,actor_id,actor_name,updated_at")
+      .eq("run_id", runId),
   ]);
 
   if (runRes.error || jobRes.error || classificationsRes.error) {
     return fail("Unable to load run report data.", 500);
+  }
+  if (overridesRes.error && overridesRes.error.code !== "42P01" && overridesRes.error.code !== "PGRST205") {
+    return fail("Unable to load verdict overrides for report.", 500);
   }
   if (!runRes.data || !jobRes.data) {
     return fail("Run not found.", 404);
@@ -70,6 +77,7 @@ export async function GET(
   const rawResult = jobRes.data.result as {
     cases?: QaResultCase[];
     generatedAt?: string;
+    thresholds?: QaThresholdConfig;
   } | null;
 
   if (!rawResult || !Array.isArray(rawResult.cases)) {
@@ -116,6 +124,20 @@ export async function GET(
   const classifications = Object.fromEntries(
     (classificationsRes.data ?? []).map((row) => [row.case_id, row.category]),
   );
+  const overrides: Record<string, QaVerdictOverride> = Object.fromEntries(
+    (overridesRes.data ?? []).map((row) => [
+      row.case_id,
+      {
+        caseId: row.case_id,
+        originalStatus: row.original_status,
+        overrideStatus: row.override_status,
+        reason: row.reason,
+        actorId: row.actor_id,
+        actorName: row.actor_name,
+        updatedAt: row.updated_at,
+      } satisfies QaVerdictOverride,
+    ]),
+  );
   const certification = summarizeRunCertifications(
     (reviewsRes.data ?? []) as RawRunReviewRow[],
   );
@@ -135,6 +157,8 @@ export async function GET(
       : [],
     cases: rawResult.cases,
     classifications,
+    overrides,
+    thresholds: rawResult.thresholds ?? null,
     suite: Array.isArray(suiteRes.data)
       ? (suiteRes.data as QaRun["suite"])
       : [],

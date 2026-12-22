@@ -108,6 +108,7 @@ function outcomeCardAccent(status: SnapshotStatus, count: number): string {
     case "ERROR":
       return "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]";
     case "FLAKY":
+    case "NEEDS_REVIEW":
       return "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]";
     case "BLOCKED":
       return "border-[var(--status-blocked-border)] bg-[var(--status-blocked-bg)]";

@@ -358,10 +358,42 @@ export async function runBrowserConversation(
                     captureSession?.beginTurn({ turnNumber: executedTurnCount, input: turn.input });
                 }
                 await input.fill(turn.input);
+                const submitOnce = async (preferSendButton: boolean) => {
+                    if (preferSendButton) {
+                        const sendVisible = await send.isVisible().catch(() => false);
+                        if (sendVisible) {
+                            await send.click({ timeout: Math.min(effectiveReplyTimeout, 3000) });
+                            return;
+                        }
+                    }
+                    await input.focus().catch(() => undefined);
+                    await input.press("Enter");
+                };
+                const hasUnsentInput = async () => {
+                    const replyCountNow = await replies.count().catch(() => previousReplyCount);
+                    if (replyCountNow > previousReplyCount) return false;
+                    const currentValue = (await input.inputValue().catch(() => "")).trim();
+                    return currentValue.length > 0;
+                };
+
                 if (conversation.submitKey === "Enter") {
+                    await input.focus().catch(() => undefined);
                     await input.press("Enter");
                 } else {
                     await send.click();
+                }
+
+                // Some React chat widgets (including Zendesk Messaging during quick-reply animations)
+                // occasionally swallow an immediate Enter keypress right after fill(). Verify the
+                // composer actually cleared or produced a reply; if the text is still sitting unsent,
+                // fall back to clicking the Send button and retrying once.
+                await page.waitForTimeout(250);
+                if (await hasUnsentInput()) {
+                    await submitOnce(conversation.submitKey === "Enter").catch(() => undefined);
+                    await page.waitForTimeout(300);
+                    if (await hasUnsentInput()) {
+                        await submitOnce(true).catch(() => undefined);
+                    }
                 }
             } catch {
                 result.status = "ERROR";
@@ -435,6 +467,7 @@ export async function runBrowserConversation(
 
             let replyStatus: ConversationTurnResult["status"];
             let replyExplanation: string;
+            let replyNeedsReviewBand = false;
 
             if (turn.setupTurn) {
                 const hasReply = observed.trim().length > 0;
@@ -453,9 +486,13 @@ export async function runBrowserConversation(
                         ? await options.semantic(result.expected, safeObserved)
                         : undefined;
                     replyStatus = !verdict || verdict.reviewRequired ? "REVIEW" : verdict.passed ? "PASS" : "FAIL";
+                    replyNeedsReviewBand = verdict?.needsReview === true;
                     replyExplanation = verdict?.explanation ?? "Semantic validation could not check this reply. Review it manually.";
                     if (verdict?.score !== undefined) result.score = verdict.score;
                     if (verdict?.matchedAnswer) result.matchedAnswer = redactEvidenceValue(verdict.matchedAnswer, effectiveSensitiveValues);
+                    if (verdict?.thresholdBand) result.thresholdBand = verdict.thresholdBand;
+                    if (verdict?.appliedThresholds) result.appliedThresholds = verdict.appliedThresholds;
+                    if (verdict?.modelVersion) result.modelVersion = verdict.modelVersion;
                 }
             } else {
                 try {
@@ -561,6 +598,15 @@ export async function runBrowserConversation(
                 behaviorResult?.requiresReview === true
             ) {
                 result.status = "REVIEW";
+                if (
+                    replyNeedsReviewBand
+                    && !nluMapping.blocksTurn
+                    && contextResult?.requiresReview !== true
+                    && branchEval.statusOverride !== "REVIEW"
+                    && behaviorResult?.requiresReview !== true
+                ) {
+                    result.needsReviewBand = true;
+                }
             } else {
                 result.status = "PASS";
             }

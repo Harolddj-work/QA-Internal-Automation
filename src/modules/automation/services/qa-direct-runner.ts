@@ -19,12 +19,15 @@ import {
   unregisterAutomationInteraction,
 } from "@/modules/automation/services/automation-interactions";
 import {
+  DEFAULT_QA_THRESHOLDS,
   outcomeStatuses,
   qaOutcome,
   type OutcomeStatus,
   type QaCaseSnapshot,
+  type QaThresholdConfig,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import { createSemanticEvaluator } from "../../../../apps/worker/src/qa/semantic.ts";
+import { safeParseQaThresholdConfig } from "../../../../apps/worker/src/qa/thresholds.ts";
 import { hasChatTurnFields } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { writeQaWorkbook } from "../../../../apps/worker/src/qa/workbook.ts";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
@@ -323,8 +326,21 @@ export async function executeQaRunDirectly(input: {
     }
 
     let output: Awaited<ReturnType<typeof runWorkflow>>;
+    let thresholds: QaThresholdConfig = { ...DEFAULT_QA_THRESHOLDS };
     try {
-      const semantic = createSemanticEvaluator(runtimeEnv);
+      try {
+        const { data: projectThresholdRow } = await admin
+          .from("projects")
+          .select("qa_thresholds")
+          .eq("id", input.projectId)
+          .maybeSingle();
+        if (projectThresholdRow && "qa_thresholds" in projectThresholdRow && projectThresholdRow.qa_thresholds) {
+          thresholds = safeParseQaThresholdConfig(projectThresholdRow.qa_thresholds);
+        }
+      } catch {
+        // Fall back to default thresholds if AIV-06 migration has not been applied yet.
+      }
+      const semantic = createSemanticEvaluator(runtimeEnv, thresholds);
       stage = "execute the selected test cases";
       output = await runWorkflow({
         original: sourceWorkbookPath,

@@ -74,7 +74,56 @@ export const MAX_LOG_MESSAGE_LENGTH = 400;
 export const MAX_EXCERPT_LENGTH = 800;
 
 const SENSITIVE_KEY_VALUE_REGEX =
-    /((?:["']?(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|api_key|apikey|token|otp|passcode|pin|authorization)["']?)\s*[:=]\s*)(?:\[redacted\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+    /(?<![A-Za-z0-9_])((["']?)(password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|api_key|apikey|token|otp|passcode|pin|authorization)\2\s*([:=])\s*)(\[redacted\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+
+const PROSE_EXEMPT_KEYS = new Set(["pin", "otp", "passcode", "password", "authorization", "token"]);
+const PROSE_STARTER_WORDS = new Set([
+    "a", "an", "and", "avoid", "call", "change", "check", "click", "compare", "complete", "confirm",
+    "contact", "delayed", "disable", "do", "enable", "ensure", "expired", "failed", "follow", "for",
+    "go", "if", "install", "invalid", "keep", "locked", "log", "make", "missing", "never", "no",
+    "not", "official", "one", "open", "or", "our", "pending", "please", "report", "request", "reset",
+    "review", "select", "share", "sign", "start", "temporary", "that", "the", "this", "to", "try",
+    "update", "use", "verify", "visit", "wait", "yes", "you", "your",
+]);
+
+function redactSensitiveKeyValues(text: string): string {
+    return text.replace(
+        SENSITIVE_KEY_VALUE_REGEX,
+        (
+            fullMatch: string,
+            prefix: string,
+            quote: string,
+            rawKey: string,
+            separator: string,
+            rawValue: string,
+            offset: number,
+            source: string,
+        ) => {
+            if (rawValue.toLowerCase() === "[redacted]") return `${prefix}[redacted]`;
+            if (separator === "=" || quote || rawValue.startsWith('"') || rawValue.startsWith("'")) {
+                return `${prefix}[redacted]`;
+            }
+            const key = rawKey.toLowerCase();
+            // Pure alphabetic unquoted prose following a colon inside natural banking FAQ text
+            // (e.g., "Reset your ATM PIN: Use an official option", "Pending authorization: One entry may...")
+            // must not be falsely redacted as a leaked credential.
+            if (PROSE_EXEMPT_KEYS.has(key) && /^[A-Za-z]+$/.test(rawValue)) {
+                const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
+                const linePrefix = source.slice(lineStart, offset);
+                const afterMatch = source.slice(offset + fullMatch.length);
+                const followedByProse = /^\s+[a-z]{2,}\b/.test(afterMatch);
+                const precededByProse = /[A-Za-z]{2,}\s+$/.test(linePrefix);
+                if (
+                    followedByProse
+                    && (precededByProse || PROSE_STARTER_WORDS.has(rawValue.toLowerCase()))
+                ) {
+                    return fullMatch;
+                }
+            }
+            return `${prefix}[redacted]`;
+        },
+    );
+}
 
 const BASIC_AUTH_REGEX = /\bBasic\s+[A-Za-z0-9+/=]{6,}/gi;
 const URL_CREDENTIALS_REGEX = /(https?:\/\/)([^:@\s/]+:[^@\s/]+)@/gi;
@@ -102,13 +151,13 @@ export function redactEvidenceValue(value: string, sensitiveValues: readonly str
     for (const secret of [...sensitiveValues].sort((a, b) => b.length - a.length)) {
         if (secret) text = text.split(secret).join("[redacted]");
     }
-    return text
-        .replace(URL_CREDENTIALS_REGEX, "$1[redacted]@")
-        .replace(/\bBearer\s+[\w.+/~=-]{6,}/gi, "Bearer [redacted]")
-        .replace(BASIC_AUTH_REGEX, "Basic [redacted]")
-        .replace(QUERY_SECRET_REGEX, "$1[redacted]")
-        .replace(SENSITIVE_KEY_VALUE_REGEX, "$1[redacted]")
-        .replace(VAULT_TOKEN_REGEX, "[redacted]");
+    return redactSensitiveKeyValues(
+        text
+            .replace(URL_CREDENTIALS_REGEX, "$1[redacted]@")
+            .replace(/\bBearer\s+[\w.+/~=-]{6,}/gi, "Bearer [redacted]")
+            .replace(BASIC_AUTH_REGEX, "Basic [redacted]")
+            .replace(QUERY_SECRET_REGEX, "$1[redacted]"),
+    ).replace(VAULT_TOKEN_REGEX, "[redacted]");
 }
 
 export function redactEvidenceText(

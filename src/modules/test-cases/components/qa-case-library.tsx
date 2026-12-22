@@ -7,6 +7,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
@@ -189,6 +190,7 @@ const MANUAL_FILE_FILTER = "__manual__";
 type OutcomeFilterValue =
   | "all"
   | "failed"
+  | "needs_review"
   | "failed_any"
   | "passed"
   | "flaky"
@@ -372,6 +374,7 @@ function compactPrepBadge(
 function renderCaseOutcomeBadge(status: QaReviewCase["status"]) {
   if (status === "PASS") return <StatusBadge status="PASS" />;
   if (status === "FAIL") return <StatusBadge status="FAIL" />;
+  if (status === "NEEDS_REVIEW") return <StatusBadge status="NEEDS_REVIEW" />;
   if (status === "FLAKY") return <StatusBadge status="FLAKY" />;
   if (status === "BLOCKED") return <StatusBadge status="BLOCKED" />;
   if (status === "ERROR") {
@@ -712,8 +715,10 @@ export function QaCaseLibrary({
         const prep = prepFor(item);
         if (outcomeFilter === "failed") {
           if (latest !== "FAIL") return false;
+        } else if (outcomeFilter === "needs_review") {
+          if (latest !== "NEEDS_REVIEW") return false;
         } else if (outcomeFilter === "failed_any") {
-          if (!["FAIL", "ERROR", "BLOCKED", "FLAKY"].includes(latest)) return false;
+          if (!["FAIL", "NEEDS_REVIEW", "ERROR", "BLOCKED", "FLAKY"].includes(latest)) return false;
         } else if (outcomeFilter === "passed") {
           if (latest !== "PASS") return false;
         } else if (outcomeFilter === "flaky") {
@@ -1124,7 +1129,7 @@ export function QaCaseLibrary({
           });
           const c = run.counts;
           setMessage(
-            `Test run completed: ${c.PASS ?? 0} passed · ${c.FAIL ?? 0} failed · ${c.FLAKY ?? 0} flaky · ${(c.ERROR ?? 0) + (c.BLOCKED ?? 0)} error/blocked.`,
+            `Test run completed: ${c.PASS ?? 0} passed · ${c.FAIL ?? 0} failed${(c.NEEDS_REVIEW ?? 0) > 0 ? ` · ${c.NEEDS_REVIEW} needs review` : ""} · ${c.FLAKY ?? 0} flaky · ${(c.ERROR ?? 0) + (c.BLOCKED ?? 0)} error/blocked.`,
           );
           router.refresh();
           window.setTimeout(() => {
@@ -1978,8 +1983,9 @@ export function QaCaseLibrary({
             onValueChange={(next) => setOutcomeFilter(next as OutcomeFilterValue)}
             options={[
               { value: "all", label: "All statuses" },
+              { value: "needs_review", label: "Needs Review" },
               { value: "failed", label: "Failed only" },
-              { value: "failed_any", label: "Failed / Error / Blocked / Flaky" },
+              { value: "failed_any", label: "Failed / Needs Review / Error / Blocked / Flaky" },
               { value: "passed", label: "Passed" },
               { value: "flaky", label: "Flaky" },
               { value: "not_run", label: "Not run yet" },
@@ -2033,6 +2039,29 @@ export function QaCaseLibrary({
             .
           </span>
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={isBusy || !selectedReady.length}
+              className="h-7 px-2.5 text-xs"
+              title={!selectedReady.length ? "No selected cases are ready to run." : undefined}
+              onClick={() =>
+                startRun({
+                  selected: selectedReady,
+                  label: `Selected cases (${selectedReady.length})`,
+                  initiator: "selected",
+                })
+              }
+            >
+              {isBulkRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {isBulkRunning
+                ? "Running…"
+                : `Run selected (${selectedReady.length})`}
+            </Button>
             {!allVisibleSelected && visibleActive.length > pagedVisibleActive.length ? (
               <Button
                 type="button"
@@ -2120,11 +2149,20 @@ export function QaCaseLibrary({
               );
               const isSelected = selectedActive.includes(item.id);
               const isInActiveRun = isRunning && runningCaseIds.includes(item.id);
+              const completedInRun = activeProgress?.completedTestCaseIds ?? [];
+              const isFinishedInActiveRun =
+                isInActiveRun &&
+                (activeProgress?.phase === "writeback" ||
+                  activeProgress?.phase === "completed" ||
+                  completedInRun.includes(item.case_key) ||
+                  completedInRun.includes(item.id));
               const isActivelyExecuting =
                 isInActiveRun &&
+                !isFinishedInActiveRun &&
+                activeProgress?.phase === "execution" &&
                 (activeProgress?.currentTestCaseId === item.case_key ||
                   activeProgress?.currentTestCaseId === item.id ||
-                  (runningCaseIds.length === 1 && activeProgress?.phase === "execution"));
+                  runningCaseIds.length === 1);
               const canRunCase = canEdit && !item.retired && ready.includes(item);
               const canPrepareCase =
                 canEdit &&
@@ -2334,6 +2372,15 @@ export function QaCaseLibrary({
                         >
                           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           Running
+                        </Badge>
+                      ) : isFinishedInActiveRun ? (
+                        <Badge
+                          variant="default"
+                          className="inline-flex items-center gap-1 border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          title="Execution finished for this case; waiting for the run to finalize results."
+                        >
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          Finished
                         </Badge>
                       ) : (
                         <Badge
