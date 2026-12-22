@@ -354,6 +354,7 @@ export function processParsedWorksheet(
     sheetName?: string;
     headerRowIndexOverride?: number;
     mappingOverride?: ColumnMapping;
+    caseRowsOnly?: boolean;
   },
 ): ImportProcessingResult {
   const sheetName =
@@ -400,6 +401,7 @@ export function processParsedWorksheet(
     rows: worksheet.rows,
     descriptors: headerAnalysis.descriptors,
     mapping: activeMapping,
+    caseRowsOnly: options?.caseRowsOnly,
   });
 
   const structureIssues = validateImportFileStructure({

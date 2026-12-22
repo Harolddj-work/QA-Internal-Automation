@@ -4,6 +4,7 @@ import type {
   NormalizedTestStep,
 } from "../../../shared/types/import.ts";
 import type { ColumnDescriptor } from "./column-mapping.ts";
+import { isWorkbookCaseRow } from "../../../../apps/worker/src/pipeline/normalize.ts";
 
 const STEP_PREFIX_PATTERN = /^(?:step\s*\d+\s*[:.)\-]?|\d+\s*[.)\-:])\s*/i;
 
@@ -78,8 +79,9 @@ export function normalizeImportedRecords(params: {
   rows: readonly (readonly string[])[];
   descriptors: readonly ColumnDescriptor[];
   mapping: ColumnMapping;
+  caseRowsOnly?: boolean;
 }): NormalizationOutput {
-  const { sheetName, headerRowIndex, rows, descriptors, mapping } = params;
+  const { sheetName, headerRowIndex, rows, descriptors, mapping, caseRowsOnly } = params;
   const sheetSlug = sanitizeSheetKey(sheetName);
   const records: ImportedTestCase[] = [];
   let skippedEmptyRowCount = 0;
@@ -127,6 +129,7 @@ export function normalizeImportedRecords(params: {
     const preconditionsRaw = readMappedCell(row, mapping.preconditions).trim();
     const stepsOriginal = readMappedCell(row, mapping.steps);
     const expectedResultRaw = readMappedCell(row, mapping.expectedResult).trim();
+    if (caseRowsOnly && !isWorkbookCaseRow(testCaseIdRaw, titleRaw, stepsOriginal.trim(), expectedResultRaw)) continue;
     const testDataRaw = readMappedCell(row, mapping.testData).trim();
     const priorityRaw = readMappedCell(row, mapping.priority).trim();
     const tagsOriginalRaw = readMappedCell(row, mapping.tags).trim();

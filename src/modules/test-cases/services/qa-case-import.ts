@@ -21,6 +21,7 @@ const EXCLUDED_SHEET_NAMES = new Set(["faqs", "terms registry"]);
 
 export interface PreparedImportCase {
   key: string;
+  generatedIdentity?: boolean;
   needsCredentialReview: boolean;
   extractedCredentials?: ExtractedCredential[];
   content: QaCaseContent;
@@ -30,6 +31,23 @@ export interface PreparedWorkbookImport {
   cases: PreparedImportCase[];
   availableSheets: string[];
   sheetsProcessed: string[];
+}
+
+export function findCompleteImportSheet(cases: readonly PreparedImportCase[], limit: number): string | undefined {
+  const keys = new Set<string>();
+  const bySheet = new Map<string, { keys: Set<string>; count: number }>();
+  for (const item of cases) {
+    const key = item.key.toLowerCase();
+    const sheet = item.content.sourceSheet;
+    if (!sheet) return undefined;
+    keys.add(key);
+    const group = bySheet.get(sheet) ?? { keys: new Set<string>(), count: 0 };
+    group.keys.add(key);
+    group.count += 1;
+    bySheet.set(sheet, group);
+  }
+  const complete = [...bySheet].filter(([, group]) => group.count === keys.size && group.keys.size === keys.size && group.count <= limit);
+  return complete.length === 1 ? complete[0]?.[0] : undefined;
 }
 
 export function prepareImportedCase(
@@ -44,7 +62,7 @@ export function prepareImportedCase(
     channel?: string | null;
     actorRole?: string | null;
   },
-  options?: { extractCredentials?: boolean },
+  options?: { extractCredentials?: boolean; draft?: boolean },
 ): {
   needsCredentialReview: boolean;
   extractedCredentials: ExtractedCredential[];
@@ -78,7 +96,8 @@ export function prepareImportedCase(
         ...(fields.channel?.trim() ? { channel: fields.channel.trim() } : {}),
         ...(fields.actorRole?.trim() ? { actorRole: fields.actorRole.trim() } : {}),
         draft:
-          !fields.precondition.trim()
+          options.draft === true
+          || !fields.precondition.trim()
           || !fields.steps.trim()
           || !fields.expected.trim(),
       }),
@@ -108,12 +127,38 @@ export function prepareImportedCase(
       ...(fields.channel?.trim() ? { channel: fields.channel.trim() } : {}),
       ...(fields.actorRole?.trim() ? { actorRole: fields.actorRole.trim() } : {}),
       draft:
-        needsCredentialReview
+        options?.draft === true
+        || needsCredentialReview
         || !fields.precondition.trim()
         || !fields.steps.trim()
         || !fields.expected.trim(),
     }),
   };
+}
+
+function prepareWorksheetCases(
+  rows: readonly (Parameters<typeof prepareImportedCase>[0] & { key?: string | null; rowNumber: number })[],
+  sheetName: string,
+  extractCredentials?: boolean,
+): PreparedImportCase[] {
+  const usedKeys = new Set(rows.flatMap(row => row.key?.trim() ? [row.key.trim().toLowerCase()] : []));
+  const sheetSlug = sheetName.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "SHEET";
+  return rows.map(({ key: originalKey, rowNumber, ...fields }) => {
+    const title = fields.title.trim();
+    let key = originalKey?.trim();
+    const generatedIdentity = !key || !title;
+    if (!key) {
+      const base = `TEMP-${sheetSlug}-${rowNumber}`;
+      key = base;
+      for (let suffix = 2; usedKeys.has(key.toLowerCase()); suffix += 1) key = `${base}-${suffix}`;
+      usedKeys.add(key.toLowerCase());
+    }
+    return {
+      key,
+      ...(generatedIdentity ? { generatedIdentity } : {}),
+      ...prepareImportedCase({ ...fields, title: title || `${sheetName} row ${rowNumber}` }, { extractCredentials, draft: generatedIdentity }),
+    };
+  });
 }
 
 function cleanFileStem(fileName: string): string {
@@ -326,9 +371,9 @@ export function prepareCaseWorkbook(
       );
 
   return targetSheets.flatMap((sheetName) => {
-    const sheet = processParsedWorksheet(parsed, { sheetName });
-    return sheet.records.flatMap((row) => {
-      if (!row.testCaseId || !row.title) return [];
+    const sheet = processParsedWorksheet(parsed, { sheetName, caseRowsOnly: true });
+    const canGenerateIdentity = !sheet.isDefectTrackerLike && Boolean(sheet.mapping.steps && sheet.mapping.expectedResult);
+    const rows = sheet.records.filter((row) => canGenerateIdentity || (row.testCaseId && row.title)).map((row) => {
       const channel =
         row.sourceValues.Channel
         ?? row.sourceValues.channel
@@ -339,26 +384,21 @@ export function prepareCaseWorkbook(
         ?? row.sourceValues.Actor
         ?? row.sourceValues.Role
         ?? undefined;
-      return [
-        {
-          key: row.testCaseId,
-          ...prepareImportedCase(
-            {
-              title: row.title,
-              precondition: row.preconditions ?? "",
-              testData: row.testData ?? "",
-              steps: row.stepsOriginal,
-              expected: row.expectedResult,
-              sourceFile: fileName,
-              sourceSheet: sheetName,
-              channel,
-              actorRole,
-            },
-            { extractCredentials: options?.extractCredentials },
-          ),
-        },
-      ];
+      return {
+        key: row.testCaseId,
+        rowNumber: row.sourceRowNumber,
+        title: row.title,
+        precondition: row.preconditions ?? "",
+        testData: row.testData ?? "",
+        steps: row.stepsOriginal,
+        expected: row.expectedResult,
+        sourceFile: fileName,
+        sourceSheet: sheetName,
+        channel,
+        actorRole,
+      };
     });
+    return prepareWorksheetCases(rows, sheetName, options?.extractCredentials);
   });
 }
 
@@ -403,34 +443,25 @@ export async function prepareCaseWorkbookFromExcel(
   const sheetsProcessed: string[] = [];
 
   for (const worksheet of targetWorksheets) {
-    const headerMap = findHeaderMap(worksheet);
+    const headerMap = findHeaderMap(worksheet, true);
     if (!headerMap) continue;
-    const rows = extractWorksheetCases(worksheet, headerMap);
+    const rows = extractWorksheetCases(worksheet, headerMap, true);
     if (!rows.length) continue;
     sheetsProcessed.push(worksheet.name);
 
-    for (const row of rows) {
-      const title = (row.testScenario ?? "").trim();
-      const key = (row.testCaseId ?? "").trim();
-      if (!key || !title) continue;
-      imported.push({
-        key,
-        ...prepareImportedCase(
-          {
-            title,
-            precondition: row.preCondition ?? "",
-            testData: row.testData ?? "",
-            steps: row.testSteps ?? "",
-            expected: row.expectedOutput ?? "",
-            sourceFile: fileName,
-            sourceSheet: worksheet.name,
-            channel: row.channel,
-            actorRole: row.actorRole,
-          },
-          { extractCredentials },
-        ),
-      });
-    }
+    imported.push(...prepareWorksheetCases(rows.map(row => ({
+      key: row.testCaseId,
+      rowNumber: row.sourceRow,
+      title: row.testScenario ?? "",
+      precondition: row.preCondition ?? "",
+      testData: row.testData ?? "",
+      steps: row.testSteps ?? "",
+      expected: row.expectedOutput ?? "",
+      sourceFile: fileName,
+      sourceSheet: worksheet.name,
+      channel: row.channel,
+      actorRole: row.actorRole,
+    })), worksheet.name, extractCredentials));
   }
 
   if (imported.length === 0) {

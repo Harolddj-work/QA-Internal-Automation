@@ -3,8 +3,10 @@ import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import { isRecord, parseApiValidationConfig, parseCaseContent, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
 import {
+  findCompleteImportSheet,
   prepareCaseWorkbookFromExcel,
   resolveExcelImportConflicts,
+  type PreparedWorkbookImport,
 } from "@/modules/test-cases/services/qa-case-import";
 import {
   collectVaultTokenIdsFromFields,
@@ -29,9 +31,10 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const privateHeaders = { "Cache-Control": "private, no-store" };
+const MAX_CASES_PER_IMPORT = 500;
 const problem = (error: string, status = 400) => Response.json({ error }, { status, headers: privateHeaders });
 
-async function readImport(request: Request) {
+async function readImport(request: Request): Promise<PreparedWorkbookImport & { fileName: string; completeSheet?: string }> {
   const form = await request.formData();
   const file = form.get("workbook");
   const rawSheetName = form.get("sheetName");
@@ -46,9 +49,23 @@ async function readImport(request: Request) {
   if (!result.cases.length) {
     throw new Error(
       sheetName && sheetName !== "__all__"
-        ? `No test cases with IDs and titles were found in worksheet "${sheetName}".`
-        : "No test cases with IDs and titles were found.",
+        ? `No test case rows were recognized in worksheet "${sheetName}". Check the Test Steps and Expected Result columns.`
+        : "No test case rows were recognized. Check the Test Steps and Expected Result columns.",
     );
+  }
+
+  if (result.cases.length > MAX_CASES_PER_IMPORT) {
+    const completeSheet = !sheetName ? findCompleteImportSheet(result.cases, MAX_CASES_PER_IMPORT) : undefined;
+    if (!completeSheet) {
+      throw new Error(`The selected import contains ${result.cases.length} cases. Choose a worksheet with up to ${MAX_CASES_PER_IMPORT} cases.`);
+    }
+    return {
+      ...result,
+      fileName: file.name,
+      cases: result.cases.filter((item) => item.content.sourceSheet === completeSheet),
+      sheetsProcessed: [completeSheet],
+      completeSheet,
+    };
   }
   return {
     fileName: file.name,
@@ -76,6 +93,8 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       sourceFile: string;
       sheetsProcessed: string[];
       separatedCount: number;
+      generatedIdentityCount: number;
+      completeSheet?: string;
       otherFilesDetected: string[];
       conversationConflicts: Array<{ key: string; resolution: string; reason: string }>;
     } | null = null;
@@ -129,6 +148,8 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         sourceFile: parsed.fileName,
         sheetsProcessed: parsed.sheetsProcessed,
         separatedCount: resolved.separatedCount,
+        generatedIdentityCount: resolved.cases.filter((item) => item.generatedIdentity).length,
+        ...(parsed.completeSheet ? { completeSheet: parsed.completeSheet } : {}),
         otherFilesDetected: resolved.otherFilesDetected,
         conversationConflicts: resolved.conversationConflicts,
       };

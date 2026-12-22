@@ -25,6 +25,7 @@ export const CANONICAL_FIELD_DEFINITIONS: readonly CanonicalFieldDefinition[] = 
     description: "Unique reference identifier for the test case",
     exactNames: ["test case id", "testcase id", "test case identifier"],
     aliases: [
+      "regression id",
       "test id",
       "test case reference",
       "test case ref",

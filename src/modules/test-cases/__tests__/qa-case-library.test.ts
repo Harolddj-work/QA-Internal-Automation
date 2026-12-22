@@ -5,6 +5,7 @@ import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
+  findCompleteImportSheet,
   prepareCaseWorkbook,
   prepareCaseWorkbookFromExcel,
   prepareImportedCase,
@@ -291,6 +292,55 @@ async function buildSampleWorkbookBuffer(): Promise<Uint8Array> {
 }
 
 describe("Custom Test Case Import & Conflict Separation", () => {
+  it("identifies regression cases, skips headings, and gives incomplete identities stable draft values", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Unfiltered");
+    const headers = ["Priority", "Regression ID", "Source Test Case ID", "Test Scenario", "Pre-Condition", "Test Steps", "Expected Result"];
+    sheet.addRow(headers);
+    sheet.mergeCells("A2:G2");
+    sheet.getCell("A2").value = "Sprint 1 regression";
+    sheet.addRow(["High", "REG-001", "UAT-01", "Open history", "Signed in", "Open history", "History is visible"]);
+    sheet.addRow(["High", "", "", "Open settings", "Signed in", "Open settings", "Settings are visible"]);
+    sheet.addRow(headers);
+    sheet.addRow(["High", "REG-003", "", "", "Signed in", "Open reviews", "Reviews are visible"]);
+    sheet.addRow(["", "", "", "Notes for testers"]);
+    const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
+    const file = "Regression.xlsx";
+    const expected = [
+      ["REG-001", "Open history", false],
+      ["TEMP-UNFILTERED-4", "Open settings", true],
+      ["REG-003", "Unfiltered row 6", true],
+    ];
+    const readCase = ({ key, content }: Awaited<ReturnType<typeof prepareCaseWorkbookFromExcel>>["cases"][number]) =>
+      [key, content.title, content.draft];
+    const imported = await prepareCaseWorkbookFromExcel(bytes, file, bytes.length, { sheetName: "Unfiltered" });
+    assert.deepEqual(imported.cases.map(readCase), expected);
+    assert.deepEqual(prepareCaseWorkbook(bytes, file, bytes.length, { sheetName: "Unfiltered" }).map(readCase), expected);
+  });
+
+  it("creates draft identities when the source only has explicit step and expected-result columns", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Cases");
+    sheet.addRows([["Test Steps", "Expected Result"], ["Open history", "History is visible"], ["Notes only"]]);
+    const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
+    const result = await prepareCaseWorkbookFromExcel(bytes, "Regression.xlsx", bytes.byteLength);
+    assert.equal(result.cases.length, 1);
+    assert.equal(result.cases[0]?.key, "TEMP-CASES-2");
+    assert.equal(result.cases[0]?.content.title, "Cases row 2");
+    assert.equal(result.cases[0]?.content.draft, true);
+  });
+
+  it("chooses a single complete worksheet only when it covers every case ID within the limit", async () => {
+    const bytes = await buildSampleWorkbookBuffer();
+    const { cases: [first] } = await prepareCaseWorkbookFromExcel(bytes, "Haraya_UAT.xlsx", bytes.byteLength);
+    assert.ok(first);
+    const other = { ...first, key: "TC-002" };
+    const copy = { ...first, content: { ...first.content, sourceSheet: "Filtered" } };
+    assert.equal(findCompleteImportSheet([copy, first, other], 2), "Forms");
+    assert.equal(findCompleteImportSheet([copy, first, other], 1), undefined);
+    assert.equal(findCompleteImportSheet([first, other, { ...copy, key: "TC-003" }], 2), undefined);
+  });
+
   it("imports selected worksheets or all worksheets while preserving sourceFile, sourceSheet, and channel", async () => {
     const bytes = await buildSampleWorkbookBuffer();
 

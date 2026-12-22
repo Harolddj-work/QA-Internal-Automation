@@ -2,8 +2,8 @@ import type { Cell, Row, Worksheet } from "exceljs";
 import type { NormalizedTestCase, PipelineIssue } from "./types.js";
 
 const HEADER_ALIASES: Record<string, string[]> = {
-  testCaseId: ["test case id", "testcase id", "test case", "test id"],
-  testScenario: ["test scenario", "scenario", "test case scenario"],
+  testCaseId: ["test case id", "testcase id", "test case", "test id", "regression id"],
+  testScenario: ["test scenario", "scenario", "test case scenario", "test case title", "testcase title", "test case name"],
   preCondition: ["pre-condition", "pre condition", "precondition"],
   testData: ["test data", "data"],
   testSteps: ["test steps", "steps", "step"],
@@ -45,21 +45,30 @@ function normalizeHeader(value: string | null): string {
   return (value ?? "").toLowerCase().replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
-export function findHeaderMap(worksheet: Worksheet): HeaderMap | null {
+export function findHeaderMap(worksheet: Worksheet, allowMissingIdentity = false): HeaderMap | null {
   const scanLimit = Math.min(worksheet.rowCount, 30);
   for (let rowNumber = 1; rowNumber <= scanLimit; rowNumber += 1) {
     const row = worksheet.getRow(rowNumber);
     const found: Partial<Record<keyof typeof HEADER_ALIASES, number>> = {};
+    let regressionId: number | undefined;
     row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+      if (cell.isMerged && cell.master !== cell) return;
       const header = normalizeHeader(cellText(cell));
+      if (header === "regression id") {
+        regressionId = columnNumber;
+        return;
+      }
       for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
         if (aliases.includes(header)) {
           found[field as keyof typeof HEADER_ALIASES] = columnNumber;
         }
       }
     });
-    // These fields identify a real test-case table. Test Data is optional.
-    if (found.testCaseId && found.testScenario && found.testSteps && found.expectedOutput) {
+    if (!found.testCaseId && regressionId !== undefined) found.testCaseId = regressionId;
+    if (found.testSteps && found.expectedOutput && (
+      (found.testCaseId && found.testScenario) || (allowMissingIdentity &&
+        (found.testCaseId || found.testScenario || normalizeHeader(getValue(row, found.testSteps)) === "test steps"))
+    )) {
       return { headerRow: rowNumber, columns: found };
     }
   }
@@ -67,7 +76,18 @@ export function findHeaderMap(worksheet: Worksheet): HeaderMap | null {
 }
 
 function getValue(row: Row, column: number | undefined): string | null {
-  return column ? cellText(row.getCell(column)) : null;
+  if (!column) return null;
+  const cell = row.getCell(column);
+  // A heading merged across many columns must not act as data in each column.
+  return cell.isMerged && cell.master.fullAddress.col !== column ? null : cellText(cell);
+}
+
+export function isWorkbookCaseRow(id: string, title: string, steps: string, expected: string): boolean {
+  const headerId = HEADER_ALIASES.testCaseId!.includes(normalizeHeader(id));
+  const repeatedHeader = HEADER_ALIASES.testSteps!.includes(normalizeHeader(steps)) &&
+    HEADER_ALIASES.expectedOutput!.includes(normalizeHeader(expected));
+  if (headerId || repeatedHeader) return false;
+  return Boolean(id || (steps && expected) || (title && (steps || expected)));
 }
 
 function isPassed(status: string | null): boolean {
@@ -77,24 +97,27 @@ function isPassed(status: string | null): boolean {
 export function extractWorksheetCases(
   worksheet: Worksheet,
   headerMap: HeaderMap,
+  allowMissingIdentity = false,
 ): NormalizedTestCase[] {
   const columns = headerMap.columns;
   const cases: NormalizedTestCase[] = [];
 
   for (let rowNumber = headerMap.headerRow + 1; rowNumber <= worksheet.rowCount; rowNumber += 1) {
     const row = worksheet.getRow(rowNumber);
-    const testCaseId = getValue(row, columns.testCaseId);
-    if (!testCaseId) continue;
-    // Some Excel workbooks contain repeated header rows inside merged/hidden regions.
-    if (HEADER_ALIASES.testCaseId?.includes(normalizeHeader(testCaseId)) ?? false) continue;
+    const testCaseId = getValue(row, columns.testCaseId) ?? "";
+    const testScenario = getValue(row, columns.testScenario);
+    const testSteps = getValue(row, columns.testSteps);
+    const expectedOutput = getValue(row, columns.expectedOutput);
+    if ((!testCaseId && !allowMissingIdentity) || !isWorkbookCaseRow(testCaseId, testScenario ?? "", testSteps ?? "", expectedOutput ?? "")) continue;
 
     const originalStatus = getValue(row, columns.status);
     const issues: PipelineIssue[] = [];
     const fields: Array<[string, string | null]> = [
-      ["Test Scenario", getValue(row, columns.testScenario)],
+      ["Test Case ID", testCaseId],
+      ["Test Scenario", testScenario],
       ["Pre-Condition", getValue(row, columns.preCondition)],
-      ["Test Steps", getValue(row, columns.testSteps)],
-      ["Expected Output", getValue(row, columns.expectedOutput)],
+      ["Test Steps", testSteps],
+      ["Expected Output", expectedOutput],
     ];
 
     for (const [field, value] of fields) {
@@ -113,11 +136,11 @@ export function extractWorksheetCases(
       testCaseId,
       channel: getValue(row, columns.channel),
       actorRole: getValue(row, columns.actorRole),
-      testScenario: getValue(row, columns.testScenario),
+      testScenario,
       preCondition: getValue(row, columns.preCondition),
       testData: getValue(row, columns.testData),
-      testSteps: getValue(row, columns.testSteps),
-      expectedOutput: getValue(row, columns.expectedOutput),
+      testSteps,
+      expectedOutput,
       actualResult: getValue(row, columns.actualResult),
       originalStatus,
       remarks: getValue(row, columns.remarks),

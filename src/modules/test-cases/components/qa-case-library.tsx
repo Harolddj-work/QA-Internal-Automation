@@ -794,6 +794,7 @@ export function QaCaseLibrary({
     if (!parsedWorkbook || !selectedSheetName) return null;
     return processParsedWorksheet(parsedWorkbook, {
       sheetName: selectedSheetName,
+      caseRowsOnly: true,
       headerRowIndexOverride: headerRowOverride,
       mappingOverride,
     });
@@ -855,6 +856,8 @@ export function QaCaseLibrary({
           sourceFile?: string;
           sheetsProcessed?: string[];
           separatedCount?: number;
+          generatedIdentityCount?: number;
+          completeSheet?: string;
           otherFilesDetected?: string[];
           conversationConflicts?: readonly unknown[];
           preparation?: CasePreparation[];
@@ -917,8 +920,15 @@ export function QaCaseLibrary({
             conflictCount > 0
               ? ` ${conflictCount} structured chat ${conflictCount === 1 ? "case" : "cases"} kept existing configuration pending review.`
               : "";
+          const generatedCount = response.generatedIdentityCount ?? 0;
+          const generatedNotice = generatedCount > 0
+            ? ` Saved ${generatedCount} ${generatedCount === 1 ? "case" : "cases"} as drafts with temporary IDs or titles.`
+            : "";
+          const completeSheetNotice = response.completeSheet
+            ? ` Imported "${response.completeSheet}" because it covers every case ID and fits the 500-case import limit.`
+            : "";
           setMessage(
-            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote} — ready to edit, filter, retire, or run below.${separatedNote}${vaultNotice}${reviewNotice}${conflictNotice}`,
+            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote}.${separatedNote}${vaultNotice}${reviewNotice}${conflictNotice}${generatedNotice}${completeSheetNotice}`,
           );
           if (response.sourceFile) {
             setFileFilter(response.sourceFile);
@@ -1516,7 +1526,7 @@ export function QaCaseLibrary({
                         size="sm"
                         variant="outline"
                         disabled={isBusy}
-                        onClick={() => void importWorkbookFile(selectedFile)}
+                        onClick={() => void importWorkbookFile(selectedFile, "__all__")}
                       >
                         Re-import All Sheets
                       </Button>
