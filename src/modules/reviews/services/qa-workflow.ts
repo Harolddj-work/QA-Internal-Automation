@@ -43,6 +43,8 @@ import {
   type QaCaseApiValidationConfig,
   type QaCaseContent,
   type QaCaseSnapshot,
+  type QaThresholdConfig,
+  type QaVerdictOverride,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
 import type { EvidenceCoverageSummary, TargetEnvironmentMetadata } from "../../../../apps/worker/src/execution/evidence.ts";
@@ -53,12 +55,14 @@ import type { QaRunCertificationSummary } from "./run-certification.ts";
 export {
   apiValidationFieldKeys,
   apiValidationFieldLabels,
+  DEFAULT_QA_THRESHOLDS,
   failureCategories,
   matchingMethods,
   maxApprovedAnswers,
   maxConversationTurns,
   outcomeLabels,
   outcomeStatuses,
+  qaOverrideStatuses,
   qaRoleLabels,
   qaRoles,
 } from "../../../../apps/worker/src/qa/contracts.ts";
@@ -92,6 +96,11 @@ export type {
   QaCaseApiValidationConfig,
   QaCaseContent,
   QaRole,
+  QaThresholdAuditEntry,
+  QaThresholdBand,
+  QaThresholdConfig,
+  QaVerdictOverride,
+  QaVerdictOverrideStatus,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 export const reviewStatusLabels: Record<string, string> = {
   submitted: "Awaiting senior review", in_review: "In senior review", approved: "With QA Manager",
@@ -138,11 +147,20 @@ export interface QaRun {
     counts: Record<OutcomeStatus, number>;
     cases: QaResultCase[];
     generatedAt?: string;
+    thresholds?: QaThresholdConfig;
     environment?: TargetEnvironmentMetadata;
     evidenceCoverage?: EvidenceCoverageSummary;
   } | null;
   classifications: Record<string, string>;
-  suite: Array<Omit<QaReviewCase, "status" | "runId"> & { status: OutcomeStatus; runId: string }>;
+  overrides?: Record<string, QaVerdictOverride>;
+  suite: Array<Omit<QaReviewCase, "status" | "runId"> & {
+    status: OutcomeStatus;
+    runId: string;
+    originalStatus?: OutcomeStatus;
+    overrideReason?: string;
+    overriddenBy?: string;
+    overriddenAt?: string;
+  }>;
   certification?: QaRunCertificationSummary;
   comparison?: RunComparison | null;
 }

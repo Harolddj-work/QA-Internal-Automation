@@ -123,6 +123,7 @@ export async function runAction(
 export interface Observation {
     structured?: AssertionEvidence;
     reviewRequired?: boolean;
+    needsReview?: boolean;
     passed: boolean;
     detail: string;
 }
@@ -339,6 +340,7 @@ async function observeConfigured(page: Page, assertion: PlannedAssertion, timeou
         return {
             passed: result.passed,
             reviewRequired: result.reviewRequired,
+            ...(result.needsReview === true ? { needsReview: true } : {}),
             detail: result.explanation,
             structured: {
                 method,
@@ -347,6 +349,9 @@ async function observeConfigured(page: Page, assertion: PlannedAssertion, timeou
                 explanation: result.explanation,
                 ...(result.score !== undefined ? { score: result.score } : {}),
                 ...(result.matchedAnswer ? { matchedAnswer: safe(result.matchedAnswer) } : {}),
+                ...(result.thresholdBand ? { thresholdBand: result.thresholdBand } : {}),
+                ...(result.appliedThresholds ? { appliedThresholds: result.appliedThresholds } : {}),
+                ...(result.modelVersion ? { modelVersion: result.modelVersion } : {}),
             },
         };
     }

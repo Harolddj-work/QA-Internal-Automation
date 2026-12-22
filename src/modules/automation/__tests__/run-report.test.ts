@@ -329,6 +329,58 @@ describe("RPT-01 Run Report Model & Excel Export", () => {
     ]);
   });
 
+  it("reports AIV-06 QA verdict overrides in summary totals, Test Results, and the QA Verdict Overrides Excel sheet", async () => {
+    const { selection, cases, classifications } = buildSampleFixtures();
+    const needsReviewCase = {
+      ...cases[1]!,
+      status: "NEEDS_REVIEW" as const,
+    };
+    const report = buildRunReportModel({
+      runId: "aiv06-override-run",
+      rootRunId: "aiv06-override-run",
+      parentRunId: null,
+      projectName: "Haraya Bank AI QA",
+      runStatus: "COMPLETED",
+      selection,
+      cases: [cases[0]!, needsReviewCase],
+      classifications,
+      thresholds: { passThreshold: 85, failThreshold: 55 },
+      overrides: {
+        [needsReviewCase.caseId]: {
+          caseId: needsReviewCase.caseId,
+          originalStatus: "NEEDS_REVIEW",
+          overrideStatus: "PASS",
+          reason: "Confirmed reply phrasing satisfies compliance team guidelines.",
+          actorId: "qa-user-1",
+          actorName: "Harold QA",
+          updatedAt: "2026-12-22T02:30:00.000Z",
+        },
+      },
+    });
+
+    // Effective totals reflect the QA override (both cases PASS, 0 NEEDS_REVIEW)
+    assert.equal(report.totals.counts.PASS, 2);
+    assert.equal(report.totals.counts.NEEDS_REVIEW, 0);
+    assert.equal(report.overrideCount, 1);
+    assert.equal(report.overrides[0]!.originalStatus, "NEEDS_REVIEW");
+    assert.equal(report.overrides[0]!.overrideStatus, "PASS");
+    assert.ok(report.cases.every((row) => row.verdictReason.trim().length > 0));
+
+    const buffer = await buildRunReportExcelBuffer(report);
+    const parsed = XLSX.read(buffer, { type: "buffer" });
+    assert.ok(parsed.SheetNames.includes(RUN_REPORT_SHEET_NAMES.overrides));
+
+    const overrideSheetRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      parsed.Sheets[RUN_REPORT_SHEET_NAMES.overrides]!,
+    );
+    assert.equal(overrideSheetRows.length, 1);
+    assert.equal(overrideSheetRows[0]!["Test Case ID"], needsReviewCase.key);
+    assert.equal(overrideSheetRows[0]!["Original Verdict"], "Needs Review");
+    assert.equal(overrideSheetRows[0]!["QA Override"], "Passed");
+    assert.match(String(overrideSheetRows[0]!["Override Reason"]), /compliance\s+team guidelines/);
+    assert.equal(overrideSheetRows[0]!["Overridden By"], "Harold QA");
+  });
+
   it("1. computes exact totals and pass rate matching case results", () => {
     const { cases } = buildSampleFixtures();
     const totals = computeRunReportTotals(cases);

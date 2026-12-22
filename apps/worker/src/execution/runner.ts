@@ -772,6 +772,9 @@ export async function executeAttempt(
                     explanation: turn.explanation,
                     ...(turn.score !== undefined ? { score: turn.score } : {}),
                     ...(turn.matchedAnswer ? { matchedAnswer: turn.matchedAnswer } : {}),
+                    ...(turn.thresholdBand ? { thresholdBand: turn.thresholdBand } : {}),
+                    ...(turn.appliedThresholds ? { appliedThresholds: turn.appliedThresholds } : {}),
+                    ...(turn.modelVersion ? { modelVersion: turn.modelVersion } : {}),
                 } });
                 if (status !== "PASS") logCollector.push(status === "ERROR" ? "warn" : "error", "runner", detail, turn.number - 1);
                 if (turn.nluValidation) {
@@ -825,7 +828,12 @@ export async function executeAttempt(
                 const reason = `Turn ${decisiveTurn.number}. ${decisiveTurn.explanation}`;
                 result.failureReason = reason;
                 if (result.status === "ERROR") result.errors.push(reason);
-                if (decisiveTurn.status === "REVIEW") result.runtime.reviewRequired = true;
+                if (decisiveTurn.status === "REVIEW") {
+                    result.runtime.reviewRequired = true;
+                    if (decisiveTurn.needsReviewBand === true) {
+                        result.runtime.needsReview = true;
+                    }
+                }
             }
             const igv = conversationTrace?.initialGreetingValidation;
             if (igv) {
@@ -897,6 +905,9 @@ export async function executeAttempt(
                 result.assertions.push({ index, status: outcome.reviewRequired ? "ERROR" : outcome.passed ? "PASS" : "FAIL", detail: `Assertion ${index + 1} (${assertion.type}): ${outcome.detail}`, evidence: outcome.detail, ...(outcome.structured ? { validation: outcome.structured } : {}) });
                 if (outcome.reviewRequired) {
                     result.runtime.reviewRequired = true;
+                    if (outcome.needsReview === true) {
+                        result.runtime.needsReview = true;
+                    }
                     result.errors.push(outcome.detail);
                     return result;
                 }
@@ -1083,6 +1094,12 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             if (dep) referencedSubmissionIds.add(dep.trim().toLowerCase());
         }
         const submissionResults = new Map<string, LinkedSubmissionRecord>();
+        const completedTestCaseIds: string[] = [];
+        const markCaseCompleted = (testCaseId: string) => {
+            if (!completedTestCaseIds.includes(testCaseId)) {
+                completedTestCaseIds.push(testCaseId);
+            }
+        };
 
         for (const [caseIdx, item] of orderedItems.entries()) {
             options.signal?.throwIfAborted();
@@ -1123,11 +1140,13 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             try {
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
                     continue;
                 }
                 const reason = preflight(item, options);
                 if (reason) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
                     continue;
                 }
                 let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
@@ -1137,6 +1156,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     const linked = submissionResults.get(submissionDep.trim().toLowerCase());
                     if (!linked) {
                         results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `Linked submission case "${submissionDep}" must be selected in the same run.`, evidenceContext), null));
+                        markCaseCompleted(item.testCaseId);
                         continue;
                     }
                     progress(`${item.sourceSheet}:${item.sourceRow} resolving ticket submitted by ${submissionDep}...`);
@@ -1150,6 +1170,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     });
                     if (!resolved.ok) {
                         results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", resolved.reason, evidenceContext), null));
+                        markCaseCompleted(item.testCaseId);
                         continue;
                     }
                     runnableItem = substituteRuntimeTokensInCase(runnableItem, {
@@ -1168,6 +1189,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 if (!(await ensureBrowser())) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
                     continue;
                 }
                 const attempts: AttemptResult[] = [];
@@ -1210,6 +1232,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         currentCaseIndex: caseNumber,
                         totalCases,
                         currentTestCaseId: item.testCaseId,
+                        completedTestCaseIds: [...completedTestCaseIds],
                         currentAttempt: n,
                         maxAttempts,
                         retrying: isRetry,
@@ -1239,6 +1262,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         currentCaseIndex: caseNumber,
                         totalCases,
                         currentTestCaseId: item.testCaseId,
+                        completedTestCaseIds: [...completedTestCaseIds],
                         currentAttempt: nextAttempt,
                         maxAttempts: MAX_ATTEMPTS,
                         retrying: true,
@@ -1274,6 +1298,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 await attachApiValidation(summary, capturedTicket);
                 results.push(summary);
+                markCaseCompleted(item.testCaseId);
                 const completionStatus = summary.passedAfterRetry
                     ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length})`
                     : summary.status;
@@ -1285,6 +1310,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     currentCaseIndex: caseNumber,
                     totalCases,
                     currentTestCaseId: item.testCaseId,
+                    completedTestCaseIds: [...completedTestCaseIds],
                     currentAttempt: attempts.length,
                     maxAttempts: MAX_ATTEMPTS,
                     retrying: false,
@@ -1316,6 +1342,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 if (isolatedAttempt.screenshotIssue) isolatedSummary.screenshotWarnings = [isolatedAttempt.screenshotIssue];
                 await attachApiValidation(isolatedSummary, null);
                 results.push(isolatedSummary);
+                markCaseCompleted(item.testCaseId);
                 progress(`${item.sourceSheet}:${item.sourceRow} isolated unexpected failure (${isolatedReason}); continuing remaining test cases.`);
                 await writeWorkflowProgress(options.interactionDirectory, {
                     phase: "execution",
@@ -1324,6 +1351,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     percent: totalCases > 0 ? 38 + Math.round((caseNumber / totalCases) * 50) : 88,
                     currentCaseIndex: caseNumber,
                     totalCases,
+                    completedTestCaseIds: [...completedTestCaseIds],
                     currentTestCaseId: item.testCaseId,
                 });
             }

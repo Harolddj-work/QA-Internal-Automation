@@ -245,6 +245,7 @@ export interface AutomationProgressSnapshot {
   currentCaseIndex?: number;
   totalCases?: number;
   currentTestCaseId?: string;
+  completedTestCaseIds?: string[];
   currentAttempt?: number;
   maxAttempts?: number;
   retrying?: boolean;
@@ -309,6 +310,13 @@ export async function fetchAutomationChallenge(
       ...(typeof rawProgress.currentCaseIndex === "number" ? { currentCaseIndex: rawProgress.currentCaseIndex } : {}),
       ...(typeof rawProgress.totalCases === "number" ? { totalCases: rawProgress.totalCases } : {}),
       ...(typeof rawProgress.currentTestCaseId === "string" ? { currentTestCaseId: rawProgress.currentTestCaseId } : {}),
+      ...(Array.isArray(rawProgress.completedTestCaseIds)
+        ? {
+            completedTestCaseIds: rawProgress.completedTestCaseIds.filter(
+              (id): id is string => typeof id === "string" && id.length > 0,
+            ),
+          }
+        : {}),
       ...(typeof rawProgress.currentAttempt === "number" ? { currentAttempt: rawProgress.currentAttempt } : {}),
       ...(typeof rawProgress.maxAttempts === "number" ? { maxAttempts: rawProgress.maxAttempts } : {}),
       ...(typeof rawProgress.retrying === "boolean" ? { retrying: rawProgress.retrying } : {}),

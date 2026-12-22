@@ -68,31 +68,57 @@ export default async function ProjectUploadPage({
     !snapshot.error && Array.isArray(snapshot.data) ? snapshot.data as QaReviewCase[] : [],
   );
 
-  // Hydrate latest per-case Beta API validation results from completed qa_jobs
+  // Hydrate latest per-case Beta API validation results & AIV-06 QA verdict overrides from completed runs
+  const outcomeRunIds = [
+    ...new Set(
+      Object.values(initialOutcomes)
+        .map((entry) => entry.runId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  ];
   const recentRunIds = (!recentRuns.error && Array.isArray(recentRuns.data))
     ? recentRuns.data.map((r) => String(r.id))
     : [];
-  if (recentRunIds.length > 0) {
-    const { data: jobRows } = await supabase
-      .from("qa_jobs")
-      .select("run_id,result")
-      .in("run_id", recentRunIds);
-    if (Array.isArray(jobRows)) {
-      const jobByRunId = new Map(jobRows.map((j) => [String(j.run_id), j.result]));
-      for (const runId of recentRunIds) {
-        const resObj = jobByRunId.get(runId) as { cases?: Array<{ caseId?: string; version?: number; apiValidation?: ApiValidationResult }> } | null | undefined;
-        if (!Array.isArray(resObj?.cases)) continue;
-        for (const c of resObj.cases) {
-          if (!c?.caseId || !c.apiValidation?.enabled) continue;
-          const existingOutcome = initialOutcomes[c.caseId];
-          if (
-            existingOutcome
-            && !existingOutcome.apiValidation
-            && (existingOutcome.runId === runId || existingOutcome.version === c.version)
-          ) {
-            existingOutcome.apiValidation = c.apiValidation;
-          }
+  const [jobsRes, overridesRes] = await Promise.all([
+    recentRunIds.length > 0
+      ? supabase.from("qa_jobs").select("run_id,result").in("run_id", recentRunIds)
+      : Promise.resolve({ data: null, error: null }),
+    outcomeRunIds.length > 0
+      ? supabase
+          .from("qa_verdict_overrides")
+          .select("run_id,case_id,override_status")
+          .in("run_id", outcomeRunIds)
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+
+  if (Array.isArray(jobsRes.data)) {
+    const jobByRunId = new Map(jobsRes.data.map((j) => [String(j.run_id), j.result]));
+    for (const runId of recentRunIds) {
+      const resObj = jobByRunId.get(runId) as { cases?: Array<{ caseId?: string; version?: number; apiValidation?: ApiValidationResult }> } | null | undefined;
+      if (!Array.isArray(resObj?.cases)) continue;
+      for (const c of resObj.cases) {
+        if (!c?.caseId || !c.apiValidation?.enabled) continue;
+        const existingOutcome = initialOutcomes[c.caseId];
+        if (
+          existingOutcome
+          && !existingOutcome.apiValidation
+          && (existingOutcome.runId === runId || existingOutcome.version === c.version)
+        ) {
+          existingOutcome.apiValidation = c.apiValidation;
         }
+      }
+    }
+  }
+
+  if (!overridesRes.error && Array.isArray(overridesRes.data)) {
+    for (const row of overridesRes.data) {
+      const existingOutcome = initialOutcomes[row.case_id];
+      if (
+        existingOutcome
+        && existingOutcome.runId === row.run_id
+        && (row.override_status === "PASS" || row.override_status === "FAIL")
+      ) {
+        existingOutcome.status = row.override_status;
       }
     }
   }

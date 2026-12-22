@@ -4,12 +4,13 @@ import { getSupabaseServerConfig } from "@/config/env";
 import { isValidUuid } from "@/infrastructure/supabase/api-auth-core";
 import { loadRunComparison } from "@/modules/automation/services/previous-qa-run";
 import { cancelExecutionRun } from "@/modules/automation/services/run-cancellation";
-import { failureCategories, isRecord } from "@/modules/reviews/services/qa-workflow";
+import { failureCategories, isRecord, type QaVerdictOverride } from "@/modules/reviews/services/qa-workflow";
 import {
   summarizeRunCertifications,
   type RawRunReviewRow,
 } from "@/modules/reviews/services/run-certification";
 import { sealResponse } from "../../../../../../apps/worker/src/qa/sealed-response.ts";
+import { validateVerdictOverrideInput } from "../../../../../../apps/worker/src/qa/thresholds.ts";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store" };
@@ -21,12 +22,33 @@ export async function GET(_request: Request, { params }: Context) {
   if (!auth.ok) return auth.response;
   const { runId } = await params;
   if (!isValidUuid(runId)) return fail("Run not found.", 404);
-  const [run, job, classifications] = await Promise.all([
+  const [run, job, classifications, overridesRes] = await Promise.all([
     auth.supabase.from("execution_runs").select("status,user_id,project_id,started_at,completed_at,created_at").eq("id", runId).maybeSingle(),
     auth.supabase.from("qa_jobs").select("root_run_id,parent_run_id,selection,result,progress,challenge,error").eq("run_id", runId).maybeSingle(),
     auth.supabase.from("qa_failure_classifications").select("case_id,category").eq("run_id", runId),
+    auth.supabase
+      .from("qa_verdict_overrides")
+      .select("case_id,original_status,override_status,reason,actor_id,actor_name,updated_at")
+      .eq("run_id", runId),
   ]);
   if (run.error || job.error || classifications.error) return fail("Unable to load the test run.", 500);
+  if (overridesRes.error && overridesRes.error.code !== "42P01" && overridesRes.error.code !== "PGRST205") {
+    return fail("Unable to load verdict overrides.", 500);
+  }
+  const overrides: Record<string, QaVerdictOverride> = Object.fromEntries(
+    (overridesRes.data ?? []).map((row) => [
+      row.case_id,
+      {
+        caseId: row.case_id,
+        originalStatus: row.original_status,
+        overrideStatus: row.override_status,
+        reason: row.reason,
+        actorId: row.actor_id,
+        actorName: row.actor_name,
+        updatedAt: row.updated_at,
+      } satisfies QaVerdictOverride,
+    ]),
+  );
   if (!run.data || !job.data) return fail("Run not found.", 404);
   const { root_run_id, parent_run_id, selection, result, progress, challenge, error } = job.data;
   const [suite, reviewsRes, rootRunRes, chainJobsRes, comparisonRes] = await Promise.all([
@@ -88,6 +110,7 @@ export async function GET(_request: Request, { params }: Context) {
     hasActiveRerun: (activeChainRes.data ?? []).length > 0,
     startedAt: run.data.started_at, completedAt: run.data.completed_at, createdAt: run.data.created_at,
     classifications: Object.fromEntries((classifications.data ?? []).map(row => [row.case_id, row.category])),
+    overrides,
     suite: suite.data ?? [],
     certification,
     comparison: comparisonRes.comparison,
@@ -116,6 +139,46 @@ export async function POST(request: Request, { params }: Context) {
     if (typeof body.caseId !== "string" || !isValidUuid(body.caseId) || !failureCategories.some(category => category === body.category)) return fail("Select a valid failure category.", 400);
     const { error } = await auth.supabase.rpc("qa_classify_failure", { job: runId, target: body.caseId, classification: body.category });
     if (error) return fail("Unable to classify this failure.", error.code === "42501" ? 403 : 500);
+  } else if (body.action === "override") {
+    if (typeof body.caseId !== "string" || !isValidUuid(body.caseId)) {
+      return fail("Select a valid test case to override.", 400);
+    }
+    let parsedOverride: ReturnType<typeof validateVerdictOverrideInput>;
+    try {
+      parsedOverride = validateVerdictOverrideInput({
+        overrideStatus: body.overrideStatus,
+        reason: body.reason,
+      });
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : "Provide a valid override verdict and reason.", 400);
+    }
+    const { data, error } = await auth.supabase.rpc("qa_override_verdict", {
+      job: runId,
+      target: body.caseId,
+      next_status: parsedOverride.overrideStatus,
+      override_reason: parsedOverride.reason,
+    });
+    if (error?.code === "42501") return fail(error.message, 403);
+    if (error?.code === "22023") return fail(error.message, 400);
+    if (error?.code === "P0002") return fail(error.message, 404);
+    if (error?.code === "PGRST202" || error?.code === "42883" || error?.code === "42P01") {
+      return fail("Database migration required: apply supabase/migrations/20261222000001_aiv06_audited_thresholds_and_overrides.sql before saving QA overrides.", 503);
+    }
+    if (error) return fail("Unable to save the QA verdict override.", 500);
+    return Response.json({ ok: true, override: data }, { headers });
+  } else if (body.action === "clear_override") {
+    if (typeof body.caseId !== "string" || !isValidUuid(body.caseId)) {
+      return fail("Select a valid test case.", 400);
+    }
+    const { error } = await auth.supabase.rpc("qa_clear_verdict_override", {
+      job: runId,
+      target: body.caseId,
+    });
+    if (error?.code === "42501") return fail(error.message, 403);
+    if (error?.code === "PGRST202" || error?.code === "42883" || error?.code === "42P01") {
+      return fail("Database migration required: apply supabase/migrations/20261222000001_aiv06_audited_thresholds_and_overrides.sql.", 503);
+    }
+    if (error) return fail("Unable to clear the QA verdict override.", 500);
   } else {
     return fail("Unsupported run action.", 400);
   }

@@ -162,10 +162,85 @@ export default async function ProjectPage({
   const runIds = (history.data ?? [])
     .filter((entry) => entry.activity === "Automation run")
     .map((entry) => entry.id);
-  const jobs = runIds.length
-    ? await supabase.from("qa_jobs").select("run_id").in("run_id", runIds)
-    : null;
+  const [jobs, runOverridesRes] = runIds.length
+    ? await Promise.all([
+        supabase.from("qa_jobs").select("run_id,selection,result").in("run_id", runIds),
+        supabase
+          .from("qa_verdict_overrides")
+          .select("run_id,case_id,override_status")
+          .in("run_id", runIds),
+      ])
+    : [null, null];
   const managedRuns = new Set((jobs?.data ?? []).map((job) => job.run_id));
+  const overridesByRun = new Map<string, Map<string, string>>();
+  if (runOverridesRes && !runOverridesRes.error && Array.isArray(runOverridesRes.data)) {
+    for (const row of runOverridesRes.data) {
+      let map = overridesByRun.get(row.run_id);
+      if (!map) {
+        map = new Map<string, string>();
+        overridesByRun.set(row.run_id, map);
+      }
+      map.set(row.case_id, row.override_status);
+    }
+  }
+  interface RunHistoryCaseChip {
+    caseId: string;
+    key: string;
+    title: string;
+    status?: string;
+    overridden?: boolean;
+  }
+  const runCasesByRunId = new Map<string, RunHistoryCaseChip[]>();
+  const runNeedsReviewCountByRunId = new Map<string, number>();
+  const runOverrideCountByRunId = new Map<string, number>();
+  for (const job of jobs?.data ?? []) {
+    const rawSelection = Array.isArray(job.selection)
+      ? (job.selection as Array<{ caseId?: string; key?: string; content?: { title?: string } }>)
+      : [];
+    const rawResultCases =
+      job.result && typeof job.result === "object" && Array.isArray((job.result as { cases?: unknown }).cases)
+        ? ((job.result as { cases: Array<{ caseId?: string; key?: string; title?: string; status?: string }> }).cases)
+        : [];
+    const resultByCaseId = new Map<string, { key?: string; title?: string; status?: string }>();
+    for (const item of rawResultCases) {
+      if (item.caseId) resultByCaseId.set(item.caseId, item);
+    }
+    const runOverrideMap = overridesByRun.get(job.run_id);
+    const chips: RunHistoryCaseChip[] = [];
+    const seen = new Set<string>();
+    for (const snap of rawSelection) {
+      if (!snap.caseId || !snap.key || seen.has(snap.caseId)) continue;
+      seen.add(snap.caseId);
+      const resItem = resultByCaseId.get(snap.caseId);
+      const overrideStatus = runOverrideMap?.get(snap.caseId);
+      chips.push({
+        caseId: snap.caseId,
+        key: snap.key,
+        title: (snap.content?.title ?? resItem?.title ?? "").trim(),
+        status: overrideStatus ?? resItem?.status,
+        ...(overrideStatus ? { overridden: true } : {}),
+      });
+    }
+    for (const item of rawResultCases) {
+      if (!item.caseId || !item.key || seen.has(item.caseId)) continue;
+      seen.add(item.caseId);
+      const overrideStatus = runOverrideMap?.get(item.caseId);
+      chips.push({
+        caseId: item.caseId,
+        key: item.key,
+        title: (item.title ?? "").trim(),
+        status: overrideStatus ?? item.status,
+        ...(overrideStatus ? { overridden: true } : {}),
+      });
+    }
+    if (chips.length > 0) {
+      runCasesByRunId.set(job.run_id, chips);
+      const needsReviewCount = chips.filter((c) => c.status === "NEEDS_REVIEW").length;
+      if (needsReviewCount > 0) runNeedsReviewCountByRunId.set(job.run_id, needsReviewCount);
+      const overrideCount = chips.filter((c) => c.overridden).length;
+      if (overrideCount > 0) runOverrideCountByRunId.set(job.run_id, overrideCount);
+    }
+  }
   const activeRunIds = (history.data ?? [])
     .filter(entry => entry.activity === "Automation run" && (entry.status === "QUEUED" || entry.status === "RUNNING"))
     .map(entry => entry.id);
@@ -526,7 +601,7 @@ export default async function ProjectPage({
                   <Table aria-label="Runs & History">
                     <TableHeader>
                       <TableRow className="hover:bg-transparent">
-                        <TableHead>Workbook &amp; Activity</TableHead>
+                        <TableHead>Test Cases &amp; Activity</TableHead>
                         <TableHead>Date (UTC)</TableHead>
                         <TableHead>Status</TableHead>
                         <TableHead>Results</TableHead>
@@ -540,26 +615,117 @@ export default async function ProjectPage({
                           entry.activity === "Automation run";
                         const canDownloadWorkbook =
                           isCompletedRun && Boolean(entry.output_file_name);
+                        const runCases = runCasesByRunId.get(entry.id) ?? [];
+                        const needsReviewCount = runNeedsReviewCountByRunId.get(entry.id) ?? 0;
+                        const overrideCount = runOverrideCountByRunId.get(entry.id) ?? 0;
+                        const visibleChips = runCases.slice(0, 4);
+                        const hiddenChips = runCases.slice(4);
+                        const chipTone = (status?: string) => {
+                          if (status === "PASS") {
+                            return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+                          }
+                          if (status === "FAIL" || status === "ERROR") {
+                            return "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300";
+                          }
+                          if (status === "NEEDS_REVIEW" || status === "FLAKY") {
+                            return "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+                          }
+                          return "border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 text-[var(--text-primary)]";
+                        };
 
                         return (
                           <TableRow key={`${entry.activity}:${entry.id}`}>
-                            <TableCell className="max-w-[260px]">
-                              <div className="space-y-1">
-                                <p
-                                  className="truncate font-medium text-[var(--text-primary)]"
-                                  title={entry.workbook_name ?? undefined}
-                                >
-                                  {entry.workbook_name ?? "—"}
-                                </p>
-                                <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                                  <span>{entry.activity}</span>
-                                  {entry.total_cases !== null ? (
-                                    <span className="tabular-nums">
-                                      · {entry.total_cases}{" "}
-                                      {entry.total_cases === 1 ? "case" : "cases"}
-                                    </span>
-                                  ) : null}
-                                </div>
+                            <TableCell className="max-w-[380px]">
+                              <div className="space-y-1.5">
+                                {runCases.length === 1 ? (
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Link
+                                        href={`/projects/${projectId}/runs/${entry.id}#${encodeURIComponent(runCases[0]!.key)}`}
+                                        className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold hover:underline ${chipTone(runCases[0]!.status)}`}
+                                        title={runCases[0]!.title ? `${runCases[0]!.key} · ${runCases[0]!.title}` : runCases[0]!.key}
+                                      >
+                                        {runCases[0]!.key}
+                                      </Link>
+                                      {runCases[0]!.title ? (
+                                        <span
+                                          className="truncate text-sm font-medium text-[var(--text-primary)]"
+                                          title={runCases[0]!.title}
+                                        >
+                                          {runCases[0]!.title}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                                      <span>{entry.activity}</span>
+                                      {entry.workbook_name ? (
+                                        <span className="truncate" title={entry.workbook_name}>
+                                          · {entry.workbook_name}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                ) : runCases.length > 1 ? (
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {visibleChips.map((tc) => (
+                                        <Link
+                                          key={tc.caseId}
+                                          href={`/projects/${projectId}/runs/${entry.id}#${encodeURIComponent(tc.key)}`}
+                                          className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium hover:underline ${chipTone(tc.status)}`}
+                                          title={`${tc.key}${tc.title ? ` · ${tc.title}` : ""}${tc.status ? ` (${tc.status})` : ""}`}
+                                        >
+                                          {tc.key}
+                                        </Link>
+                                      ))}
+                                      {hiddenChips.length > 0 ? (
+                                        <details className="inline-block">
+                                          <summary className="cursor-pointer list-none rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] select-none">
+                                            +{hiddenChips.length} more
+                                          </summary>
+                                          <div className="mt-1.5 flex flex-wrap gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2">
+                                            {hiddenChips.map((tc) => (
+                                              <Link
+                                                key={tc.caseId}
+                                                href={`/projects/${projectId}/runs/${entry.id}#${encodeURIComponent(tc.key)}`}
+                                                className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium hover:underline ${chipTone(tc.status)}`}
+                                                title={`${tc.key}${tc.title ? ` · ${tc.title}` : ""}${tc.status ? ` (${tc.status})` : ""}`}
+                                              >
+                                                {tc.key}
+                                              </Link>
+                                            ))}
+                                          </div>
+                                        </details>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                                      <span className="truncate font-medium text-[var(--text-secondary)]" title={entry.workbook_name ?? undefined}>
+                                        {entry.workbook_name ?? entry.activity}
+                                      </span>
+                                      <span className="tabular-nums">
+                                        · {runCases.length} cases
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    <p
+                                      className="truncate font-medium text-[var(--text-primary)]"
+                                      title={entry.workbook_name ?? undefined}
+                                    >
+                                      {entry.workbook_name ?? "—"}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                                      <span>{entry.activity}</span>
+                                      {entry.total_cases !== null ? (
+                                        <span className="tabular-nums">
+                                          · {entry.total_cases}{" "}
+                                          {entry.total_cases === 1 ? "case" : "cases"}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-xs tabular-nums text-[var(--text-secondary)]">
@@ -583,6 +749,11 @@ export default async function ProjectPage({
                                       {entry.failed_cases} failed
                                     </span>
                                   ) : null}
+                                  {needsReviewCount > 0 ? (
+                                    <span className="rounded-md bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                                      {needsReviewCount} needs review
+                                    </span>
+                                  ) : null}
                                   {(entry.flaky_cases ?? 0) > 0 ? (
                                     <span className="rounded-md bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
                                       {entry.flaky_cases} flaky
@@ -591,6 +762,11 @@ export default async function ProjectPage({
                                   {(entry.cannot_run_cases ?? 0) > 0 ? (
                                     <span className="rounded-md bg-[var(--surface-secondary)] px-2 py-0.5 font-medium text-[var(--text-secondary)]">
                                       {entry.cannot_run_cases} unable to run
+                                    </span>
+                                  ) : null}
+                                  {overrideCount > 0 ? (
+                                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 px-2 py-0.5 font-medium text-[var(--text-primary)]">
+                                      {overrideCount} overridden
                                     </span>
                                   ) : null}
                                 </div>

@@ -120,7 +120,7 @@ function applyOutcomeBadgeStyle(cell: ExcelJS.Cell, status: string): void {
   } else if (status === "FAIL" || status === "ERROR") {
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFEF2F2" } };
     cell.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FF991B1B" } };
-  } else if (status === "FLAKY" || status === "BLOCKED") {
+  } else if (status === "FLAKY" || status === "BLOCKED" || status === "NEEDS_REVIEW") {
     cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFBEB" } };
     cell.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FF92400E" } };
   }
@@ -190,6 +190,16 @@ export async function buildRunReportExcelBuffer(
       formatReportTimestampUtc(report.generatedAt ?? report.completedAt),
       "",
     ],
+    ...(report.thresholds
+      ? [
+          [
+            "AI Score Thresholds",
+            `Fail < ${report.thresholds.failThreshold}%, Needs Review ${report.thresholds.failThreshold}–${report.thresholds.passThreshold - 1}%, Pass ≥ ${report.thresholds.passThreshold}%`,
+            "",
+          ] as [string, string, string],
+        ]
+      : []),
+    ["QA Verdict Overrides", String(report.overrideCount), ""],
   ];
   for (const row of infoRows) {
     addWrappedRow(summarySheet, row, summaryWidths);
@@ -329,8 +339,16 @@ export async function buildRunReportExcelBuffer(
     "Expected Result",
     "Actual Result",
     "Remarks",
+    "Verdict Score",
+    "Verdict Reason",
+    ...(report.overrideCount > 0
+      ? ["Original Outcome", "QA Override", "Override Reason", "Overridden By"]
+      : []),
   ];
-  const resultsWidths = [16, 36, 10, 16, 14, 24, 11, 14, 18, 16, 16, 36, 42, 42, 38];
+  const resultsWidths = [
+    16, 36, 10, 16, 14, 24, 11, 14, 18, 16, 16, 36, 42, 42, 38, 14, 46,
+    ...(report.overrideCount > 0 ? [18, 16, 42, 24] : []),
+  ];
   const resultsSheet = workbook.addWorksheet(RUN_REPORT_SHEET_NAMES.results);
   resultsSheet.columns = resultsWidths.map((width) => ({ width }));
   resultsSheet.views = [{ state: "frozen", ySplit: 1 }];
@@ -365,6 +383,16 @@ export async function buildRunReportExcelBuffer(
         item.expected || "—",
         item.actualResult || "—",
         item.remarks || "—",
+        item.verdictScore !== null ? `${item.verdictScore}%` : "—",
+        item.verdictReason,
+        ...(report.overrideCount > 0
+          ? [
+              item.override ? item.originalStatusLabel : "—",
+              item.override ? outcomeLabels[item.override.overrideStatus] : "—",
+              item.override ? item.override.reason : "—",
+              item.override ? item.override.actorName : "—",
+            ]
+          : []),
       ],
       resultsWidths,
       idx % 2 === 1 ? { fill: ZEBRA_FILL } : undefined,
@@ -489,6 +517,37 @@ export async function buildRunReportExcelBuffer(
         }
       }
     }
+  }
+
+  if (report.overrides.length > 0) {
+    const overrideSheet = workbook.addWorksheet(RUN_REPORT_SHEET_NAMES.overrides);
+    const widths = [16, 34, 18, 16, 12, 48, 24, 22];
+    overrideSheet.columns = widths.map((width) => ({ width }));
+    overrideSheet.views = [{ state: "frozen", ySplit: 1 }];
+    addWrappedRow(
+      overrideSheet,
+      ["Test Case ID", "Test Case Title", "Original Verdict", "QA Override", "Score", "Override Reason", "Overridden By", "Overridden At (UTC)"],
+      widths,
+      { bold: true, fill: HEADER_FILL, fontColor: "FFFFFFFF", minHeight: 24, preserveSingleLine: true },
+    );
+    report.overrides.forEach((entry, idx) => {
+      const row = addWrappedRow(
+        overrideSheet,
+        [
+          entry.key,
+          entry.title,
+          entry.originalStatusLabel,
+          entry.overrideStatusLabel,
+          entry.verdictScore !== null ? `${entry.verdictScore}%` : "—",
+          entry.reason,
+          entry.actorName,
+          formatReportTimestampUtc(entry.updatedAt),
+        ],
+        widths,
+        idx % 2 === 1 ? { fill: ZEBRA_FILL } : undefined,
+      );
+      applyOutcomeBadgeStyle(row.getCell(4), entry.overrideStatus);
+    });
   }
 
   if (report.comparison) {

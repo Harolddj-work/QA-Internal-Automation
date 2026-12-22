@@ -83,6 +83,7 @@ export const RUN_STATUS_META: Record<RunStatus, StatusTokenMeta> = {
 
 export type QaWorkflowStatus =
   | "EXECUTION_ERROR"
+  | "NEEDS_REVIEW"
   | "BLOCKED"
   | "SKIPPED"
   | "AWAITING_REVIEW"
@@ -96,6 +97,12 @@ export const QA_WORKFLOW_STATUS_META: Record<QaWorkflowStatus, StatusTokenMeta> 
     description: "Automation failed to execute due to a runtime or browser error.",
     className:
       "bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)] border-[var(--status-fail-border)]",
+  },
+  NEEDS_REVIEW: {
+    label: "Needs Review",
+    description: "AI similarity score landed in the Needs Review threshold band; QA decision required.",
+    className:
+      "bg-[var(--status-flaky-bg)] text-[var(--status-flaky-fg)] border-[var(--status-flaky-border)]",
   },
   BLOCKED: {
     label: "Blocked",
