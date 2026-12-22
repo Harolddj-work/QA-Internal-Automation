@@ -414,6 +414,13 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         if (body.deleteDraft === true) return problem("Drafts can be retired to keep their case history.");
         rpc = "qa_remove_case";
         args = { ...args, target: body.id };
+      } else if (body.action === "retire_cases") {
+        if (!Array.isArray(body.selected) || !body.selected.length ||
+          !body.selected.every((id) => typeof id === "string" && isValidUuid(id))) {
+          return problem("Choose valid test cases to retire.");
+        }
+        rpc = "qa_retire_cases";
+        args = { ...args, targets: [...new Set(body.selected as string[])] };
       } else if (body.action === "restore") {
         if (typeof body.id !== "string" || !isValidUuid(body.id)) return problem("Invalid case ID.");
         rpc = "qa_restore_case";
@@ -496,6 +503,9 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       if (rpc === "qa_restore_case" && (error.code === "PGRST202" || error.code === "42883")) {
         return problem("This database is missing Unretire. Apply 20261210000003_project_review.sql in the Supabase project used by the workbench.", 503);
       }
+      if (rpc === "qa_retire_cases" && (error.code === "PGRST202" || error.code === "42883")) {
+        return problem("Apply the bulk case retirement migration before retiring multiple cases.", 503);
+      }
       if (rpc === "qa_apply_template_to_case" && (error.code === "PGRST202" || error.code === "42883")) {
         return problem("Apply Supabase migration 20261217000001_apply_templates_to_existing_cases.sql before applying a template to an existing case.", 503);
       }
@@ -550,6 +560,10 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       });
       const cancelled = !run && await isExecutionRunCancelled(auth.supabase, data);
       return Response.json({ data, ...(run ? { run } : {}), ...(cancelled ? { status: "CANCELLED" } : {}) }, { headers: privateHeaders });
+    }
+
+    if (rpc === "qa_retire_cases") {
+      return Response.json({ retiredCount: data }, { headers: privateHeaders });
     }
 
     return Response.json(
