@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from "@/shared/components/ui/dialog";
 import { Skeleton } from "@/shared/components/ui/skeleton";
+import { LoadingStatus } from "@/shared/components/ui/loading-status";
 import { ExecutionModeBadge } from "@/modules/automation/components/execution-mode-badge";
 import { useHistoryRuns } from "@/modules/automation/hooks/use-history-runs";
 import { APP_ROUTES } from "@/shared/constants/constants";
@@ -58,7 +59,8 @@ export function RunDetailView({ runId }: RunDetailViewProps) {
 
   if (!isHydrated) {
     return (
-      <div className="space-y-6" aria-busy="true" aria-label="Loading run details">
+      <div className="space-y-6">
+        <LoadingStatus label="Loading run details…" />
         <Skeleton className="h-10 w-64" />
         <Card>
           <CardContent className="space-y-3 p-6">

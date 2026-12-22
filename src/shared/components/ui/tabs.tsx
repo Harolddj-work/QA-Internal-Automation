@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { NavigationPending } from "@/shared/components/layout/navigation-pending";
 import { cn } from "@/shared/utils/utils";
 
 interface TabsContextValue {
@@ -252,6 +253,7 @@ export function TabNav({
         >
           <span>{item.label}</span>
           {item.badge}
+          <NavigationPending />
         </Link>
       ))}
     </nav>

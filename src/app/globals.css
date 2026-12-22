@@ -351,6 +351,17 @@
   }
 }
 
+.loading-popup-delayed {
+  visibility: hidden;
+  animation: loading-popup-reveal 1ms step-end 150ms forwards;
+}
+
+@keyframes loading-popup-reveal {
+  to {
+    visibility: visible;
+  }
+}
+
 /* Dashboard hero surface: restrained right-anchored abstract teal visual in dark mode, clean aqua/navy tinted surface in light mode */
 .workbench-hero-bg {
   background-color: #002632;

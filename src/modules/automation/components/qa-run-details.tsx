@@ -34,6 +34,7 @@ import { Pagination } from "@/shared/components/ui/pagination";
 import { Progress } from "@/shared/components/ui/progress";
 import { SelectField } from "@/shared/components/ui/select-field";
 import { Skeleton } from "@/shared/components/ui/skeleton";
+import { LoadingStatus } from "@/shared/components/ui/loading-status";
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/shared/components/ui/table";
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import {
@@ -383,15 +384,16 @@ export function QaRunDetails({
 
   if (!run) {
     return (
-      <div className="space-y-4" role="status" aria-live="polite">
+      <div className="space-y-4">
         {pollError ? (
-          <Alert variant="destructive">
+          <Alert variant="destructive" role="status">
             <AlertCircle className="h-4 w-4" aria-hidden="true" />
             <AlertDescription>{pollError}</AlertDescription>
           </Alert>
         ) : (
           <Card>
             <CardHeader>
+              <LoadingStatus label="Loading run details…" />
               <Skeleton className="h-5 w-40" />
             </CardHeader>
             <CardContent className="space-y-3">

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { LoadingStatus } from "@/shared/components/ui/loading-status";
 import { Skeleton } from "@/shared/components/ui/skeleton";
 import { cn } from "@/shared/utils/utils";
 
@@ -7,9 +8,28 @@ import { cn } from "@/shared/utils/utils";
  * geometry across dark and light modes with reduced-motion support.
  */
 
+function LoadingSkeleton({
+  children,
+  className,
+  label,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  label: string;
+}) {
+  return (
+    <>
+      <LoadingStatus label={label} />
+      <div className={cn("space-y-4", className)} aria-hidden="true">
+        {children}
+      </div>
+    </>
+  );
+}
+
 export function PageSkeleton({ className }: { className?: string }) {
   return (
-    <div className={cn("space-y-4", className)} aria-busy="true" aria-label="Loading page">
+    <LoadingSkeleton className={className} label="Loading page…">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1.5">
           <Skeleton className="h-6 w-48" />
@@ -31,24 +51,35 @@ export function PageSkeleton({ className }: { className?: string }) {
         ))}
       </div>
 
-      <TableSkeleton showHeader={false} rows={6} columns={5} />
-    </div>
+      <TableSkeletonContent showHeader={false} rows={6} columns={5} />
+    </LoadingSkeleton>
   );
 }
 
-export function TableSkeleton({
-  columns = 5,
-  rows = 6,
-  showHeader = true,
-  className,
-}: {
+interface TableSkeletonProps {
   columns?: number;
   rows?: number;
   showHeader?: boolean;
-  className?: string;
-}) {
+}
+
+export function TableSkeleton({
+  className,
+  ...props
+}: TableSkeletonProps & { className?: string }) {
   return (
-    <div className={cn("space-y-4", className)} aria-busy="true" aria-label="Loading table">
+    <LoadingSkeleton className={className} label="Loading table…">
+      <TableSkeletonContent {...props} />
+    </LoadingSkeleton>
+  );
+}
+
+function TableSkeletonContent({
+  columns = 5,
+  rows = 6,
+  showHeader = true,
+}: TableSkeletonProps) {
+  return (
+    <div className="space-y-4">
       {showHeader ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1.5">
@@ -119,7 +150,7 @@ export function TableSkeleton({
 
 export function DashboardSkeleton({ className }: { className?: string }) {
   return (
-    <div className={cn("space-y-6", className)} aria-busy="true" aria-label="Loading dashboard">
+    <LoadingSkeleton className={cn("space-y-6", className)} label="Loading dashboard…">
       {/* Borderless Overview Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1.5">
@@ -186,7 +217,7 @@ export function DashboardSkeleton({ className }: { className?: string }) {
       {/* Bottom 12-Col Row: Recent Executions Table + Recent Projects */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="lg:col-span-8">
-          <TableSkeleton showHeader={false} columns={5} rows={5} />
+          <TableSkeletonContent showHeader={false} columns={5} rows={5} />
         </div>
         <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-4">
           <div className="flex items-center justify-between">
@@ -200,7 +231,7 @@ export function DashboardSkeleton({ className }: { className?: string }) {
           </div>
         </div>
       </div>
-    </div>
+    </LoadingSkeleton>
   );
 }
 
@@ -212,7 +243,7 @@ export function FormSkeleton({
   className?: string;
 }) {
   return (
-    <div className={cn("space-y-4", className)} aria-busy="true" aria-label="Loading form">
+    <LoadingSkeleton className={className} label="Loading form…">
       <div className="space-y-1.5">
         <Skeleton className="h-6 w-44" />
         <Skeleton className="h-3.5 w-72 max-w-full" />
@@ -229,13 +260,13 @@ export function FormSkeleton({
           <Skeleton className="h-9 w-28 rounded-lg" />
         </div>
       </div>
-    </div>
+    </LoadingSkeleton>
   );
 }
 
 export function DetailPanelSkeleton({ className }: { className?: string }) {
   return (
-    <div className={cn("space-y-4", className)} aria-busy="true" aria-label="Loading details">
+    <LoadingSkeleton className={className} label="Loading details…">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
@@ -267,7 +298,7 @@ export function DetailPanelSkeleton({ className }: { className?: string }) {
         </div>
       </div>
 
-      <TableSkeleton showHeader={false} rows={5} columns={4} />
-    </div>
+      <TableSkeletonContent showHeader={false} rows={5} columns={4} />
+    </LoadingSkeleton>
   );
 }

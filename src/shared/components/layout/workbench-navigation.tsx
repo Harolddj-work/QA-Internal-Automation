@@ -295,12 +295,8 @@ function WorkbenchNavigationInner({
           )}
           aria-hidden="true"
         />
-        {!(isVertical && collapsed) ? (
-          <>
-            <span className="truncate">{item.label}</span>
-            <NavigationPending />
-          </>
-        ) : null}
+        {!(isVertical && collapsed) ? <span className="truncate">{item.label}</span> : null}
+        <NavigationPending />
       </Link>
     );
 
@@ -383,6 +379,7 @@ function WorkbenchNavigationInner({
                         )}
                       >
                         <SubIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <NavigationPending />
                       </Link>
                     </TooltipTrigger>
                     <TooltipContent side="right" sideOffset={10}>
