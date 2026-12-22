@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Archive,
   ChevronDown,
+  ChevronRight,
   Download,
   Eye,
   EyeOff,
@@ -25,7 +26,9 @@ import {
   RotateCcw,
   Settings2,
   ShieldAlert,
+  Table2,
   Trash2,
+  Upload,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -429,6 +432,10 @@ export function QaCaseLibrary({
     item: LibraryCase;
     preparation: CasePreparation;
   } | null>(null);
+
+  // Collapsible section dropdowns (divide Upload vs. Test Cases to reduce crowding)
+  const [uploadSectionOpen, setUploadSectionOpen] = useState(() => cases.length === 0);
+  const [testCasesSectionOpen, setTestCasesSectionOpen] = useState(() => cases.length > 0);
 
   // Unified Workbook Upload & Preview state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -1370,19 +1377,60 @@ export function QaCaseLibrary({
   const expectedDeleteName = deletionTarget ? getDeleteConfirmationName(deletionTarget) : "";
   const deleteMatches = deletionTarget !== null && deleteConfirmText.trim() === expectedDeleteName;
 
+  const isUploadExpanded = uploadSectionOpen || isLocalParsing || parseError !== null;
+
   return (
-    <div className="space-y-6">
-      {/* Unified Workbook Upload Dropzone & Live Summary */}
+    <div className="space-y-4">
+      {/* Collapsible Section 1: Upload Workbook */}
       {canEdit && (
-        <div className="space-y-4">
-          <div ref={dropzoneRef}>
-            <FileDropzone
-              selectedFileName={selectedFileMeta?.name ?? null}
-              hasError={parseError !== null}
-              isParsing={isBusy}
-              onFileSelected={(file) => void handleWorkbookSelected(file)}
-            />
-          </div>
+        <section
+          aria-label="Upload workbook section"
+          className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-[var(--card-shadow)]"
+        >
+          <button
+            type="button"
+            onClick={() => setUploadSectionOpen((prev) => !prev)}
+            aria-expanded={isUploadExpanded}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-secondary)]/35"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <Upload className="h-4 w-4 shrink-0 text-[var(--primary)]" aria-hidden="true" />
+              <span className="text-sm font-semibold text-[var(--text-primary)]">
+                Upload Workbook
+              </span>
+              {selectedFileMeta ? (
+                <Badge variant="muted" className="max-w-[260px] truncate text-[11px]">
+                  {selectedFileMeta.name}
+                </Badge>
+              ) : (
+                <span className="text-xs text-[var(--text-muted)]">
+                  Import .xlsx or .csv test cases
+                </span>
+              )}
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--text-secondary)]">
+              {isUploadExpanded ? "Hide" : "Expand"}
+              {isUploadExpanded ? (
+                <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              )}
+            </span>
+          </button>
+
+          {isUploadExpanded && (
+            <div className="space-y-4 border-t border-[var(--border-subtle)] p-4">
+              <div ref={dropzoneRef}>
+                <FileDropzone
+                  selectedFileName={selectedFileMeta?.name ?? null}
+                  hasError={parseError !== null}
+                  isParsing={isBusy}
+                  onFileSelected={(file) => {
+                    setUploadSectionOpen(true);
+                    void handleWorkbookSelected(file);
+                  }}
+                />
+              </div>
 
           <div className="sr-only" aria-live="polite" aria-atomic="true">
             {selectedFileMeta
@@ -1505,7 +1553,9 @@ export function QaCaseLibrary({
               <ValidationPanel issues={processingResult.allIssues} />
             </div>
           ) : null}
-        </div>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Feedback Alerts */}
@@ -1777,6 +1827,51 @@ export function QaCaseLibrary({
         </div>
       )}
 
+      {/* Collapsible Section 2: Test Case Table & Filters */}
+      <section
+        aria-label="Test cases table section"
+        className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-[var(--card-shadow)]"
+      >
+        <button
+          type="button"
+          onClick={() => setTestCasesSectionOpen((prev) => !prev)}
+          aria-expanded={testCasesSectionOpen}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-secondary)]/35"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <Table2 className="h-4 w-4 shrink-0 text-[var(--primary)]" aria-hidden="true" />
+            <span className="text-sm font-semibold text-[var(--text-primary)]">
+              Test Case Table
+            </span>
+            <Badge variant="muted" className="tabular-nums text-[11px]">
+              {cases.length} {cases.length === 1 ? "case" : "cases"}
+            </Badge>
+            <span className="text-xs tabular-nums text-[var(--status-pass-fg)]">
+              {ready.length} ready
+            </span>
+            {attentionCount > 0 && (
+              <span className="text-xs tabular-nums text-[var(--status-flaky-fg)]">
+                {attentionCount} need attention
+              </span>
+            )}
+            {selected.length > 0 && (
+              <Badge variant="muted" className="tabular-nums text-[11px]">
+                {selected.length} selected
+              </Badge>
+            )}
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--text-secondary)]">
+            {testCasesSectionOpen ? "Hide" : "Expand"}
+            {testCasesSectionOpen ? (
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            )}
+          </span>
+        </button>
+
+        {testCasesSectionOpen && (
+          <div className="space-y-4 border-t border-[var(--border-subtle)] p-4">
       <section aria-label="Test case summary and filters" className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums text-[var(--text-secondary)]">
           <span><strong className="text-[var(--text-primary)]">{visible.length}</strong> of {cases.length} cases shown</span>
@@ -2413,6 +2508,9 @@ export function QaCaseLibrary({
           }}
         />
       ) : null}
+          </div>
+        )}
+      </section>
 
       {/* Compact Zendesk Connections Dialog (Account Sign-In + OAuth) */}
       {canEdit && (
