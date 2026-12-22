@@ -3,9 +3,10 @@ import path from "node:path";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import { isValidAutomationRunId } from "@/modules/automation/services/automation-artifacts";
 import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
-import { downloadQaWorkbookBuffer, redirectToQaArtifact } from "@/modules/automation/services/qa-artifacts";
+import { downloadQaWorkbookBuffer, loadQaJobCases, redirectToQaArtifact } from "@/modules/automation/services/qa-artifacts";
 import { enrichWorkbookWithClassifications } from "@/modules/automation/services/qa-workbook-export";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import type { QaVerdictOverride } from "@/modules/reviews/services/qa-workflow";
 
 export const runtime = "nodejs";
 
@@ -45,26 +46,13 @@ export async function GET(
   try {
     const managedDownload = await downloadQaWorkbookBuffer(runId);
     if (managedDownload) {
-      const { data: classificationRows, error: classError } = await auth.supabase
-        .from("qa_failure_classifications")
-        .select("case_id, category")
-        .eq("run_id", runId);
-      if (classError && classError.code !== "PGRST205" && classError.code !== "42P01") {
-        return Response.json(
-          { error: "Unable to load failure classifications." },
-          { status: 500 },
-        );
-      }
-      const classifications: Record<string, string> = {};
-      for (const row of classificationRows ?? []) {
-        if (typeof row.case_id === "string" && typeof row.category === "string") {
-          classifications[row.case_id] = row.category;
-        }
-      }
+      const enrichment = await loadWorkbookEnrichmentData(auth.supabase, runId);
+      if (!enrichment.ok) return enrichment.response;
       const enriched = await enrichWorkbookWithClassifications(
         managedDownload.buffer,
         managedDownload.cases,
-        classifications,
+        enrichment.classifications,
+        enrichment.overrides,
       );
       return new Response(new Uint8Array(enriched), {
         headers: {
@@ -106,8 +94,20 @@ export async function GET(
     }
 
     const workbookName = workbooks[0]!;
-    const content = await readFile(path.join(/*turbopackIgnore: true*/ runDirectory, workbookName));
-    return new Response(new Uint8Array(content), {
+    const rawContent = await readFile(path.join(/*turbopackIgnore: true*/ runDirectory, workbookName));
+    const localCases = await loadQaJobCases(runId);
+    let outputBytes: Uint8Array = new Uint8Array(rawContent);
+    if (localCases.length > 0) {
+      const enrichment = await loadWorkbookEnrichmentData(auth.supabase, runId);
+      if (!enrichment.ok) return enrichment.response;
+      outputBytes = await enrichWorkbookWithClassifications(
+        rawContent,
+        localCases,
+        enrichment.classifications,
+        enrichment.overrides,
+      );
+    }
+    return new Response(new Uint8Array(outputBytes), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(workbookName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`)}`,
@@ -127,4 +127,69 @@ export async function GET(
 
     throw error;
   }
+}
+
+async function loadWorkbookEnrichmentData(
+  supabase: Extract<Awaited<ReturnType<typeof requireApiUser>>, { ok: true }>["supabase"],
+  runId: string,
+): Promise<
+  | {
+      ok: true;
+      classifications: Record<string, string>;
+      overrides: Record<string, QaVerdictOverride>;
+    }
+  | { ok: false; response: Response }
+> {
+  const [classRes, overridesRes] = await Promise.all([
+    supabase
+      .from("qa_failure_classifications")
+      .select("case_id, category")
+      .eq("run_id", runId),
+    supabase
+      .from("qa_verdict_overrides")
+      .select("case_id, original_status, override_status, reason, actor_id, actor_name, updated_at")
+      .eq("run_id", runId),
+  ]);
+  if (classRes.error && classRes.error.code !== "PGRST205" && classRes.error.code !== "42P01") {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: "Unable to load failure classifications." },
+        { status: 500 },
+      ),
+    };
+  }
+  if (overridesRes.error && overridesRes.error.code !== "PGRST205" && overridesRes.error.code !== "42P01") {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: "Unable to load verdict overrides." },
+        { status: 500 },
+      ),
+    };
+  }
+  const classifications: Record<string, string> = {};
+  for (const row of classRes.data ?? []) {
+    if (typeof row.case_id === "string" && typeof row.category === "string") {
+      classifications[row.case_id] = row.category;
+    }
+  }
+  const overrides: Record<string, QaVerdictOverride> = {};
+  for (const row of overridesRes.data ?? []) {
+    if (
+      typeof row.case_id === "string"
+      && (row.override_status === "PASS" || row.override_status === "FAIL")
+    ) {
+      overrides[row.case_id] = {
+        caseId: row.case_id,
+        originalStatus: row.original_status,
+        overrideStatus: row.override_status,
+        reason: row.reason,
+        actorId: row.actor_id,
+        actorName: row.actor_name,
+        updatedAt: row.updated_at,
+      };
+    }
+  }
+  return { ok: true, classifications, overrides };
 }

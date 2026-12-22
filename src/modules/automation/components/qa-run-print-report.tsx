@@ -236,6 +236,58 @@ export function QaRunPrintReport({
         </section>
       )}
 
+      {/* D2. QA Verdict Overrides (AIV-06) */}
+      {report.overrides.length > 0 ? (
+        <section className="qa-cert-section">
+          <h2 className="qa-cert-section-heading">
+            QA Verdict Overrides ({report.overrides.length})
+          </h2>
+          <table className="qa-cert-cases-table">
+            <thead>
+              <tr>
+                <th style={{ width: "12%" }}>Case ID</th>
+                <th style={{ width: "20%" }}>Test Case</th>
+                <th style={{ width: "13%" }}>Original</th>
+                <th style={{ width: "12%" }}>QA Override</th>
+                <th style={{ width: "8%" }}>Score</th>
+                <th style={{ width: "23%" }}>Override Reason</th>
+                <th style={{ width: "12%" }}>Reviewer</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.overrides.map((entry) => (
+                <tr key={entry.caseId}>
+                  <td className="qa-cert-case-id">{entry.key}</td>
+                  <td>{entry.title}</td>
+                  <td>{entry.originalStatusLabel}</td>
+                  <td>
+                    <span
+                      className={cn(
+                        "qa-cert-outcome",
+                        entry.overrideStatus === "PASS"
+                          ? "qa-cert-outcome-pass"
+                          : "qa-cert-outcome-fail",
+                      )}
+                    >
+                      {entry.overrideStatusLabel}
+                    </span>
+                  </td>
+                  <td className="qa-cert-center">
+                    {entry.verdictScore !== null ? `${entry.verdictScore}%` : "—"}
+                  </td>
+                  <td className="qa-cert-evidence">{entry.reason}</td>
+                  <td>
+                    {entry.actorName}
+                    <br />
+                    <small>{formatReportTimestampUtc(entry.updatedAt)}</small>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+
       {/* E. Complete Test Case Results Table (all cases, never truncated by pagination/filters) */}
       <section className="qa-cert-section">
         <h2 className="qa-cert-section-heading">
@@ -271,11 +323,14 @@ export function QaRunPrintReport({
                       row.status === "PASS" && "qa-cert-outcome-pass",
                       (row.status === "FAIL" || row.status === "ERROR") &&
                         "qa-cert-outcome-fail",
-                      (row.status === "FLAKY" || row.status === "BLOCKED") &&
+                      (row.status === "FLAKY" ||
+                        row.status === "BLOCKED" ||
+                        row.status === "NEEDS_REVIEW") &&
                         "qa-cert-outcome-warn",
                     )}
                   >
                     {row.statusLabel}
+                    {row.override ? " (Overridden)" : ""}
                   </span>
                 </td>
                 {hasApiValidationCases && (

@@ -6,7 +6,10 @@ import {
   type ApiValidationResult,
   type OutcomeStatus,
   type QaCaseSnapshot,
+  type QaThresholdConfig,
+  type QaVerdictOverride,
 } from "../../../../apps/worker/src/qa/contracts.ts";
+import { ensureVerdictReason } from "../../../../apps/worker/src/qa/thresholds.ts";
 import type { QaResultCase, QaRun } from "../../reviews/services/qa-workflow.ts";
 import type { QaRunCertificationRecord } from "../../reviews/services/run-certification.ts";
 import type { RunComparison } from "./run-comparison.ts";
@@ -17,6 +20,7 @@ export const RUN_REPORT_SHEET_NAMES = {
   results: "Test Results",
   details: "Execution Details",
   turns: "Conversation Turn Log",
+  overrides: "QA Verdict Overrides",
   comparison: "Run Comparison",
 } as const;
 
@@ -53,6 +57,20 @@ export interface RunReportAttemptRow {
   turns?: ConversationTurnResult[];
 }
 
+export interface RunReportOverrideRow {
+  caseId: string;
+  key: string;
+  title: string;
+  originalStatus: OutcomeStatus;
+  originalStatusLabel: string;
+  overrideStatus: QaVerdictOverride["overrideStatus"];
+  overrideStatusLabel: string;
+  verdictScore: number | null;
+  reason: string;
+  actorName: string;
+  updatedAt: string;
+}
+
 export interface RunReportCaseRow {
   caseId: string;
   key: string;
@@ -60,6 +78,11 @@ export interface RunReportCaseRow {
   version: number;
   status: OutcomeStatus;
   statusLabel: string;
+  originalStatus: OutcomeStatus;
+  originalStatusLabel: string;
+  verdictScore: number | null;
+  verdictReason: string;
+  override?: QaVerdictOverride;
   classification: string;
   matchingMethod: string;
   plainLanguageSummary: string;
@@ -96,7 +119,10 @@ export interface RunReportModel {
   createdAt: string | null;
   generatedAt: string | null;
   durationMs: number | null;
+  thresholds: QaThresholdConfig | null;
   totals: RunReportTotals;
+  overrideCount: number;
+  overrides: RunReportOverrideRow[];
   failureBreakdown: FailureCategoryBreakdownRow[];
   cases: RunReportCaseRow[];
   suite: RunReportSuiteRow[];
@@ -117,6 +143,8 @@ export interface BuildRunReportInput {
   selection: readonly QaCaseSnapshot[];
   cases: readonly QaResultCase[];
   classifications: Readonly<Record<string, string>>;
+  overrides?: Readonly<Record<string, QaVerdictOverride>>;
+  thresholds?: QaThresholdConfig | null;
   suite?: QaRun["suite"];
   certification?: QaRunCertificationRecord | null;
   comparison?: RunComparison | null;
@@ -406,19 +434,82 @@ export function buildPlainLanguageCaseSummary(item: {
   if (item.remarks?.trim()) {
     return sanitizeText(item.remarks);
   }
+  if (item.status === "NEEDS_REVIEW") {
+    return "Score fell within the Needs Review threshold band; QA decision is required.";
+  }
   return item.status === "BLOCKED"
     ? "This case requires clarification or manual review before passing."
     : "This case did not pass; review the check details below.";
+}
+
+function extractDecisiveCaseScore(item: Pick<QaResultCase, "attempts">): number | null {
+  const attempts = [...(item.attempts ?? [])].reverse();
+  for (const attempt of attempts) {
+    if (attempt.turns?.length) {
+      const problemTurn =
+        attempt.turns.find((turn) => turn.status === "ERROR" && turn.score !== undefined)
+        ?? attempt.turns.find((turn) => turn.status === "FAIL" && turn.score !== undefined)
+        ?? attempt.turns.find((turn) => turn.status === "REVIEW" && turn.score !== undefined)
+        ?? [...attempt.turns].reverse().find((turn) => turn.score !== undefined);
+      if (problemTurn?.score !== undefined) return problemTurn.score;
+    }
+    const scoredAssertion =
+      attempt.assertions?.find((a) => a.status !== "PASS" && a.validation?.score !== undefined)
+      ?? [...(attempt.assertions ?? [])].reverse().find((a) => a.validation?.score !== undefined);
+    if (scoredAssertion?.validation?.score !== undefined) {
+      return scoredAssertion.validation.score;
+    }
+  }
+  return null;
 }
 
 export function buildRunReportModel(input: BuildRunReportInput): RunReportModel {
   const snapshotByCaseId = new Map(
     input.selection.map((item) => [item.caseId, item.content]),
   );
+  const overrideMap = input.overrides ?? {};
 
+  const overrideRows: RunReportOverrideRow[] = [];
   const cases: RunReportCaseRow[] = input.cases.map((item) => {
     const content = snapshotByCaseId.get(item.caseId);
     const screenshots = item.screenshots ?? [];
+    const rawOverride = overrideMap[item.caseId];
+    const sanitizedOverride: QaVerdictOverride | undefined = rawOverride
+      ? {
+          ...rawOverride,
+          reason: sanitizeText(rawOverride.reason),
+          actorName: sanitizeText(rawOverride.actorName) || "QA Reviewer",
+        }
+      : undefined;
+    const originalStatus = sanitizedOverride?.originalStatus ?? item.status;
+    const effectiveStatus = sanitizedOverride?.overrideStatus ?? item.status;
+    const verdictScore = extractDecisiveCaseScore(item);
+    const baseSummary = ensureVerdictReason(
+      buildPlainLanguageCaseSummary(item),
+      effectiveStatus === "PASS"
+        ? "All configured checks passed."
+        : "Review the recorded execution evidence.",
+    );
+    const plainLanguageSummary = sanitizedOverride
+      ? `QA overridden (${outcomeLabels[originalStatus]} → ${outcomeLabels[effectiveStatus]}) by ${sanitizedOverride.actorName}: ${sanitizedOverride.reason} | Automated verdict: ${baseSummary}`
+      : baseSummary;
+
+    if (sanitizedOverride) {
+      overrideRows.push({
+        caseId: item.caseId,
+        key: item.key,
+        title: sanitizeText(item.title),
+        originalStatus,
+        originalStatusLabel: outcomeLabels[originalStatus] ?? originalStatus,
+        overrideStatus: sanitizedOverride.overrideStatus,
+        overrideStatusLabel: outcomeLabels[sanitizedOverride.overrideStatus] ?? sanitizedOverride.overrideStatus,
+        verdictScore,
+        reason: sanitizedOverride.reason,
+        actorName: sanitizedOverride.actorName,
+        updatedAt: sanitizedOverride.updatedAt,
+      });
+    }
+
     const attempts: RunReportAttemptRow[] = (item.attempts ?? []).map((attempt) => ({
       attempt: attempt.attempt,
       status: attempt.status,
@@ -432,7 +523,7 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
               ...(assertion.validation.score !== undefined ? { score: assertion.validation.score } : {}),
               expected: sanitizeText(assertion.validation.expected),
               observed: sanitizeText(assertion.validation.observed),
-              explanation: sanitizeText(assertion.validation.explanation),
+              explanation: ensureVerdictReason(sanitizeText(assertion.validation.explanation), sanitizeText(assertion.detail)),
               ...(assertion.validation.matchedAnswer
                 ? { matchedAnswer: sanitizeText(assertion.validation.matchedAnswer) }
                 : {}),
@@ -445,7 +536,7 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
         input: sanitizeText(turn.input),
         expected: turn.expected.map(sanitizeText),
         actual: turn.actual === null ? null : sanitizeText(turn.actual),
-        explanation: sanitizeText(turn.explanation),
+        explanation: ensureVerdictReason(sanitizeText(turn.explanation), `Turn ${turn.number} ended with status ${turn.status}.`),
         ...(turn.matchedAnswer ? { matchedAnswer: sanitizeText(turn.matchedAnswer) } : {}),
       })) } : {}),
       screenshotCount: screenshots.filter((shot) => shot.attempt === attempt.attempt)
@@ -457,11 +548,16 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
       key: item.key,
       title: sanitizeText(item.title),
       version: item.version,
-      status: item.status,
-      statusLabel: outcomeLabels[item.status] ?? item.status,
+      status: effectiveStatus,
+      statusLabel: outcomeLabels[effectiveStatus] ?? effectiveStatus,
+      originalStatus,
+      originalStatusLabel: outcomeLabels[originalStatus] ?? originalStatus,
+      verdictScore,
+      verdictReason: plainLanguageSummary,
+      ...(sanitizedOverride ? { override: sanitizedOverride } : {}),
       classification: input.classifications[item.caseId]?.trim() || "",
       matchingMethod: content?.method ?? "",
-      plainLanguageSummary: buildPlainLanguageCaseSummary(item),
+      plainLanguageSummary,
       channel: sanitizeText(content?.channel),
       actorRole: sanitizeText(content?.actorRole),
       testData: sanitizeText(content?.testData),
@@ -475,9 +571,9 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
     };
   });
 
-  const totals = computeRunReportTotals(input.cases);
+  const totals = computeRunReportTotals(cases);
   const failureBreakdown = computeFailureCategoryBreakdown(
-    input.cases,
+    cases,
     input.classifications,
   );
   const suite: RunReportSuiteRow[] = (input.suite ?? []).map((item) => ({
@@ -501,7 +597,10 @@ export function buildRunReportModel(input: BuildRunReportInput): RunReportModel 
     createdAt: input.createdAt ?? null,
     generatedAt: input.generatedAt ?? null,
     durationMs: computeDurationMs(input.startedAt, input.completedAt),
+    thresholds: input.thresholds ?? null,
     totals,
+    overrideCount: overrideRows.length,
+    overrides: overrideRows,
     failureBreakdown,
     cases,
     suite,

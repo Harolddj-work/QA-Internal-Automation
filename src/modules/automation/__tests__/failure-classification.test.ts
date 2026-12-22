@@ -404,3 +404,88 @@ test("frozen certified snapshots remain immutable and legacy snapshots remain ba
     1,
   );
 });
+
+test("enrichWorkbookWithClassifications reflects AIV-06 QA verdict overrides in Status, Remarks, Summary, and QA Verdict Overrides sheet", async () => {
+  const baseBuffer = await buildSynthetic13ColWorkbook([
+    { key: "AIV-06-001", scenario: "Needs review overridden to pass", actual: "Bot gave correct guidance", status: "Did not Run", remarks: "Semantic score 72%", version: 1, channel: "Chat", actor: "Customer" },
+    { key: "AIV-06-002", scenario: "Pass overridden to fail", actual: "Missed compliance disclaimer", status: "Passed", remarks: "Semantic score 84%", version: 1, channel: "Chat", actor: "Customer" },
+    { key: "AIV-06-003", scenario: "Unoverridden needs review", actual: "Ambiguous answer", status: "Did not Run", remarks: "Semantic score 65%", version: 1, channel: "Chat", actor: "Customer" },
+  ]);
+
+  const cases = [
+    { caseId: "c-1", key: "AIV-06-001", status: "NEEDS_REVIEW" },
+    { caseId: "c-2", key: "AIV-06-002", status: "PASS" },
+    { caseId: "c-3", key: "AIV-06-003", status: "NEEDS_REVIEW" },
+  ];
+
+  // Without overrides: no QA Verdict Overrides sheet is added, and NEEDS_REVIEW shows Needs Review
+  const noOverrideBytes = await enrichWorkbookWithClassifications(baseBuffer, cases, {}, {});
+  const noOverrideWb = new ExcelJS.Workbook();
+  await noOverrideWb.xlsx.load(Buffer.from(noOverrideBytes) as never);
+  assert.equal(noOverrideWb.getWorksheet("QA Verdict Overrides"), undefined);
+  assert.equal(noOverrideWb.getWorksheet("Test Cases")?.getRow(4).getCell(8).value, "Needs Review");
+
+  // With overrides: Status, Remarks, Failure Classification Summary, and QA Verdict Overrides sheet reflect overrides
+  const overriddenBytes = await enrichWorkbookWithClassifications(
+    baseBuffer,
+    cases,
+    { "c-2": "AI Variance" },
+    {
+      "c-1": {
+        caseId: "c-1",
+        originalStatus: "NEEDS_REVIEW",
+        overrideStatus: "PASS",
+        reason: "Verified manually against banking FAQ; wording is accurate.",
+        actorId: "qa-1",
+        actorName: "Harold QA",
+        updatedAt: "2026-12-22T06:45:00.000Z",
+      },
+      "c-2": {
+        caseId: "c-2",
+        originalStatus: "PASS",
+        overrideStatus: "FAIL",
+        reason: "Omitted mandatory security warning.",
+        actorId: "qa-1",
+        actorName: "Harold QA",
+        updatedAt: "2026-12-22T06:46:00.000Z",
+      },
+    },
+  );
+  const parsed = new ExcelJS.Workbook();
+  await parsed.xlsx.load(Buffer.from(overriddenBytes) as never);
+
+  const sheet = parsed.getWorksheet("Test Cases");
+  assert.ok(sheet);
+  assert.equal(sheet.getRow(2).getCell(8).value, "Passed (QA Override)");
+  assert.match(
+    String(sheet.getRow(2).getCell(9).value),
+    /^QA Override \(Needs Review → Passed\) by Harold QA: Verified manually against banking FAQ; wording is accurate\.\nSemantic score 72%$/,
+  );
+  assert.equal(sheet.getRow(2).getCell(14).value, ""); // Overridden to PASS -> not a failure
+
+  assert.equal(sheet.getRow(3).getCell(8).value, "Failed (QA Override)");
+  assert.match(
+    String(sheet.getRow(3).getCell(9).value),
+    /^QA Override \(Passed → Failed\) by Harold QA: Omitted mandatory security warning\.\nSemantic score 84%$/,
+  );
+  assert.equal(sheet.getRow(3).getCell(14).value, "AI Variance"); // Overridden to FAIL -> classified failure
+
+  assert.equal(sheet.getRow(4).getCell(8).value, "Needs Review");
+
+  const summary = parsed.getWorksheet("Failure Classification Summary");
+  assert.ok(summary);
+  assert.equal(summary.getRow(2).getCell(2).value, 1); // Only c-2 (overridden to FAIL) is a classifiable failure
+  assert.equal(summary.getRow(3).getCell(2).value, 1); // Classified as AI Variance
+
+  const overridesSheet = parsed.getWorksheet("QA Verdict Overrides");
+  assert.ok(overridesSheet);
+  assert.equal(overridesSheet.getRow(1).getCell(1).value, "Test Case ID");
+  assert.equal(overridesSheet.getRow(2).getCell(1).value, "AIV-06-001");
+  assert.equal(overridesSheet.getRow(2).getCell(2).value, "Needs Review");
+  assert.equal(overridesSheet.getRow(2).getCell(3).value, "Passed");
+  assert.equal(overridesSheet.getRow(2).getCell(4).value, "Verified manually against banking FAQ; wording is accurate.");
+  assert.equal(overridesSheet.getRow(2).getCell(5).value, "Harold QA");
+  assert.equal(overridesSheet.getRow(3).getCell(1).value, "AIV-06-002");
+  assert.equal(overridesSheet.getRow(3).getCell(2).value, "Passed");
+  assert.equal(overridesSheet.getRow(3).getCell(3).value, "Failed");
+});

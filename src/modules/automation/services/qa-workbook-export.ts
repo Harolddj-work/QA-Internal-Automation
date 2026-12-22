@@ -1,4 +1,5 @@
 import type ExcelJS from "exceljs";
+import { outcomeLabels, type QaVerdictOverride } from "../../../../apps/worker/src/qa/contracts.ts";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   isClassifiableFailureStatus,
@@ -21,6 +22,36 @@ export interface ExportableRunCase extends ClassifiableCaseLike {
 const CLASSIFICATION_COLUMN_HEADER = "Failure Category";
 const SUMMARY_SHEET_NAME = "Failure Classification Summary";
 const EVIDENCE_SHEET_NAME = "Failure Evidence";
+const OVERRIDES_SHEET_NAME = "QA Verdict Overrides";
+const SKIPPED_WORKSHEET_NAMES = new Set([
+  SUMMARY_SHEET_NAME.toLowerCase(),
+  EVIDENCE_SHEET_NAME.toLowerCase(),
+  OVERRIDES_SHEET_NAME.toLowerCase(),
+  "conversation turn log",
+  "faqs",
+  "terms registry",
+]);
+const CASE_ID_HEADERS = new Set([
+  "test case id",
+  "testcase id",
+  "test case",
+  "test id",
+  "case id",
+  "id",
+]);
+const STATUS_HEADERS = new Set([
+  "status",
+  "test status",
+  "test result",
+  "result",
+  "outcome",
+]);
+const REMARKS_HEADERS = new Set([
+  "remarks",
+  "notes",
+  "comments",
+  "qa remarks",
+]);
 
 function normalizeHeaderCell(value: ExcelJS.CellValue): string {
   if (typeof value === "string") return value.trim().toLowerCase();
@@ -53,6 +84,7 @@ export async function enrichWorkbookWithClassifications(
   sourceBuffer: ArrayBuffer | Uint8Array | Buffer,
   cases: readonly ExportableRunCase[],
   classifications: Readonly<Record<string, string>>,
+  overrides: Readonly<Record<string, QaVerdictOverride>> = {},
 ): Promise<Uint8Array> {
   const inputBytes =
     sourceBuffer instanceof Uint8Array
@@ -60,43 +92,95 @@ export async function enrichWorkbookWithClassifications(
       : Buffer.from(sourceBuffer);
   const workbook = await readWorkbook(inputBytes);
 
-  const summary = summarizeFailureClassifications(cases, classifications, "caseId");
+  const effectiveCases: ExportableRunCase[] = cases.map((item) => {
+    const override = overrides[item.caseId];
+    return override ? { ...item, status: override.overrideStatus } : item;
+  });
 
+  const summary = summarizeFailureClassifications(effectiveCases, classifications, "caseId");
+
+  const effectiveStatusByCaseKey = new Map<string, string>();
   const labelByCaseKey = new Map<string, string>();
-  for (const item of cases) {
+  const overrideByCaseKey = new Map<string, { caseKey: string; override: QaVerdictOverride }>();
+  for (const item of effectiveCases) {
+    const keyLower = item.key.trim().toLowerCase();
+    effectiveStatusByCaseKey.set(keyLower, item.status);
+    const override = overrides[item.caseId];
+    if (override) {
+      overrideByCaseKey.set(keyLower, { caseKey: item.key, override });
+    }
     if (!isClassifiableFailureStatus(item.status)) {
-      labelByCaseKey.set(item.key.trim().toLowerCase(), "");
+      labelByCaseKey.set(keyLower, "");
       continue;
     }
     const category = normalizeFailureCategory(classifications[item.caseId]);
-    labelByCaseKey.set(
-      item.key.trim().toLowerCase(),
-      category ?? UNCLASSIFIED_CATEGORY,
-    );
+    labelByCaseKey.set(keyLower, category ?? UNCLASSIFIED_CATEGORY);
   }
 
-  // Locate primary results worksheet (first non-summary/non-evidence sheet).
-  const resultsSheet = workbook.worksheets.find(
-    (ws) => ws.name !== SUMMARY_SHEET_NAME && ws.name !== EVIDENCE_SHEET_NAME,
+  // Enrich every test-case results worksheet (skipping summary/evidence/overrides/log/reference sheets).
+  const candidateSheets = workbook.worksheets.filter(
+    (ws) => !SKIPPED_WORKSHEET_NAMES.has(ws.name.trim().toLowerCase()),
   );
 
-  if (resultsSheet && resultsSheet.rowCount >= 1) {
-    const headerRow = resultsSheet.getRow(1);
-    let caseIdCol = 1;
+  for (const resultsSheet of candidateSheets) {
+    if (resultsSheet.rowCount < 1) continue;
+
+    let headerRowNumber = 1;
+    let caseIdCol = -1;
+    let statusCol = -1;
+    let remarksCol = -1;
     let classCol = -1;
     let lastNonEmptyCol = 0;
 
-    headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      const normalized = normalizeHeaderCell(cell.value);
-      if (colNumber > lastNonEmptyCol) lastNonEmptyCol = colNumber;
-      if (normalized === "test case id" || normalized === "case id" || normalized === "id") {
-        caseIdCol = colNumber;
+    const maxHeaderScan = Math.min(5, resultsSheet.rowCount);
+    for (let r = 1; r <= maxHeaderScan; r += 1) {
+      const probeRow = resultsSheet.getRow(r);
+      let foundCaseId = -1;
+      let foundStatus = -1;
+      let foundRemarks = -1;
+      let foundClass = -1;
+      let probeLastCol = 0;
+      probeRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+        const normalized = normalizeHeaderCell(cell.value);
+        if (colNumber > probeLastCol) probeLastCol = colNumber;
+        if (foundCaseId === -1 && CASE_ID_HEADERS.has(normalized)) {
+          foundCaseId = colNumber;
+        }
+        if (foundStatus === -1 && STATUS_HEADERS.has(normalized)) {
+          foundStatus = colNumber;
+        }
+        if (foundRemarks === -1 && REMARKS_HEADERS.has(normalized)) {
+          foundRemarks = colNumber;
+        }
+        if (foundClass === -1 && normalized === CLASSIFICATION_COLUMN_HEADER.toLowerCase()) {
+          foundClass = colNumber;
+        }
+      });
+      if (foundCaseId !== -1) {
+        headerRowNumber = r;
+        caseIdCol = foundCaseId;
+        statusCol = foundStatus;
+        remarksCol = foundRemarks;
+        classCol = foundClass;
+        lastNonEmptyCol = probeLastCol;
+        break;
       }
-      if (normalized === CLASSIFICATION_COLUMN_HEADER.toLowerCase()) {
-        classCol = colNumber;
-      }
-    });
+    }
 
+    if (caseIdCol === -1) {
+      if (resultsSheet !== candidateSheets[0]) continue;
+      caseIdCol = 1;
+      const fallbackHeader = resultsSheet.getRow(1);
+      fallbackHeader.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+        const normalized = normalizeHeaderCell(cell.value);
+        if (colNumber > lastNonEmptyCol) lastNonEmptyCol = colNumber;
+        if (statusCol === -1 && STATUS_HEADERS.has(normalized)) statusCol = colNumber;
+        if (remarksCol === -1 && REMARKS_HEADERS.has(normalized)) remarksCol = colNumber;
+        if (classCol === -1 && normalized === CLASSIFICATION_COLUMN_HEADER.toLowerCase()) classCol = colNumber;
+      });
+    }
+
+    const headerRow = resultsSheet.getRow(headerRowNumber);
     if (classCol === -1) {
       classCol = Math.max(1, lastNonEmptyCol + 1);
       const targetCell = headerRow.getCell(classCol);
@@ -114,12 +198,34 @@ export async function enrichWorkbookWithClassifications(
       col.hidden = false;
     }
 
-    for (let rowNumber = 2; rowNumber <= resultsSheet.rowCount; rowNumber += 1) {
+    for (let rowNumber = headerRowNumber + 1; rowNumber <= resultsSheet.rowCount; rowNumber += 1) {
       const row = resultsSheet.getRow(rowNumber);
       const caseKey = readCellText(row.getCell(caseIdCol).value).toLowerCase();
       if (!caseKey) continue;
       if (labelByCaseKey.has(caseKey)) {
         row.getCell(classCol).value = labelByCaseKey.get(caseKey) ?? "";
+      }
+      const overrideEntry = overrideByCaseKey.get(caseKey);
+      if (overrideEntry) {
+        const { override } = overrideEntry;
+        const origLabel = outcomeLabels[override.originalStatus] ?? override.originalStatus;
+        const nextLabel = outcomeLabels[override.overrideStatus] ?? override.overrideStatus;
+        if (statusCol !== -1) {
+          row.getCell(statusCol).value = `${nextLabel} (QA Override)`;
+        }
+        if (remarksCol !== -1) {
+          const existingRemarks = readCellText(row.getCell(remarksCol).value);
+          const overrideNote = `QA Override (${origLabel} → ${nextLabel}) by ${override.actorName}: ${override.reason}`;
+          row.getCell(remarksCol).value = existingRemarks
+            ? `${overrideNote}\n${existingRemarks}`
+            : overrideNote;
+        }
+      } else if (
+        statusCol !== -1
+        && effectiveStatusByCaseKey.get(caseKey) === "NEEDS_REVIEW"
+        && readCellText(row.getCell(statusCol).value).toLowerCase() === "did not run"
+      ) {
+        row.getCell(statusCol).value = "Needs Review";
       }
     }
   }
@@ -165,7 +271,7 @@ export async function enrichWorkbookWithClassifications(
   if (existingEvidence) {
     workbook.removeWorksheet(existingEvidence.id);
   }
-  const evidenceCoverage = summarizeRunEvidenceCoverage(cases);
+  const evidenceCoverage = summarizeRunEvidenceCoverage(effectiveCases);
   const evidenceSheet = workbook.addWorksheet(EVIDENCE_SHEET_NAME);
   evidenceSheet.addRow(["Metric", "Value"]);
   evidenceSheet.getRow(1).font = { bold: true };
@@ -192,7 +298,7 @@ export async function enrichWorkbookWithClassifications(
   ]);
   evHeader.font = { bold: true };
 
-  const failureCases = cases.filter((item) => isClassifiableFailureStatus(item.status));
+  const failureCases = effectiveCases.filter((item) => isClassifiableFailureStatus(item.status));
   if (failureCases.length === 0) {
     evidenceSheet.addRow(["No eligible failures recorded in this run."]);
   } else {
@@ -260,6 +366,41 @@ export async function enrichWorkbookWithClassifications(
   evWidths.forEach((width, idx) => {
     evidenceSheet.getColumn(idx + 1).width = width;
   });
+
+  // Replace or create the AIV-06 QA Verdict Overrides sheet when overrides exist.
+  const existingOverrides = workbook.getWorksheet(OVERRIDES_SHEET_NAME);
+  if (existingOverrides) {
+    workbook.removeWorksheet(existingOverrides.id);
+  }
+  if (overrideByCaseKey.size > 0) {
+    const overrideSheet = workbook.addWorksheet(OVERRIDES_SHEET_NAME);
+    const ovHeader = overrideSheet.addRow([
+      "Test Case ID",
+      "Original Verdict",
+      "QA Override",
+      "Override Reason",
+      "Overridden By",
+      "Overridden At (UTC)",
+    ]);
+    ovHeader.font = { bold: true };
+    for (const { caseKey, override } of overrideByCaseKey.values()) {
+      const added = overrideSheet.addRow([
+        caseKey,
+        outcomeLabels[override.originalStatus] ?? override.originalStatus,
+        outcomeLabels[override.overrideStatus] ?? override.overrideStatus,
+        override.reason,
+        override.actorName,
+        override.updatedAt,
+      ]);
+      added.eachCell((cell) => {
+        cell.alignment = { wrapText: true, vertical: "top" };
+      });
+    }
+    overrideSheet.views = [{ state: "frozen", ySplit: 1 }];
+    [18, 18, 16, 48, 24, 26].forEach((width, idx) => {
+      overrideSheet.getColumn(idx + 1).width = width;
+    });
+  }
 
   const outBuffer = await workbook.xlsx.writeBuffer();
   return new Uint8Array(outBuffer);

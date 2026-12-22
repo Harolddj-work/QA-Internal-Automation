@@ -18,6 +18,7 @@ export interface AutomationProgressSnapshot {
   currentCaseIndex?: number;
   totalCases?: number;
   currentTestCaseId?: string;
+  completedTestCaseIds?: string[];
   currentAttempt?: number;
   maxAttempts?: number;
   retrying?: boolean;
@@ -129,6 +130,13 @@ function parseProgress(raw: unknown): AutomationProgressSnapshot | null {
     ...(typeof raw.currentCaseIndex === "number" ? { currentCaseIndex: raw.currentCaseIndex } : {}),
     ...(typeof raw.totalCases === "number" ? { totalCases: raw.totalCases } : {}),
     ...(typeof raw.currentTestCaseId === "string" ? { currentTestCaseId: raw.currentTestCaseId } : {}),
+    ...(Array.isArray(raw.completedTestCaseIds)
+      ? {
+          completedTestCaseIds: raw.completedTestCaseIds.filter(
+            (id): id is string => typeof id === "string" && id.length > 0,
+          ),
+        }
+      : {}),
     ...(typeof raw.currentAttempt === "number" ? { currentAttempt: raw.currentAttempt } : {}),
     ...(typeof raw.maxAttempts === "number" ? { maxAttempts: raw.maxAttempts } : {}),
     ...(typeof raw.retrying === "boolean" ? { retrying: raw.retrying } : {}),

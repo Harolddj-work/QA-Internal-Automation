@@ -70,9 +70,12 @@ import {
   failureCategories,
   outcomeLabels,
   outcomeStatuses,
+  qaOverrideStatuses,
   qaRequest,
   type QaResultCase,
   type QaRun,
+  type QaVerdictOverride,
+  type QaVerdictOverrideStatus,
 } from "@/modules/reviews/services/qa-workflow";
 import { conversationTurnLabels, type OutcomeStatus } from "../../../../apps/worker/src/qa/contracts";
 
@@ -102,6 +105,7 @@ function outcomeCardAccent(status: OutcomeStatus, count: number): string {
     case "ERROR":
       return "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]";
     case "FLAKY":
+    case "NEEDS_REVIEW":
       return "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]";
     case "BLOCKED":
       return "border-[var(--status-blocked-border)] bg-[var(--status-blocked-bg)]";
@@ -118,6 +122,7 @@ function outcomeRowBorder(status: OutcomeStatus): string {
     case "ERROR":
       return "border-l-[var(--status-fail-fg)]";
     case "FLAKY":
+    case "NEEDS_REVIEW":
       return "border-l-[var(--status-flaky-fg)]";
     case "BLOCKED":
       return "border-l-[var(--status-blocked-fg)]";
@@ -189,7 +194,14 @@ export function QaRunDetails({
     };
   }, [url]);
 
-  const cases = useMemo(() => run?.result?.cases ?? [], [run?.result?.cases]);
+  const cases = useMemo(() => {
+    const rawCases = run?.result?.cases ?? [];
+    const overrides = run?.overrides ?? {};
+    return rawCases.map((item) => {
+      const override = overrides[item.caseId];
+      return override ? { ...item, status: override.overrideStatus } : item;
+    });
+  }, [run?.result?.cases, run?.overrides]);
   const hasApiValidationCases = useMemo(
     () => cases.some((item) => item.apiValidation?.enabled),
     [cases],
@@ -210,6 +222,8 @@ export function QaRunDetails({
       selection: run.selection,
       cases: run.result.cases,
       classifications: run.classifications,
+      overrides: run.overrides ?? {},
+      thresholds: run.result.thresholds ?? null,
       suite: run.suite,
       certification: run.certification?.latest ?? null,
       comparison: run.comparison,
@@ -721,8 +735,26 @@ export function QaRunDetails({
                     </strong>
                   </span>
                 )}
+                {reportModel.thresholds && (
+                  <span>
+                    AI Thresholds:{" "}
+                    <strong className="font-medium tabular-nums text-[var(--text-primary)]">
+                      Fail &lt; {reportModel.thresholds.failThreshold}% · Review{" "}
+                      {reportModel.thresholds.failThreshold}–{reportModel.thresholds.passThreshold - 1}% · Pass ≥{" "}
+                      {reportModel.thresholds.passThreshold}%
+                    </strong>
+                  </span>
+                )}
+                {reportModel.overrideCount > 0 && (
+                  <span>
+                    QA Overrides:{" "}
+                    <strong className="font-medium tabular-nums text-[var(--text-primary)]">
+                      {reportModel.overrideCount}
+                    </strong>
+                  </span>
+                )}
               </div>
-              <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+              <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
                 {outcomeStatuses.map((status) => {
                   const count = canonicalCounts?.[status] ?? 0;
                   const isSelected = statusFilter === status;
@@ -1281,6 +1313,12 @@ export function QaRunDetails({
                         </Badge>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {run.overrides?.[activeDesktopCase.caseId] ? (
+                          <Badge variant="default" className="text-[11px]">
+                            Overridden ({outcomeLabels[run.overrides[activeDesktopCase.caseId]!.originalStatus]} →{" "}
+                            {outcomeLabels[run.overrides[activeDesktopCase.caseId]!.overrideStatus]})
+                          </Badge>
+                        ) : null}
                         {run.classifications[activeDesktopCase.caseId] ? (
                           <Badge variant="gold" className="text-[11px]">
                             {run.classifications[activeDesktopCase.caseId]}
@@ -1300,6 +1338,7 @@ export function QaRunDetails({
                       input={snapshots.get(activeDesktopCase.caseId)?.testData ?? ""}
                       expected={snapshots.get(activeDesktopCase.caseId)?.expected ?? ""}
                       category={run.classifications[activeDesktopCase.caseId]}
+                      override={run.overrides?.[activeDesktopCase.caseId]}
                       onClassify={
                         canClassify
                           ? (category) =>
@@ -1320,6 +1359,36 @@ export function QaRunDetails({
                                     },
                                 );
                               })
+                          : undefined
+                      }
+                      onOverride={
+                        canClassify && run.status === "COMPLETED"
+                          ? async (overrideStatus, reason) => {
+                              await act(async () => {
+                                await qaRequest<{ ok: true; override: QaVerdictOverride }>(url, {
+                                  action: "override",
+                                  caseId: activeDesktopCase.caseId,
+                                  overrideStatus,
+                                  reason,
+                                });
+                                const refreshed = await qaRequest<QaRun>(url);
+                                setRun(refreshed);
+                              });
+                            }
+                          : undefined
+                      }
+                      onClearOverride={
+                        canClassify && run.status === "COMPLETED"
+                          ? async () => {
+                              await act(async () => {
+                                await qaRequest(url, {
+                                  action: "clear_override",
+                                  caseId: activeDesktopCase.caseId,
+                                });
+                                const refreshed = await qaRequest<QaRun>(url);
+                                setRun(refreshed);
+                              });
+                            }
                           : undefined
                       }
                     />
@@ -1345,6 +1414,7 @@ export function QaRunDetails({
                     input={snapshots.get(item.caseId)?.testData ?? ""}
                     expected={snapshots.get(item.caseId)?.expected ?? ""}
                     category={run.classifications[item.caseId]}
+                    override={run.overrides?.[item.caseId]}
                     onClassify={
                       canClassify
                         ? (category) =>
@@ -1365,6 +1435,36 @@ export function QaRunDetails({
                                   },
                               );
                             })
+                        : undefined
+                    }
+                    onOverride={
+                      canClassify && run.status === "COMPLETED"
+                        ? async (overrideStatus, reason) => {
+                            await act(async () => {
+                              await qaRequest<{ ok: true; override: QaVerdictOverride }>(url, {
+                                action: "override",
+                                caseId: item.caseId,
+                                overrideStatus,
+                                reason,
+                              });
+                              const refreshed = await qaRequest<QaRun>(url);
+                              setRun(refreshed);
+                            });
+                          }
+                        : undefined
+                    }
+                    onClearOverride={
+                      canClassify && run.status === "COMPLETED"
+                        ? async () => {
+                            await act(async () => {
+                              await qaRequest(url, {
+                                action: "clear_override",
+                                caseId: item.caseId,
+                              });
+                              const refreshed = await qaRequest<QaRun>(url);
+                              setRun(refreshed);
+                            });
+                          }
                         : undefined
                     }
                   />
@@ -1463,8 +1563,11 @@ function ResultCase({
   input,
   expected,
   category,
+  override,
   editUrl,
   onClassify,
+  onOverride,
+  onClearOverride,
 }: {
   item: QaResultCase;
   runId: string;
@@ -1474,8 +1577,11 @@ function ResultCase({
   input: string;
   expected: string;
   category?: string | undefined;
+  override?: QaVerdictOverride | undefined;
   editUrl?: string | undefined;
   onClassify?: ((value: string) => void) | undefined;
+  onOverride?: ((overrideStatus: QaVerdictOverrideStatus, reason: string) => Promise<void>) | undefined;
+  onClearOverride?: (() => Promise<void>) | undefined;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
   const passedAfterRetry =
@@ -1530,6 +1636,11 @@ function ResultCase({
               Passed after retry{passingAttempt ? ` · Attempt ${passingAttempt}` : ""}
             </Badge>
           )}
+          {override && (
+            <Badge variant="default" className="text-[11px]">
+              Overridden
+            </Badge>
+          )}
           {category && (
             <Badge variant="gold" className="text-[11px]">
               {category}
@@ -1555,12 +1666,145 @@ function ResultCase({
           input={input}
           expected={expected}
           category={category}
+          override={override}
           editUrl={editUrl}
           onClassify={onClassify}
+          onOverride={onOverride}
+          onClearOverride={onClearOverride}
           borderedTop
         />
       )}
     </div>
+  );
+}
+
+function QaVerdictOverridePanel({
+  caseKey,
+  currentStatus,
+  override,
+  onOverride,
+  onClearOverride,
+}: {
+  caseKey: string;
+  currentStatus: OutcomeStatus;
+  override?: QaVerdictOverride | undefined;
+  onOverride?: ((overrideStatus: QaVerdictOverrideStatus, reason: string) => Promise<void>) | undefined;
+  onClearOverride?: (() => Promise<void>) | undefined;
+}) {
+  const [nextStatus, setNextStatus] = useState<QaVerdictOverrideStatus>(
+    override?.overrideStatus ?? (currentStatus === "PASS" ? "FAIL" : "PASS"),
+  );
+  const [reason, setReason] = useState(override?.reason ?? "");
+  const [submitting, setSubmitting] = useState(false);
+
+  if (!override && !onOverride) return null;
+
+  async function submitOverride(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!onOverride || reason.trim().length < 3) return;
+    setSubmitting(true);
+    try {
+      await onOverride(nextStatus, reason.trim());
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <section
+      aria-label={`QA verdict override for ${caseKey}`}
+      className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 p-3.5 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+            QA Verdict Override
+          </h3>
+          {override ? (
+            <Badge variant="default" className="text-[11px]">
+              Original: {outcomeLabels[override.originalStatus]} → QA Override: {outcomeLabels[override.overrideStatus]}
+            </Badge>
+          ) : currentStatus === "NEEDS_REVIEW" ? (
+            <Badge variant="gold" className="text-[11px]">
+              Needs QA Decision
+            </Badge>
+          ) : null}
+        </div>
+        {override && onClearOverride && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={submitting}
+            onClick={async () => {
+              setSubmitting(true);
+              try {
+                await onClearOverride();
+                setReason("");
+              } finally {
+                setSubmitting(false);
+              }
+            }}
+          >
+            Revert to Automated Verdict
+          </Button>
+        )}
+      </div>
+
+      {override && (
+        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2 text-xs">
+          <p className="text-[var(--text-primary)]">
+            <strong>Override reason:</strong> {formatCredentialsForDisplay(override.reason)}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+            Recorded by <strong>{override.actorName}</strong> on {formatReportTimestampUtc(override.updatedAt)}
+          </p>
+        </div>
+      )}
+
+      {onOverride && (
+        <form onSubmit={submitOverride} className="grid gap-2.5 sm:grid-cols-[150px_minmax(0,1fr)_auto] sm:items-end">
+          <div className="space-y-1">
+            <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+              Override verdict
+            </span>
+            <SelectField
+              aria-label={`Override verdict for ${caseKey}`}
+              value={nextStatus}
+              onValueChange={(value) => setNextStatus(value as QaVerdictOverrideStatus)}
+              className="h-8 text-xs"
+              options={qaOverrideStatuses.map((status) => ({
+                value: status,
+                label: outcomeLabels[status],
+              }))}
+            />
+          </div>
+          <div className="space-y-1">
+            <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+              Mandatory reason (audited &amp; reported)
+            </span>
+            <Input
+              aria-label={`Override reason for ${caseKey}`}
+              className="h-8 text-xs"
+              maxLength={1000}
+              required
+              minLength={3}
+              placeholder="Explain why QA is overriding the automated verdict..."
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={submitting || reason.trim().length < 3}
+            className="h-8"
+          >
+            {submitting ? "Saving…" : override ? "Update Override" : "Save Override"}
+          </Button>
+        </form>
+      )}
+    </section>
   );
 }
 
@@ -1570,8 +1814,11 @@ function ResultCaseBody({
   input,
   expected,
   category,
+  override,
   editUrl,
   onClassify,
+  onOverride,
+  onClearOverride,
   borderedTop = false,
 }: {
   item: QaResultCase;
@@ -1579,8 +1826,11 @@ function ResultCaseBody({
   input: string;
   expected: string;
   category?: string | undefined;
+  override?: QaVerdictOverride | undefined;
   editUrl?: string | undefined;
   onClassify?: ((value: string) => void) | undefined;
+  onOverride?: ((overrideStatus: QaVerdictOverrideStatus, reason: string) => Promise<void>) | undefined;
+  onClearOverride?: (() => Promise<void>) | undefined;
   borderedTop?: boolean;
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
@@ -1672,6 +1922,15 @@ function ResultCaseBody({
         }
       />
 
+      <QaVerdictOverridePanel
+        key={`${item.caseId}-${override?.updatedAt ?? "none"}`}
+        caseKey={item.key}
+        currentStatus={item.status}
+        override={override}
+        onOverride={onOverride}
+        onClearOverride={onClearOverride}
+      />
+
       {conversationAttempts.length > 0 ? (
         <section aria-label="Conversation turn log" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1715,6 +1974,11 @@ function ResultCaseBody({
                         {turn.score !== undefined && (
                           <Badge variant="muted" className="tabular-nums text-[11px]">
                             Score: {turn.score}%
+                          </Badge>
+                        )}
+                        {turn.appliedThresholds && (
+                          <Badge variant="muted" className="tabular-nums text-[11px]">
+                            Band: &lt;{turn.appliedThresholds.failThreshold}% Fail · {turn.appliedThresholds.failThreshold}–{turn.appliedThresholds.passThreshold - 1}% Review · ≥{turn.appliedThresholds.passThreshold}% Pass
                           </Badge>
                         )}
                         <Badge

@@ -65,6 +65,7 @@ const STATUS_ICONS: Record<StatusValue, React.ComponentType<{ className?: string
   RUNNING: Loader2,
   QUEUED: Clock,
   EXECUTION_ERROR: AlertOctagon,
+  NEEDS_REVIEW: Clock,
   BLOCKED: Ban,
   SKIPPED: MinusCircle,
   AWAITING_REVIEW: Clock,
