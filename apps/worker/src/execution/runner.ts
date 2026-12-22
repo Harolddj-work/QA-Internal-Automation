@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { capturePage, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
+import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
 import {
     ATTEMPT_NUMBERS,
@@ -942,28 +942,29 @@ export async function executeAttempt(
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
-                if (usedEnvironmentLogin) {
-                    result.screenshotIssue = "Screenshot withheld for an environment login.";
-                } else if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
-                    result.screenshotIssue = "Screenshot withheld for a verification challenge.";
-                    logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
-                } else if (openedSubmittedTicket && submittedTicket) {
-                    const requesterId = submittedTicket.requester_id;
-                    const capture = await captureZendeskUatPage(page!, options.timeout, {
-                        id: submittedTicket.id,
-                        ...(typeof requesterId === "number" && Number.isSafeInteger(requesterId) && requesterId > 0 ? { requesterId } : {}),
-                        ...(requesterEmail ? { requesterEmail } : {}),
-                    }, screenshotSecrets);
-                    screenshot = capture;
-                    if (capture.missingHighlights.length) {
-                        result.screenshotIssue = `Screenshot captured. Could not locate a visible box target for ${capture.missingHighlights.join(" and ")}.`;
-                        logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
+                screenshot = await captureWithScreenshotRetry(page!, options.timeout, async (timeout) => {
+                    checkPage();
+                    if (usedEnvironmentLogin) throw new ScreenshotWithheld("Screenshot withheld for an environment login.");
+                    if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
+                        throw new ScreenshotWithheld("Screenshot withheld for a verification challenge.");
                     }
-                } else if (isSubmissionOnly) {
-                    screenshot = await captureZendeskUatPage(page!, options.timeout, undefined, screenshotSecrets);
-                } else {
-                    screenshot = await capturePage(page!, options.timeout, screenshotSecrets);
-                }
+                    if (openedSubmittedTicket && submittedTicket) {
+                        const requesterId = submittedTicket.requester_id;
+                        const capture = await captureZendeskUatPage(page!, timeout, {
+                            id: submittedTicket.id,
+                            ...(typeof requesterId === "number" && Number.isSafeInteger(requesterId) && requesterId > 0 ? { requesterId } : {}),
+                            ...(requesterEmail ? { requesterEmail } : {}),
+                        }, screenshotSecrets);
+                        if (capture.missingHighlights.length) {
+                            result.screenshotIssue = `Screenshot captured. Could not locate a visible box target for ${capture.missingHighlights.join(" and ")}.`;
+                            logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
+                        }
+                        return capture;
+                    }
+                    return isSubmissionOnly
+                        ? captureZendeskUatPage(page!, timeout, undefined, screenshotSecrets)
+                        : capturePage(page!, timeout, screenshotSecrets);
+                }, options.signal);
                 checkPage();
             } catch (error) {
                 screenshot = undefined;

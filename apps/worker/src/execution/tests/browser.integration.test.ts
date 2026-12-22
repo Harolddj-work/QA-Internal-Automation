@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { capturePage, captureZendeskUatPage, readScreenshot, ScreenshotWithheld } from "../screenshots.js";
+import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, readScreenshot, ScreenshotWithheld } from "../screenshots.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium, type Browser } from "playwright";
@@ -254,6 +254,45 @@ test("ticket screenshots redact specific sensitive values and retain nearby tick
         assert.equal(await page.evaluate(() => [...document.querySelectorAll("*")].some(node =>
             node.getAttributeNames().some(attribute => attribute.startsWith("data-qa-credential-")))), false);
         assert.deepEqual(await page.screenshot(), before);
+    } finally {
+        await browser.close();
+    }
+});
+
+test("screenshot evidence retries a changing iframe with fresh masks, but stops on main-page navigation", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await browser.newPage();
+        const origin = "https://qa-screenshot-fixture.invalid";
+        await page.route(`${origin}/**`, route => route.fulfill({ contentType: "text/html", body: "<h1>Stable ticket details</h1>" }));
+        await page.goto(`${origin}/agent/tickets/85130`);
+        const screenshot = page.screenshot.bind(page);
+        let captures = 0;
+        page.screenshot = async (options) => {
+            const bytes = await screenshot(options);
+            if (++captures === 1) {
+                await page.evaluate(() => {
+                    const frame = document.createElement("iframe");
+                    frame.srcdoc = '<input type="password" value="synthetic-password">';
+                    document.body.append(frame);
+                });
+                await page.frameLocator("iframe").locator("input").waitFor();
+            }
+            return bytes;
+        };
+        const evidence = await captureWithScreenshotRetry(page, 5000, timeout => capturePage(page, timeout));
+        assert.equal(captures, 2);
+        assert.deepEqual(evidence.maskedCategories, ["Password"]);
+
+        captures = 0;
+        page.screenshot = async (options) => {
+            captures += 1;
+            const bytes = await screenshot(options);
+            await page.goto(`${origin}/agent/tickets/85131`);
+            return bytes;
+        };
+        await assert.rejects(captureWithScreenshotRetry(page, 5000, timeout => capturePage(page, timeout)), /main page changed/);
+        assert.equal(captures, 1);
     } finally {
         await browser.close();
     }

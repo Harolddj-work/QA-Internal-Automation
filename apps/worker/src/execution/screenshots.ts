@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Page } from "playwright";
+import type { Frame, Page } from "playwright";
 import { isAttemptNumber, type AttemptNumber } from "./attempt-policy.ts";
 import { sourceKey, type AttemptResult, type CaseResult, type SourceIdentity, type StepStatus } from "./results.ts";
 import { markScreenshotRedactions, type ScreenshotMaskCategory } from "./screenshot-redaction.ts";
@@ -23,6 +23,45 @@ export function screenshotFilename(item: SourceIdentity, attempt: AttemptNumber,
 }
 
 export class ScreenshotWithheld extends Error {}
+
+class ScreenshotFramesChanged extends ScreenshotWithheld {
+    constructor() {
+        super("Screenshot withheld: the page changed during capture.");
+    }
+}
+
+export async function captureWithScreenshotRetry<T>(
+    page: Page, timeout: number, capture: (timeout: number) => Promise<T>, signal?: AbortSignal,
+): Promise<T> {
+    const url = page.url();
+    const deadline = Date.now() + Math.min(timeout, 10_000);
+    let mainFrameNavigated = false;
+    const trackNavigation = (frame: Frame) => {
+        if (frame === page.mainFrame()) mainFrameNavigated = true;
+    };
+    page.on("framenavigated", trackNavigation);
+    try {
+        for (let attempt = 1; ; attempt += 1) {
+            signal?.throwIfAborted();
+            if (page.isClosed() || mainFrameNavigated || page.url() !== url) {
+                throw new ScreenshotWithheld("Screenshot withheld: the main page changed during capture.");
+            }
+            try {
+                const evidence = await capture(Math.max(1, deadline - Date.now()));
+                if (mainFrameNavigated || page.url() !== url) {
+                    throw new ScreenshotWithheld("Screenshot withheld: the main page changed during capture.");
+                }
+                return evidence;
+            } catch (error) {
+                const pause = 250 * attempt;
+                if (!(error instanceof ScreenshotFramesChanged) || attempt >= 3 || deadline - Date.now() <= pause || page.isClosed()) throw error;
+                await delay(pause, undefined, { signal });
+            }
+        }
+    } finally {
+        page.off("framenavigated", trackNavigation);
+    }
+}
 
 async function captureMaskedScreenshot(
     page: Page, remaining: () => number, sensitiveValues: readonly string[], style?: string,
@@ -54,9 +93,14 @@ async function captureMaskedScreenshot(
         if (page.isClosed() || current.size !== frames.length || !(await Promise.all(frames.map(async ({ frame, url }) =>
             current.has(frame) && frame.url() === url && await frame.locator(`:root[${checked}]`).count() === 1,
         ))).every(Boolean)) {
-            throw new ScreenshotWithheld("Screenshot withheld: the page changed during capture.");
+            throw new ScreenshotFramesChanged();
         }
         return { bytes, maskedCategories: [...new Set(categoriesByFrame.flat())] };
+    } catch (error) {
+        if (error instanceof Error && /frame (?:was |got |has been )?detached|execution context was destroyed|cannot find context with specified id/i.test(error.message)) {
+            throw new ScreenshotFramesChanged();
+        }
+        throw error;
     } finally {
         await Promise.allSettled(frames.map(({ frame }) =>
             frame.locator(`[${marker}], [${checked}], [${overlay}]`).evaluateAll((nodes, attributes) => {
