@@ -7,12 +7,10 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
-  CheckCircle2,
   ChevronDown,
   Download,
   Eye,
   EyeOff,
-  Files,
   FileSpreadsheet,
   Globe,
   History,
@@ -467,7 +465,11 @@ export function QaCaseLibrary({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [prepared, setPrepared] = useState<Record<string, CasePreparation>>({});
-  const [retirement, setRetirement] = useState<LibraryCase | null>(null);
+  const [retirement, setRetirement] = useState<{
+    ids: string[];
+    scope: "selected" | "single";
+    caseKey?: string;
+  } | null>(null);
   const [deletionTarget, setDeletionTarget] = useState<LibraryCase | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
 
@@ -759,8 +761,8 @@ export function QaCaseLibrary({
     () => selected.filter((id) => ready.some((item) => item.id === id)),
     [selected, ready],
   );
-  const hasRunSelection = selectedActive.length > 0;
-  const bulkRunIds = hasRunSelection ? selectedReady : ready.map((item) => item.id);
+  const hasSelection = selectedActive.length > 0;
+  const bulkRunIds = hasSelection ? selectedReady : ready.map((item) => item.id);
   const isBulkRunning = isRunning && (runInitiator === "all" || runInitiator === "selected");
   const allPageSelected =
     pagedVisibleActive.length > 0 && pagedVisibleActive.every((item) => selected.includes(item.id));
@@ -835,6 +837,7 @@ export function QaCaseLibrary({
         const response = await qaRequest<{
           data?: string | number;
           deleted?: boolean;
+          retiredCount?: number;
           credentialReviewCount?: number;
           vaultedCredentialCount?: number;
           sourceFile?: string;
@@ -865,6 +868,16 @@ export function QaCaseLibrary({
           setDeletionTarget(null);
           setDeleteConfirmText("");
           setMessage("Test case permanently deleted.");
+          router.refresh();
+          return;
+        }
+
+        if (typeof response.retiredCount === "number" && !(body instanceof FormData) && Array.isArray(body.selected)) {
+          const retiredIds = new Set(body.selected);
+          setSelected((current) => current.filter((id) => !retiredIds.has(id)));
+          setRetirement(null);
+          const count = response.retiredCount;
+          setMessage(count === 0 ? "These cases were already retired." : `${count} ${count === 1 ? "case" : "cases"} retired.`);
           router.refresh();
           return;
         }
@@ -1300,15 +1313,6 @@ export function QaCaseLibrary({
     [activeInteractionId],
   );
 
-  const currentWorkbookName =
-    fileFilter !== "all" && fileFilter !== MANUAL_FILE_FILTER
-      ? fileFilter
-      : availableSourceFiles.files.length === 1
-        ? availableSourceFiles.files[0]
-        : availableSourceFiles.files.length > 1
-          ? `${availableSourceFiles.files.length} workbooks`
-          : "No workbook";
-
   const attentionCount = active.filter((item) => {
     const prep = prepFor(item);
     return (
@@ -1421,6 +1425,7 @@ export function QaCaseLibrary({
                 fileSize={selectedFileMeta.size}
                 parsed={parsedWorkbook}
                 result={processingResult}
+                showMetrics={false}
                 onSelectSheet={handleSelectPreviewSheet}
                 onReplaceFile={handleReplaceFileAction}
               />
@@ -1559,120 +1564,6 @@ export function QaCaseLibrary({
         </Alert>
       )}
 
-      {/* Section A: Five Individual Dashboard-Inspired Workbook Metric Cards */}
-      <section
-        aria-label="Workbook summary"
-        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[minmax(0,2.25fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]"
-      >
-            {/* 1. Workbook — Teal (~36% desktop width) */}
-            <div className="workbook-metric-card workbook-metric-teal flex min-h-[106px] min-w-0 cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  Workbook
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className="block w-full truncate text-left text-sm font-semibold text-[var(--text-primary)] focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-                    title={currentWorkbookName}
-                    aria-label={`Current workbook: ${currentWorkbookName}`}
-                  >
-                    {currentWorkbookName}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-sm break-all">
-                  {currentWorkbookName}
-                </TooltipContent>
-              </Tooltip>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Current workbook
-              </p>
-            </div>
-
-            {/* 2. Cases — Blue */}
-            <div className="workbook-metric-card workbook-metric-blue flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  Cases
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                >
-                  <Files className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                {cases.length}
-              </p>
-              <p className="text-[11px] tabular-nums text-[var(--text-muted)]">
-                {visible.length} shown · {active.length} active
-              </p>
-            </div>
-
-            {/* 3. Ready — Emerald */}
-            <div className="workbook-metric-card workbook-metric-emerald flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  Ready
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                {ready.length}
-              </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Eligible for execution
-              </p>
-            </div>
-
-            {/* 4. Attention — Amber */}
-            <div className="workbook-metric-card workbook-metric-amber flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  Attention
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                >
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                {attentionCount}
-              </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Requires review
-              </p>
-            </div>
-
-            {/* 5. Retired — Slate */}
-            <div className="workbook-metric-card workbook-metric-slate flex min-h-[106px] cursor-default flex-col justify-between gap-2 rounded-[14px] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">Retired</span>
-                <span aria-hidden="true" className="workbook-metric-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg">
-                  <Archive className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <p className="text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">{retiredCount}</p>
-              <p className="text-[11px] text-[var(--text-muted)]">Retired test cases</p>
-            </div>
-          </section>
-
       {/* Section B: Dedicated Main Workflow Actions */}
       {canEdit && (requiresEnvironment || environments.length > 0) && (
         <div className="space-y-2 rounded-lg border p-4">
@@ -1721,12 +1612,6 @@ export function QaCaseLibrary({
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                   Test Cases
                 </h2>
-                <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                  {ready.length} ready
-                  {selectedReady.length > 0
-                    ? ` · ${selectedReady.length} selected`
-                    : ""}
-                </span>
                 {failedActiveIds.length > 0 && (
                   <Button
                     size="sm"
@@ -1821,14 +1706,14 @@ export function QaCaseLibrary({
                   type="button"
                   size="sm"
                   disabled={isBusy || !bulkRunIds.length}
-                  title={hasRunSelection && !bulkRunIds.length
+                  title={hasSelection && !bulkRunIds.length
                     ? "No selected cases are ready to run."
                     : undefined}
                   onClick={() =>
                     startRun({
                       selected: bulkRunIds,
-                      label: `${hasRunSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
-                      initiator: hasRunSelection ? "selected" : "all",
+                      label: `${hasSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
+                      initiator: hasSelection ? "selected" : "all",
                     })
                   }
                 >
@@ -1839,7 +1724,7 @@ export function QaCaseLibrary({
                   )}
                   {isBulkRunning
                     ? "Running…"
-                    : `Run ${hasRunSelection ? "selected" : "all"} (${bulkRunIds.length})`}
+                    : `Run ${hasSelection ? "selected" : "all"} (${bulkRunIds.length})`}
                 </Button>
               </div>
             </div>
@@ -1892,129 +1777,148 @@ export function QaCaseLibrary({
         </div>
       )}
 
-      {/* Uploaded Workbooks Quick Switcher (accurate active/retired counts) */}
-      {(availableSourceFiles.files.length > 0 || availableSourceFiles.hasManual) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-medium text-muted-foreground">Workbooks in project:</span>
-          <Button
-            type="button"
-            size="sm"
-            variant={fileFilter === "all" ? "secondary" : "outline"}
-            className="h-7 px-2.5 text-xs"
-            onClick={() => {
-              setFileFilter("all");
-              setSheetFilter("all");
-            }}
-          >
-            All ({scopedCasesForCounts.length})
-          </Button>
-          {availableSourceFiles.files.map((fileName) => {
-            const count = scopedCasesForCounts.filter(
-              (c) => (c.content.sourceFile?.trim() || "") === fileName,
-            ).length;
-            return (
-              <Button
-                key={fileName}
-                type="button"
-                size="sm"
-                variant={fileFilter === fileName ? "secondary" : "outline"}
-                className="h-7 px-2.5 text-xs"
-                onClick={() => {
-                  setFileFilter(fileName);
-                  setSheetFilter("all");
-                }}
-              >
-                <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
-                {fileName} ({count})
-              </Button>
-            );
-          })}
-          {availableSourceFiles.hasManual && (
+      <section aria-label="Test case summary and filters" className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums text-[var(--text-secondary)]">
+          <span><strong className="text-[var(--text-primary)]">{visible.length}</strong> of {cases.length} cases shown</span>
+          <span>{active.length} active</span>
+          <span className="text-[var(--status-pass-fg)]">{ready.length} ready to run</span>
+          <span className={attentionCount ? "text-[var(--status-flaky-fg)]" : undefined}>{attentionCount} need attention</span>
+        </div>
+        {processingResult && (
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-[var(--border-subtle)] pt-2 text-xs tabular-nums text-[var(--text-secondary)]">
+            <span className="break-words font-medium text-[var(--text-primary)]">Preview for {processingResult.sheetName}</span>
+            <span>{processingResult.summary.totalDataRecords} rows</span>
+            <span>{processingResult.summary.readyForReviewCount} ready for review</span>
+            <span>{processingResult.summary.incompleteCount} need clarification</span>
+            <span>{processingResult.summary.invalidCount} invalid</span>
+            {processingResult.summary.skippedEmptyRowCount > 0 && (
+              <span>{processingResult.summary.skippedEmptyRowCount} empty rows skipped</span>
+            )}
+          </div>
+        )}
+        {/* Uploaded Workbooks Quick Switcher (accurate active/retired counts) */}
+        {(availableSourceFiles.files.length > 0 || availableSourceFiles.hasManual) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-medium text-muted-foreground">Workbooks in project:</span>
             <Button
               type="button"
               size="sm"
-              variant={fileFilter === MANUAL_FILE_FILTER ? "secondary" : "outline"}
+              variant={fileFilter === "all" ? "secondary" : "outline"}
               className="h-7 px-2.5 text-xs"
               onClick={() => {
-                setFileFilter(MANUAL_FILE_FILTER);
+                setFileFilter("all");
                 setSheetFilter("all");
               }}
             >
-              Custom Cases (
-              {scopedCasesForCounts.filter((c) => !c.content.sourceFile?.trim()).length})
+              All ({scopedCasesForCounts.length})
+            </Button>
+            {availableSourceFiles.files.map((fileName) => {
+              const count = scopedCasesForCounts.filter(
+                (c) => (c.content.sourceFile?.trim() || "") === fileName,
+              ).length;
+              return (
+                <Button
+                  key={fileName}
+                  type="button"
+                  size="sm"
+                  variant={fileFilter === fileName ? "secondary" : "outline"}
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => {
+                    setFileFilter(fileName);
+                    setSheetFilter("all");
+                  }}
+                >
+                  <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
+                  {fileName} ({count})
+                </Button>
+              );
+            })}
+            {availableSourceFiles.hasManual && (
+              <Button
+                type="button"
+                size="sm"
+                variant={fileFilter === MANUAL_FILE_FILTER ? "secondary" : "outline"}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => {
+                  setFileFilter(MANUAL_FILE_FILTER);
+                  setSheetFilter("all");
+                }}
+              >
+                Custom Cases (
+                {scopedCasesForCounts.filter((c) => !c.content.sourceFile?.trim()).length})
+              </Button>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="min-w-[200px] max-w-xs flex-1"
+            aria-label="Search test cases"
+            placeholder="Search by case ID, title, file, or sheet"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+
+          {availableWorksheets.length > 0 && (
+            <SelectField
+              aria-label="Filter by worksheet"
+              className="w-44 text-xs"
+              value={effectiveSheetFilter}
+              onValueChange={(next) => setSheetFilter(next)}
+              options={[
+                { value: "all", label: "All worksheets" },
+                ...availableWorksheets.map((sheetName) => ({
+                  value: sheetName,
+                  label: sheetName,
+                })),
+              ]}
+            />
+          )}
+
+          <SelectField
+            aria-label="Filter by status or outcome"
+            className="w-52 text-xs"
+            value={outcomeFilter}
+            onValueChange={(next) => setOutcomeFilter(next as OutcomeFilterValue)}
+            options={[
+              { value: "all", label: "All statuses" },
+              { value: "failed", label: "Failed only" },
+              { value: "failed_any", label: "Failed / Error / Blocked / Flaky" },
+              { value: "passed", label: "Passed" },
+              { value: "flaky", label: "Flaky" },
+              { value: "not_run", label: "Not run yet" },
+              { value: "needs_attention", label: "Draft / Needs attention" },
+            ]}
+          />
+
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={showRetired}
+              onChange={(event) => setShowRetired(event.target.checked)}
+            />
+            Show retired only ({retiredCount})
+          </label>
+
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setFilter("");
+                setFileFilter("all");
+                setSheetFilter("all");
+                setOutcomeFilter("all");
+                setShowRetired(false);
+              }}
+            >
+              Clear filters
             </Button>
           )}
         </div>
-      )}
-
-      {/* Filter Bar: Search, Worksheet, Outcome/Failed, Show Retired Only */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2.5">
-        <Input
-          className="min-w-[200px] max-w-xs flex-1"
-          aria-label="Search test cases"
-          placeholder="Search by case ID, title, file, or sheet"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-        />
-
-        {availableWorksheets.length > 0 && (
-          <SelectField
-            aria-label="Filter by worksheet"
-            className="w-44 text-xs"
-            value={effectiveSheetFilter}
-            onValueChange={(next) => setSheetFilter(next)}
-            options={[
-              { value: "all", label: "All worksheets" },
-              ...availableWorksheets.map((sheetName) => ({
-                value: sheetName,
-                label: sheetName,
-              })),
-            ]}
-          />
-        )}
-
-        <SelectField
-          aria-label="Filter by status or outcome"
-          className="w-52 text-xs"
-          value={outcomeFilter}
-          onValueChange={(next) => setOutcomeFilter(next as OutcomeFilterValue)}
-          options={[
-            { value: "all", label: "All statuses" },
-            { value: "failed", label: "Failed only" },
-            { value: "failed_any", label: "Failed / Error / Blocked / Flaky" },
-            { value: "passed", label: "Passed" },
-            { value: "flaky", label: "Flaky" },
-            { value: "not_run", label: "Not run yet" },
-            { value: "needs_attention", label: "Draft / Needs attention" },
-          ]}
-        />
-
-        <label className="flex cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={showRetired}
-            onChange={(event) => setShowRetired(event.target.checked)}
-          />
-          Show retired only ({retiredCount})
-        </label>
-
-        {hasActiveFilters && (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setFilter("");
-              setFileFilter("all");
-              setSheetFilter("all");
-              setOutcomeFilter("all");
-              setShowRetired(false);
-            }}
-          >
-            Clear filters
-          </Button>
-        )}
-      </div>
+      </section>
 
       {/* Cross-page selection summary banner */}
       {canEdit && selectedActive.length > 0 && (
@@ -2177,7 +2081,9 @@ export function QaCaseLibrary({
                         disabled: isBusy,
                         onSelect: () => {
                           setError("");
-                          setRetirement(item);
+                          setRetirement(hasSelection
+                            ? { ids: selectedActive, scope: "selected" }
+                            : { ids: [item.id], scope: "single", caseKey: item.case_key });
                         },
                       },
                     ]
@@ -2624,10 +2530,14 @@ export function QaCaseLibrary({
       <Dialog open={retirement !== null} onOpenChange={(open) => { if (!open && !busy) setRetirement(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Retire {retirement?.case_key}?</DialogTitle>
+            <DialogTitle>
+              {retirement?.scope === "single"
+                ? `Retire ${retirement.caseKey}?`
+                : `Retire ${retirement?.ids.length ?? 0} selected test ${retirement?.ids.length === 1 ? "case" : "cases"}?`}
+            </DialogTitle>
             <DialogDescription>
-              {retirement?.content.title} will be excluded from future runs. Its versions and past
-              results will remain visible, and you can unretire it later.
+              {retirement?.scope === "selected" && "This includes selected cases across all pages and filters. "}
+              Retired cases are excluded from future runs. You can still view their history and unretire them later.
             </DialogDescription>
           </DialogHeader>
           {error && <p role="alert" className="text-sm text-[var(--status-fail-fg)]">{error}</p>}
@@ -2639,10 +2549,15 @@ export function QaCaseLibrary({
               variant="destructive"
               disabled={busy || !retirement}
               onClick={() => {
-                if (retirement) void submit({ action: "remove", id: retirement.id }, "Case retired.");
+                if (!retirement) return;
+                if (retirement.scope === "single") {
+                  void submit({ action: "remove", id: retirement.ids[0] }, "Case retired.");
+                } else {
+                  void submit({ action: "retire_cases", selected: retirement.ids }, "");
+                }
               }}
             >
-              {busy ? "Retiring…" : "Retire Case"}
+              {busy ? "Retiring…" : `Retire ${retirement?.ids.length ?? 0} ${retirement?.ids.length === 1 ? "Case" : "Cases"}`}
             </Button>
           </DialogFooter>
         </DialogContent>

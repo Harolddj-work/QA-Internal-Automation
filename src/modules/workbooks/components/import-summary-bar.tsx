@@ -26,6 +26,7 @@ export interface ImportSummaryBarProps {
   fileSize: number;
   parsed: ParsedWorkbookResult;
   result: ImportProcessingResult;
+  showMetrics?: boolean;
   onSelectSheet: (sheetName: string) => void;
   onReplaceFile: () => void;
 }
@@ -35,6 +36,7 @@ export function ImportSummaryBar({
   fileSize,
   parsed,
   result,
+  showMetrics = true,
   onSelectSheet,
   onReplaceFile,
 }: ImportSummaryBarProps) {
@@ -69,7 +71,7 @@ export function ImportSummaryBar({
   return (
     <Card>
       <CardContent className="space-y-4 p-5">
-        <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)]/70 pb-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className={`flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between${showMetrics ? " border-b border-[var(--border-subtle)]/70 pb-4" : ""}`}>
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <p
@@ -90,7 +92,7 @@ export function ImportSummaryBar({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
+            {showMetrics && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
               <span>
                 {summary.totalDataRecords} test case
                 {summary.totalDataRecords === 1 ? "" : "s"} imported
@@ -117,7 +119,7 @@ export function ImportSummaryBar({
                   </span>
                 </>
               ) : null}
-            </div>
+            </div>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -163,7 +165,7 @@ export function ImportSummaryBar({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {showMetrics && <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <SummaryStat
             label="Total Imported"
             value={summary.totalDataRecords}
@@ -183,7 +185,7 @@ export function ImportSummaryBar({
             value={summary.invalidCount}
             tone="error"
           />
-        </div>
+        </div>}
       </CardContent>
     </Card>
   );
