@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Activity, Sparkles } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, SlidersHorizontal, Sparkles } from "lucide-react";
 import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
 import { Badge } from "@/shared/components/ui/badge";
@@ -14,6 +14,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/shared/components/ui/card";
+import { Input } from "@/shared/components/ui/input";
 import { Pagination } from "@/shared/components/ui/pagination";
 import { Combobox } from "@/shared/components/ui/combobox";
 import { SelectField } from "@/shared/components/ui/select-field";
@@ -29,6 +30,15 @@ import {
 } from "@/shared/components/ui/table";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
+import {
+  DEFAULT_OVERALL_TOKEN_LIMIT,
+  DEFAULT_PROJECT_TOKEN_THRESHOLD,
+  DEFAULT_WARNING_PERCENT,
+  evaluateTokenBudget,
+  resolveProjectTokenThreshold,
+  type AiTokenBudgetConfig,
+  type TokenThresholdStatus,
+} from "@/modules/administration/services/ai-token-budget";
 
 export interface AdminAiUsageEvent {
   responseId: string;
@@ -48,6 +58,82 @@ export interface AdminAiUsageSummary {
   requests: number;
   estimatedCostUsd: number | null;
   unpricedRequests: number;
+}
+
+export interface AdminAiUsageProjectTotal {
+  projectId: string;
+  projectName: string;
+  totalTokens: number;
+  requests: number;
+}
+
+const THRESHOLD_STORAGE_KEY = "qa_admin_ai_token_thresholds_v1";
+
+interface StoredThresholdOverrides {
+  overallTokenLimit?: number;
+  defaultProjectThreshold?: number;
+  projectThresholds?: Record<string, number>;
+}
+
+function readStoredOverrides(): StoredThresholdOverrides {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(THRESHOLD_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredThresholdOverrides;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredOverrides(next: StoredThresholdOverrides) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(THRESHOLD_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function thresholdBarColor(status: TokenThresholdStatus): string {
+  if (status === "exceeded") return "bg-[var(--status-fail-fg)]";
+  if (status === "warning") return "bg-[var(--status-flaky-fg)]";
+  return "bg-emerald-500";
+}
+
+function ThresholdStatusBadge({ status }: { status: TokenThresholdStatus }) {
+  if (status === "exceeded") {
+    return (
+      <Badge
+        variant="muted"
+        className="inline-flex items-center gap-1 border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[11px] text-[var(--status-fail-fg)]"
+      >
+        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+        Threshold reached · Non-blocking
+      </Badge>
+    );
+  }
+  if (status === "warning") {
+    return (
+      <Badge
+        variant="muted"
+        className="inline-flex items-center gap-1 border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[11px] text-[var(--status-flaky-fg)]"
+      >
+        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+        Approaching threshold
+      </Badge>
+    );
+  }
+  return (
+    <Badge
+      variant="muted"
+      className="inline-flex items-center gap-1 border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[11px] text-[var(--status-pass-fg)]"
+    >
+      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+      Within threshold
+    </Badge>
+  );
 }
 
 type DateRangeFilter = "all" | "7d" | "30d";
@@ -101,14 +187,24 @@ function BreakdownBar({
 export function AdminAiUsageTab({
   events,
   allTimeSummary,
+  projectTotals = [],
+  budgetConfig,
   totalRecordedEvents,
   loadError,
 }: {
   events: AdminAiUsageEvent[];
   allTimeSummary: AdminAiUsageSummary | null;
+  projectTotals?: AdminAiUsageProjectTotal[];
+  budgetConfig?: AiTokenBudgetConfig;
   totalRecordedEvents: number;
   loadError: boolean;
 }) {
+  const effectiveDefaultConfig: AiTokenBudgetConfig = budgetConfig ?? {
+    overallTokenLimit: DEFAULT_OVERALL_TOKEN_LIMIT,
+    defaultProjectThreshold: DEFAULT_PROJECT_TOKEN_THRESHOLD,
+    warningPercent: DEFAULT_WARNING_PERCENT,
+    projectThresholds: {},
+  };
   const [nowMs] = React.useState(() => Date.now());
   const [dateRange, setDateRange] = React.useState<DateRangeFilter>("all");
   const [projectFilter, setProjectFilter] = React.useState("all");
@@ -116,6 +212,69 @@ export function AdminAiUsageTab({
   const [modelFilter, setModelFilter] = React.useState("all");
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(10);
+  const [overrides, setOverrides] = React.useState<StoredThresholdOverrides>(() =>
+    readStoredOverrides(),
+  );
+  const [editingThresholds, setEditingThresholds] = React.useState(false);
+  const [overallLimitDraft, setOverallLimitDraft] = React.useState("");
+  const [defaultProjectDraft, setDefaultProjectDraft] = React.useState("");
+  const [projectDrafts, setProjectDrafts] = React.useState<Record<string, string>>({});
+
+  const activeOverallLimit =
+    overrides.overallTokenLimit ?? effectiveDefaultConfig.overallTokenLimit;
+  const activeDefaultProjectThreshold =
+    overrides.defaultProjectThreshold ?? effectiveDefaultConfig.defaultProjectThreshold;
+  const activeProjectThresholds = overrides.projectThresholds ?? {};
+
+  function openThresholdEditor() {
+    setOverallLimitDraft(String(activeOverallLimit));
+    setDefaultProjectDraft(String(activeDefaultProjectThreshold));
+    const drafts: Record<string, string> = {};
+    for (const proj of mergedProjectTotals) {
+      drafts[proj.projectId] = String(
+        resolveProjectTokenThreshold(
+          proj.projectId,
+          {
+            defaultProjectThreshold: activeDefaultProjectThreshold,
+            projectThresholds: effectiveDefaultConfig.projectThresholds,
+          },
+          activeProjectThresholds,
+        ),
+      );
+    }
+    setProjectDrafts(drafts);
+    setEditingThresholds(true);
+  }
+
+  function saveThresholdSettings() {
+    const nextOverall = Number(overallLimitDraft.replace(/[,_\s]/g, ""));
+    const nextDefaultProject = Number(defaultProjectDraft.replace(/[,_\s]/g, ""));
+    const nextProjectMap: Record<string, number> = { ...activeProjectThresholds };
+    for (const [projId, rawVal] of Object.entries(projectDrafts)) {
+      const parsed = Number(rawVal.replace(/[,_\s]/g, ""));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        nextProjectMap[projId] = Math.round(parsed);
+      }
+    }
+    const next: StoredThresholdOverrides = {
+      ...(Number.isFinite(nextOverall) && nextOverall > 0
+        ? { overallTokenLimit: Math.round(nextOverall) }
+        : {}),
+      ...(Number.isFinite(nextDefaultProject) && nextDefaultProject > 0
+        ? { defaultProjectThreshold: Math.round(nextDefaultProject) }
+        : {}),
+      projectThresholds: nextProjectMap,
+    };
+    setOverrides(next);
+    writeStoredOverrides(next);
+    setEditingThresholds(false);
+  }
+
+  function resetThresholdSettings() {
+    setOverrides({});
+    writeStoredOverrides({});
+    setEditingThresholds(false);
+  }
 
   const projectOptions = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -250,6 +409,55 @@ export function AdminAiUsageTab({
       )
     : formatCost(aggregated.estimatedCostUsd, aggregated.unpricedCount);
 
+  const mergedProjectTotals = React.useMemo<AdminAiUsageProjectTotal[]>(() => {
+    if (!isFiltered && projectTotals.length > 0) {
+      return projectTotals;
+    }
+    return aggregated.projects.map(([projectId, stats]) => ({
+      projectId,
+      projectName: stats.name,
+      totalTokens: stats.tokens,
+      requests: stats.requests,
+    }));
+  }, [isFiltered, projectTotals, aggregated.projects]);
+
+  const overallBudget = React.useMemo(
+    () =>
+      evaluateTokenBudget(
+        displayTotalTokens,
+        activeOverallLimit,
+        effectiveDefaultConfig.warningPercent,
+      ),
+    [displayTotalTokens, activeOverallLimit, effectiveDefaultConfig.warningPercent],
+  );
+
+  const projectBudgetRows = React.useMemo(
+    () =>
+      mergedProjectTotals.map((proj) => {
+        const threshold = resolveProjectTokenThreshold(
+          proj.projectId,
+          {
+            defaultProjectThreshold: activeDefaultProjectThreshold,
+            projectThresholds: effectiveDefaultConfig.projectThresholds,
+          },
+          activeProjectThresholds,
+        );
+        const evaluation = evaluateTokenBudget(
+          proj.totalTokens,
+          threshold,
+          effectiveDefaultConfig.warningPercent,
+        );
+        return { ...proj, threshold, evaluation };
+      }),
+    [
+      mergedProjectTotals,
+      activeDefaultProjectThreshold,
+      effectiveDefaultConfig.projectThresholds,
+      effectiveDefaultConfig.warningPercent,
+      activeProjectThresholds,
+    ],
+  );
+
   const bounds = getPaginationBounds(page, pageSize, filteredEvents.length);
   const visibleEvents = paginateItems(
     filteredEvents,
@@ -259,10 +467,6 @@ export function AdminAiUsageTab({
 
   const maxActivity = Math.max(
     ...aggregated.activities.map(([, v]) => v.tokens),
-    1,
-  );
-  const maxProject = Math.max(
-    ...aggregated.projects.map(([, v]) => v.tokens),
     1,
   );
   const maxModel = Math.max(...aggregated.models.map(([, v]) => v.tokens), 1);
@@ -297,6 +501,189 @@ export function AdminAiUsageTab({
           </AlertDescription>
         </Alert>
       ) : null}
+
+      {/* Overall Token Budget (Used vs Remaining — Non-Blocking Soft Threshold) */}
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 pb-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-base font-semibold">
+                Token Budget &amp; Soft Thresholds
+              </CardTitle>
+              <ThresholdStatusBadge status={overallBudget.status} />
+            </div>
+            <CardDescription>
+              Tracks tokens used vs. remaining against your soft budget. Advisory
+              only — AI runs are never blocked when a threshold is reached.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              editingThresholds ? setEditingThresholds(false) : openThresholdEditor()
+            }
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            {editingThresholds ? "Close Settings" : "Set Thresholds"}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                Tokens Used
+              </p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {overallBudget.used.toLocaleString()}
+              </p>
+              <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                {overallBudget.percentUsed}% of soft limit
+              </p>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                {overallBudget.overBy > 0 ? "Over Threshold By" : "Tokens Remaining"}
+              </p>
+              <p
+                className={`mt-1 text-xl font-semibold tabular-nums ${
+                  overallBudget.overBy > 0
+                    ? "text-[var(--status-fail-fg)]"
+                    : "text-emerald-600 dark:text-emerald-400"
+                }`}
+              >
+                {overallBudget.overBy > 0
+                  ? `+${overallBudget.overBy.toLocaleString()}`
+                  : overallBudget.remaining.toLocaleString()}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                {overallBudget.overBy > 0
+                  ? "Soft threshold exceeded (runs continue)"
+                  : `Warning at ${effectiveDefaultConfig.warningPercent}%`}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                Overall Soft Limit
+              </p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {overallBudget.limit.toLocaleString()}
+              </p>
+              <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                Default per project: {activeDefaultProjectThreshold.toLocaleString()}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-secondary)]">
+              <div
+                className={`h-full rounded-full transition-all ${thresholdBarColor(overallBudget.status)}`}
+                style={{
+                  width: `${overallBudget.used > 0 ? Math.max(2, overallBudget.barPercent) : 0}%`,
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--text-muted)]">
+              <span>0</span>
+              <span>
+                {overallBudget.used.toLocaleString()} /{" "}
+                {overallBudget.limit.toLocaleString()} tokens
+              </span>
+            </div>
+          </div>
+
+          {editingThresholds ? (
+            <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-3.5">
+              <p className="text-xs font-semibold text-[var(--text-primary)]">
+                Adjust Soft Token Thresholds (Non-Blocking)
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    Overall soft token limit
+                  </span>
+                  <Input
+                    type="number"
+                    min={1000}
+                    step={100000}
+                    value={overallLimitDraft}
+                    onChange={(e) => setOverallLimitDraft(e.target.value)}
+                    className="h-8 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    Default per-project threshold
+                  </span>
+                  <Input
+                    type="number"
+                    min={1000}
+                    step={50000}
+                    value={defaultProjectDraft}
+                    onChange={(e) => setDefaultProjectDraft(e.target.value)}
+                    className="h-8 text-xs tabular-nums"
+                  />
+                </label>
+              </div>
+              {mergedProjectTotals.length > 0 ? (
+                <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                    Per-Project Soft Thresholds
+                  </p>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {mergedProjectTotals.map((proj) => (
+                      <label
+                        key={`threshold-input-${proj.projectId}`}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {proj.projectName}
+                        </span>
+                        <Input
+                          type="number"
+                          min={1000}
+                          step={50000}
+                          value={projectDrafts[proj.projectId] ?? ""}
+                          onChange={(e) =>
+                            setProjectDrafts((prev) => ({
+                              ...prev,
+                              [proj.projectId]: e.target.value,
+                            }))
+                          }
+                          className="h-8 w-36 shrink-0 text-xs tabular-nums"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={resetThresholdSettings}
+                >
+                  Reset to Defaults
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEditingThresholds(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="button" size="sm" onClick={saveThresholdSettings}>
+                  Save Thresholds
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {/* KPI Row */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -497,19 +884,49 @@ export function AdminAiUsageTab({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="space-y-2.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                  By Project
-                </p>
-                {aggregated.projects.slice(0, 5).map(([id, stats]) => (
-                  <BreakdownBar
-                    key={id}
-                    label={stats.name}
-                    value={stats.tokens}
-                    max={maxProject}
-                    detail={`${stats.tokens.toLocaleString()} tokens`}
-                    accentClass="bg-emerald-500"
-                  />
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                    By Project (Used vs. Remaining Threshold)
+                  </p>
+                  <span className="text-[10.5px] text-[var(--text-muted)]">
+                    Non-blocking
+                  </span>
+                </div>
+                {projectBudgetRows.slice(0, 6).map((row) => (
+                  <div key={row.projectId} className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <Link
+                        href={`${APP_ROUTES.projects}/${row.projectId}`}
+                        className="truncate font-medium text-[var(--text-primary)] hover:underline"
+                      >
+                        {row.projectName}
+                      </Link>
+                      <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
+                        {row.evaluation.used.toLocaleString()} used ·{" "}
+                        {row.evaluation.overBy > 0 ? (
+                          <span className="font-medium text-[var(--status-fail-fg)]">
+                            +{row.evaluation.overBy.toLocaleString()} over
+                          </span>
+                        ) : (
+                          <span>
+                            {row.evaluation.remaining.toLocaleString()} left
+                          </span>
+                        )}{" "}
+                        <span className="text-[var(--text-muted)]">
+                          / {row.threshold.toLocaleString()}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-secondary)]">
+                      <div
+                        className={`h-full rounded-full ${thresholdBarColor(row.evaluation.status)}`}
+                        style={{
+                          width: `${row.evaluation.used > 0 ? Math.max(2, row.evaluation.barPercent) : 0}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
                 ))}
               </div>
 
