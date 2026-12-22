@@ -9,6 +9,11 @@ import {
   reviewCredentialText,
   type ExtractedCredential,
 } from "../../../infrastructure/security/qa-credentials.ts";
+import {
+  hasChatTurnFields,
+  hasStructuredConversationMetadata,
+  resolveBrowserConversation,
+} from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { parseCaseContent, type LibraryCase, type QaCaseContent } from "../../reviews/services/qa-workflow.ts";
 import { parseWorkbookBuffer, processParsedWorksheet } from "../../workbooks/services/workbook-parser.ts";
 
@@ -136,6 +141,12 @@ function buildSeparatedCaseKey(baseKey: string, suffix: string, counter?: number
  * Re-uploading the SAME Excel filename & worksheet preserves the original key so
  * matching cases cleanly version in place.
  */
+export interface ConversationImportConflict {
+  key: string;
+  resolution: "preserved_exact" | "preserved_reordered" | "conflict_kept_existing";
+  reason: string;
+}
+
 export function resolveExcelImportConflicts(
   imported: readonly PreparedImportCase[],
   existingCases: readonly Pick<LibraryCase, "case_key" | "content">[],
@@ -144,6 +155,7 @@ export function resolveExcelImportConflicts(
   cases: PreparedImportCase[];
   separatedCount: number;
   otherFilesDetected: string[];
+  conversationConflicts: ConversationImportConflict[];
 } {
   const normalizedIncoming = incomingFileName.trim().toLowerCase();
   const fileStem = cleanFileStem(incomingFileName);
@@ -160,6 +172,7 @@ export function resolveExcelImportConflicts(
 
   const usedInBatch = new Set<string>();
   const resolved: PreparedImportCase[] = [];
+  const conversationConflicts: ConversationImportConflict[] = [];
   let separatedCount = 0;
 
   for (const entry of imported) {
@@ -227,12 +240,56 @@ export function resolveExcelImportConflicts(
 
     usedInBatch.add(finalKey.toLowerCase());
     const preservedApiValidation = isSameFileMatch ? existing?.content.apiValidation : undefined;
+    let nextContent: QaCaseContent = preservedApiValidation
+      ? { ...entry.content, apiValidation: preservedApiValidation }
+      : entry.content;
+
+    if (isSameFileMatch && existing?.content.conversation) {
+      const existingConversation = existing.content.conversation;
+      const hasStructured = hasStructuredConversationMetadata(existingConversation);
+      if (!hasChatTurnFields(nextContent)) {
+        nextContent = {
+          ...nextContent,
+          conversation: existingConversation,
+          steps: `Navigate to ${existingConversation.url}`,
+          expected: "Each bot reply matches its configured expectation.",
+        };
+      } else {
+        try {
+          const reconciled = resolveBrowserConversation({
+            ...nextContent,
+            conversation: existingConversation,
+          });
+          if (reconciled) {
+            nextContent = {
+              ...nextContent,
+              conversation: reconciled,
+              steps: `Navigate to ${reconciled.url}`,
+              expected: "Each bot reply matches its configured expectation.",
+            };
+          }
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "Turn inputs changed.";
+          nextContent = {
+            ...nextContent,
+            conversation: existingConversation,
+            steps: existing.content.steps,
+            expected: existing.content.expected,
+            testData: existing.content.testData,
+          };
+          conversationConflicts.push({
+            key: finalKey,
+            resolution: "conflict_kept_existing",
+            reason: `${finalKey}: Kept existing structured ${hasStructured ? "AIV-03/04/05 " : ""}conversation configuration instead of remapping changed workbook turns (${detail})`,
+          });
+        }
+      }
+    }
+
     resolved.push({
       ...entry,
       key: finalKey,
-      ...(preservedApiValidation
-        ? { content: { ...entry.content, apiValidation: preservedApiValidation } }
-        : {}),
+      content: nextContent,
     });
   }
 
@@ -240,6 +297,7 @@ export function resolveExcelImportConflicts(
     cases: resolved,
     separatedCount,
     otherFilesDetected: Array.from(otherFiles),
+    conversationConflicts,
   };
 }
 

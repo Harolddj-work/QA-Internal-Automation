@@ -20,6 +20,8 @@ import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/components/ui/tabs";
 import { QaCaseCertificationLink } from "@/modules/test-cases/components/qa-case-certification-link";
+import { BEHAVIOR_CHECK_LABELS } from "@/modules/test-cases/components/behavior-check-editor";
+import { summarizeConversationValidations } from "@/modules/test-cases/services/case-editor-state";
 import { templateScopeLabels, type TemplateScope } from "@/modules/test-cases/services/qa-case-templates";
 import type { CaseRunCertification } from "@/modules/test-cases/services/qa-case-certification";
 import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
@@ -448,6 +450,59 @@ export function CaseDetailsDrawer({
                         </div>
                       ) : null}
                     </dl>
+
+                    {(() => {
+                      const summary = summarizeConversationValidations(
+                        item.content.conversation,
+                      );
+                      if (!summary) return null;
+                      return (
+                        <section
+                          aria-label="Conversation validations"
+                          className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 p-3.5"
+                        >
+                          <h3 className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                            Conversation validations
+                          </h3>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Badge variant="default">
+                              {summary.turnCount}{" "}
+                              {summary.turnCount === 1 ? "turn" : "turns"}
+                            </Badge>
+                            {summary.hasStableIds && (
+                              <Badge variant="muted">Stable IDs</Badge>
+                            )}
+                            {summary.intentTurnCount > 0 && (
+                              <Badge variant="gold">
+                                Intent ({summary.intentTurnCount})
+                              </Badge>
+                            )}
+                            {summary.branchTurnCount > 0 && (
+                              <Badge variant="emerald">
+                                Branching ({summary.branchTurnCount})
+                              </Badge>
+                            )}
+                            {summary.contextSlotCount > 0 && (
+                              <Badge variant="default">
+                                Context ({summary.contextSlotCount}{" "}
+                                {summary.contextSlotCount === 1 ? "slot" : "slots"})
+                              </Badge>
+                            )}
+                            {summary.hasRepeatedRequestCheck && (
+                              <Badge variant="default">Repeated-request</Badge>
+                            )}
+                            {summary.hasInitialGreeting && (
+                              <Badge variant="default">Initial greeting</Badge>
+                            )}
+                            {summary.behaviorTypes.map((type) => (
+                              <Badge key={type} variant="muted">
+                                {BEHAVIOR_CHECK_LABELS[type]}
+                              </Badge>
+                            ))}
+                          </div>
+                        </section>
+                      );
+                    })()}
 
                     {item.content.precondition ? (
                       <section className="space-y-1.5">
