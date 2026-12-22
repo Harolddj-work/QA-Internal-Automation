@@ -19,6 +19,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MessageSquare,
   Pencil,
   Play,
   Plug,
@@ -91,18 +92,17 @@ import { ValidationPanel } from "@/modules/workbooks/components/validation-panel
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import { CaseTemplateDialog } from "./qa-case-templates";
 import { QaCaseInputField, QaCaseTextField } from "./qa-case-text-field";
+import { ConversationBuilderPanel } from "./conversation-builder-panel";
 import {
-  editableChatFields,
-  parseEditableChatDraft,
-  serializeEditableChatDraft,
-  type EditableChatDraft,
-} from "../../../../apps/worker/src/qa/conversation-fields.ts";
+  buildMaskedEditorState,
+  buildOutgoingCaseContent,
+  createDefaultConversationFromContent,
+  validateConversationDraft,
+  type EditableTextFieldName,
+  type EditorTokenMaps,
+} from "../services/case-editor-state";
 import {
   conversationTurnLabels,
-  maxApprovedAnswers,
-  maxConversationTurns,
-  type ConversationTurn,
-  type MatchingMethod,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import { caseUsesEnvironmentVariables } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { buildPlainLanguageCaseSummary } from "@/modules/automation/services/run-report";
@@ -840,6 +840,7 @@ export function QaCaseLibrary({
           sheetsProcessed?: string[];
           separatedCount?: number;
           otherFilesDetected?: string[];
+          conversationConflicts?: readonly unknown[];
           preparation?: CasePreparation[];
         }>(path, !(body instanceof FormData) && body.action === "prepare" && environmentId
           ? { ...body, environmentId }
@@ -885,8 +886,13 @@ export function QaCaseLibrary({
             (response.credentialReviewCount ?? 0) > 0
               ? ` ${response.credentialReviewCount} saved as drafts with suspected credentials removed.`
               : "";
+          const conflictCount = response.conversationConflicts?.length ?? 0;
+          const conflictNotice =
+            conflictCount > 0
+              ? ` ${conflictCount} structured chat ${conflictCount === 1 ? "case" : "cases"} kept existing configuration pending review.`
+              : "";
           setMessage(
-            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote} — ready to edit, filter, retire, or run below.${separatedNote}${vaultNotice}${reviewNotice}`,
+            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote} — ready to edit, filter, retire, or run below.${separatedNote}${vaultNotice}${reviewNotice}${conflictNotice}`,
           );
           if (response.sourceFile) {
             setFileFilter(response.sourceFile);
@@ -3359,38 +3365,6 @@ function PreparationDetails({ preparation }: { preparation: CasePreparation }) {
   );
 }
 
-type EditableTextFieldName = "title" | "precondition" | "testData" | "steps" | "expected" | "loginGroup" | "skipReason";
-
-function buildMaskedEditorState(initial: QaCaseContent): {
-  maskedContent: QaCaseContent;
-  tokenMaps: Record<EditableTextFieldName, Array<{ mask: string; placeholder: string }>>;
-} {
-  const fields: EditableTextFieldName[] = [
-    "title",
-    "precondition",
-    "testData",
-    "steps",
-    "expected",
-    "loginGroup",
-    "skipReason",
-  ];
-  const next: QaCaseContent = { ...initial, ...editableChatFields(initial) };
-  delete next.conversation;
-  const tokenMaps = {} as Record<EditableTextFieldName, Array<{ mask: string; placeholder: string }>>;
-
-  for (const field of fields) {
-    const raw = next[field];
-    if (typeof raw === "string") {
-      const { maskedText, tokenMap } = maskFieldForHiddenEditing(raw);
-      (next as unknown as Record<string, unknown>)[field] = maskedText;
-      tokenMaps[field] = tokenMap;
-    } else {
-      tokenMaps[field] = [];
-    }
-  }
-  return { maskedContent: next, tokenMaps };
-}
-
 function CaseEditor({
   projectId,
   environmentVariables,
@@ -3427,43 +3401,15 @@ function CaseEditor({
   const [key, setKey] = useState(item?.case_key ?? "");
   const [content, setContent] = useState<QaCaseContent>(initialEditorState.maskedContent);
   const [templateId, setTemplateId] = useState<string>();
-  const [tokenMaps, setTokenMaps] = useState(initialEditorState.tokenMaps);
+  const [tokenMaps, setTokenMaps] = useState<EditorTokenMaps>(initialEditorState.tokenMaps);
   const [showCredentials, setShowCredentials] = useState(false);
   const [overrides, setOverrides] = useState(Object.entries(baseContent.assertionMethods));
-  const [chatBuilderOpen, setChatBuilderOpen] = useState(() =>
-    Boolean(parseEditableChatDraft(initialEditorState.maskedContent)),
+
+  const hasConversation = Boolean(content.conversation);
+  const conversationErrors = useMemo(
+    () => (content.conversation ? validateConversationDraft(content.conversation) : []),
+    [content.conversation],
   );
-
-  const chatDraft = useMemo<EditableChatDraft>(() => {
-    const parsed = parseEditableChatDraft({
-      ...content,
-      assertionMethods: Object.fromEntries(overrides),
-    });
-    if (parsed) return parsed;
-    return {
-      chatUrl: "",
-      otherTestData: content.testData,
-      turns: [{ input: "", method: content.method, answers: [""] }],
-    };
-  }, [content, overrides]);
-
-  function applyChatDraft(nextDraft: EditableChatDraft, clearedTurnOverride?: number) {
-    const serialized = serializeEditableChatDraft(nextDraft);
-    setContent((current) => ({
-      ...current,
-      testData: serialized.testData,
-      steps: serialized.steps,
-      expected: serialized.expected,
-    }));
-    if (clearedTurnOverride !== undefined) {
-      setOverrides((current) => current.filter(([index]) => index !== String(clearedTurnOverride)));
-    }
-  }
-
-  function updateChatTurn(turnIndex: number, updater: (turn: ConversationTurn) => ConversationTurn) {
-    const nextTurns = chatDraft.turns.map((turn, idx) => idx === turnIndex ? updater(turn) : turn);
-    applyChatDraft({ ...chatDraft, turns: nextTurns }, turnIndex + 1);
-  }
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
@@ -3548,31 +3494,16 @@ function CaseEditor({
   }
 
   function submitCase(draftOverride?: boolean) {
-    const fields: EditableTextFieldName[] = [
-      "title",
-      "precondition",
-      "testData",
-      "steps",
-      "expected",
-      "loginGroup",
-      "skipReason",
-    ];
-    const outgoing: QaCaseContent = {
-      ...content,
-      ...(draftOverride !== undefined ? { draft: draftOverride } : {}),
-      assertionMethods: Object.fromEntries(overrides),
-    };
-    if (!showCredentials) {
-      for (const field of fields) {
-        const val = outgoing[field];
-        if (typeof val === "string") {
-          (outgoing as unknown as Record<string, unknown>)[field] = restoreHiddenMasksToTokens(
-            val,
-            tokenMaps[field] ?? [],
-          );
-        }
-      }
+    if (conversationErrors.length > 0) {
+      return;
     }
+    const outgoing = buildOutgoingCaseContent({
+      content,
+      overrides,
+      showCredentials,
+      tokenMaps,
+      draftOverride,
+    });
     onSave(key, outgoing, templateId);
   }
 
@@ -3749,54 +3680,123 @@ function CaseEditor({
             </div>
           </section>
 
-          {/* Balanced Two-Column Editing Workspace */}
-          <section
-            aria-label="Test case definition"
-            className="grid grid-cols-1 gap-5 lg:grid-cols-2"
-          >
-            {/* Left Column: Preconditions + Test Data */}
-            <div className="min-w-0 space-y-4">
-              {leftEditorFields.map(([field, label, limit, rows, heightClass]) => (
-                <QaCaseTextField
-                  key={field}
-                  id={`${fieldId}-${field}`}
-                  label={label}
-                  rows={rows}
-                  textareaClassName={heightClass}
-                  maxLength={limit}
-                  value={content[field]}
-                  required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
-                  maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
-                  variables={field === "testData"
-                    ? environmentVariables
-                    : environmentVariables.filter((variable) => !variable.credential)}
-                  busy={busy}
-                  onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
-                />
-              ))}
+          {/* Test Case Definition */}
+          <section aria-label="Test case definition" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {hasConversation ? "Structured Chat Conversation" : "Test Case Definition"}
+                </h3>
+                {hasConversation && content.conversation && (
+                  <Badge variant="default">
+                    {content.conversation.turns.length}{" "}
+                    {content.conversation.turns.length === 1 ? "turn" : "turns"}
+                  </Badge>
+                )}
+              </div>
+              {!hasConversation && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={busy || isRevealing}
+                  onClick={() =>
+                    setContent((current) => ({
+                      ...current,
+                      conversation: createDefaultConversationFromContent(
+                        current,
+                        Object.fromEntries(overrides),
+                      ),
+                    }))
+                  }
+                >
+                  <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                  Chat Builder
+                </Button>
+              )}
             </div>
 
-            {/* Right Column: Test Steps + Expected Result */}
-            <div className="min-w-0 space-y-4">
-              {rightEditorFields.map(([field, label, limit, rows, heightClass]) => (
+            {hasConversation && content.conversation ? (
+              <div className="space-y-4">
                 <QaCaseTextField
-                  key={field}
-                  id={`${fieldId}-${field}`}
-                  label={label}
-                  rows={rows}
-                  textareaClassName={heightClass}
-                  maxLength={limit}
-                  value={content[field]}
-                  required={!content.draft && !content.skipReason?.trim()}
-                  maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
-                  variables={field === "steps"
-                    ? environmentVariables
-                    : environmentVariables.filter((variable) => !variable.credential)}
+                  id={`${fieldId}-precondition`}
+                  label="Preconditions"
+                  rows={2}
+                  textareaClassName="min-h-[60px]"
+                  maxLength={4000}
+                  value={content.precondition}
+                  required={false}
+                  maskedCount={showCredentials ? 0 : tokenMaps.precondition?.length ?? 0}
+                  variables={environmentVariables.filter((variable) => !variable.credential)}
                   busy={busy}
-                  onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                  onValueChange={(value) =>
+                    setContent((current) => ({ ...current, precondition: value }))
+                  }
                 />
-              ))}
-            </div>
+                <ConversationBuilderPanel
+                  conversation={content.conversation}
+                  environmentVariables={environmentVariables}
+                  disabled={busy || isRevealing}
+                  onChange={(nextConv) =>
+                    setContent((current) => ({ ...current, conversation: nextConv }))
+                  }
+                  onDisableBuilder={() =>
+                    setContent((current) => {
+                      const next = { ...current };
+                      delete next.conversation;
+                      return next;
+                    })
+                  }
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                {/* Left Column: Preconditions + Test Data */}
+                <div className="min-w-0 space-y-4">
+                  {leftEditorFields.map(([field, label, limit, rows, heightClass]) => (
+                    <QaCaseTextField
+                      key={field}
+                      id={`${fieldId}-${field}`}
+                      label={label}
+                      rows={rows}
+                      textareaClassName={heightClass}
+                      maxLength={limit}
+                      value={content[field]}
+                      required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
+                      maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+                      variables={field === "testData"
+                        ? environmentVariables
+                        : environmentVariables.filter((variable) => !variable.credential)}
+                      busy={busy}
+                      onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                    />
+                  ))}
+                </div>
+
+                {/* Right Column: Test Steps + Expected Result */}
+                <div className="min-w-0 space-y-4">
+                  {rightEditorFields.map(([field, label, limit, rows, heightClass]) => (
+                    <QaCaseTextField
+                      key={field}
+                      id={`${fieldId}-${field}`}
+                      label={label}
+                      rows={rows}
+                      textareaClassName={heightClass}
+                      maxLength={limit}
+                      value={content[field]}
+                      required={!content.draft && !content.skipReason?.trim()}
+                      maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+                      variables={field === "steps"
+                        ? environmentVariables
+                        : environmentVariables.filter((variable) => !variable.credential)}
+                      busy={busy}
+                      onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Collapsible Advanced Settings */}
@@ -3990,7 +3990,7 @@ function CaseEditor({
           {content.draft && !needsCredentialReview(content) && (
             <Button
               type="button"
-              disabled={busy || hasDuplicateOverride}
+              disabled={busy || hasDuplicateOverride || conversationErrors.length > 0}
               onClick={() => submitCase(false)}
             >
               {busy ? "Saving…" : "Save & Mark Ready"}
@@ -3999,7 +3999,7 @@ function CaseEditor({
           <Button
             type="submit"
             variant={content.draft && !needsCredentialReview(content) ? "outline" : "default"}
-            disabled={busy || hasDuplicateOverride}
+            disabled={busy || hasDuplicateOverride || conversationErrors.length > 0}
           >
             {busy
               ? "Saving…"
