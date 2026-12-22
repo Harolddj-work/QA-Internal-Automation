@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { capturePage, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
+import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
 import {
     ATTEMPT_NUMBERS,
@@ -285,6 +285,7 @@ export async function executeAttempt(
     extra?: TicketCaseHandoff & {
         trackTicket?: boolean;
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
+        linkedAgentTicket?: { url: string; subject: string };
     },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
@@ -301,6 +302,7 @@ export async function executeAttempt(
     const requesterEmail = emailFill?.type === "fill" ? emailFill.value : extra?.submission?.requesterEmail;
     let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
     let openedSubmittedTicket = false;
+    let agentTicket = extra?.linkedAgentTicket;
     const checksZendeskView = item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
         item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
         item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
@@ -357,7 +359,7 @@ export async function executeAttempt(
         if (!page) return false;
         const isZendeskHub = /^https:\/\/www\.zndsk\.com\/hub\.html(?:[?#]|$)/.test(request.url());
         // A read-only view check uses the approved main page and excludes child-frame content from its evidence.
-        if (!isZendeskHub && !checksZendeskView && !ticketNavigation) return false;
+        if (!isZendeskHub && !checksZendeskView && !ticketNavigation && !agentTicket) return false;
         try {
             const frame = request.frame();
             return frame.page() === page && frame.parentFrame() !== null && isZendeskAgentUrl(page.url()) &&
@@ -525,6 +527,7 @@ export async function executeAttempt(
                         throw new SubmittedTicketLookupError("Agent Workspace did not open the matched ticket URL. Verify the saved agent session and ticket access.");
                     }
                     openedSubmittedTicket = true;
+                    agentTicket = { url: ticketUrl, subject: submittedSubject };
                     result.actions.push({ index, status: "PASS", detail: `Opened the submitted Zendesk ticket #${submittedTicket.id} in Agent Workspace.` });
                     continue;
                 }
@@ -845,16 +848,25 @@ export async function executeAttempt(
             }
             return result;
         }
+        let agentReadiness: Awaited<ReturnType<typeof verifySubmittedZendeskSubject>> | undefined;
         for (const [index, assertion] of item.assertions.entries()) {
             activeStepIndex = index;
             try {
                 checkPage();
-                const outcome = submittedTicket && isZendeskExternalAssertion(assertion) && assertion.resource === SUBMITTED_TICKET_RESOURCE
+                const agentUiAssertion = agentTicket?.subject && "locator" in assertion && BROWSER_ASSERTIONS.has(assertion.type);
+                if (agentTicket && agentUiAssertion && !agentReadiness) {
+                    progress?.("Waiting for the submitted ticket details to render in Zendesk Agent Workspace.");
+                    agentReadiness = await verifySubmittedZendeskSubject(page, agentTicket, 10_000, options.signal);
+                    checkPage();
+                }
+                const checksSubmittedSubject = agentUiAssertion && assertion.type === "visible" && assertion.locator.strategy === "text" &&
+                    (assertion.locator.value === SUBMITTED_TICKET_SUBJECT || assertion.locator.value === agentTicket?.subject);
+                const outcome = agentUiAssertion && agentReadiness && (!agentReadiness.passed || checksSubmittedSubject)
+                    ? agentReadiness
+                    : submittedTicket && isZendeskExternalAssertion(assertion) && assertion.resource === SUBMITTED_TICKET_RESOURCE
                     ? evaluateZendeskApiPayload(assertion, 200, JSON.stringify({ ticket: submittedTicket }), sensitiveValues)
                     : submittedTicket && assertion.type === "url" && assertion.expected.includes(SUBMITTED_TICKET_ID)
                     ? await runAssertion(page, { ...assertion, expected: assertion.expected.replaceAll(SUBMITTED_TICKET_ID, String(submittedTicket.id)) }, options.assertionTimeout)
-                    : submittedSubject && assertion.type === "visible" && assertion.locator.value === SUBMITTED_TICKET_SUBJECT
-                    ? await verifySubmittedZendeskSubject(page, submittedSubject, options.assertionTimeout, options.signal)
                     : isSupportedZendeskExternalAssertion(assertion, item.actions, options.origins)
                     ? await runZendeskExternalAssertion({
                         page,
@@ -930,28 +942,29 @@ export async function executeAttempt(
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
-                if (usedEnvironmentLogin) {
-                    result.screenshotIssue = "Screenshot withheld for an environment login.";
-                } else if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
-                    result.screenshotIssue = "Screenshot withheld for a verification challenge.";
-                    logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
-                } else if (openedSubmittedTicket && submittedTicket) {
-                    const requesterId = submittedTicket.requester_id;
-                    const capture = await captureZendeskUatPage(page!, options.timeout, {
-                        id: submittedTicket.id,
-                        ...(typeof requesterId === "number" && Number.isSafeInteger(requesterId) && requesterId > 0 ? { requesterId } : {}),
-                        ...(requesterEmail ? { requesterEmail } : {}),
-                    }, screenshotSecrets);
-                    screenshot = capture;
-                    if (capture.missingHighlights.length) {
-                        result.screenshotIssue = `Screenshot captured. Could not locate a visible box target for ${capture.missingHighlights.join(" and ")}.`;
-                        logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
+                screenshot = await captureWithScreenshotRetry(page!, options.timeout, async (timeout) => {
+                    checkPage();
+                    if (usedEnvironmentLogin) throw new ScreenshotWithheld("Screenshot withheld for an environment login.");
+                    if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
+                        throw new ScreenshotWithheld("Screenshot withheld for a verification challenge.");
                     }
-                } else if (isSubmissionOnly) {
-                    screenshot = await captureZendeskUatPage(page!, options.timeout, undefined, screenshotSecrets);
-                } else {
-                    screenshot = await capturePage(page!, options.timeout, screenshotSecrets);
-                }
+                    if (openedSubmittedTicket && submittedTicket) {
+                        const requesterId = submittedTicket.requester_id;
+                        const capture = await captureZendeskUatPage(page!, timeout, {
+                            id: submittedTicket.id,
+                            ...(typeof requesterId === "number" && Number.isSafeInteger(requesterId) && requesterId > 0 ? { requesterId } : {}),
+                            ...(requesterEmail ? { requesterEmail } : {}),
+                        }, screenshotSecrets);
+                        if (capture.missingHighlights.length) {
+                            result.screenshotIssue = `Screenshot captured. Could not locate a visible box target for ${capture.missingHighlights.join(" and ")}.`;
+                            logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
+                        }
+                        return capture;
+                    }
+                    return isSubmissionOnly
+                        ? captureZendeskUatPage(page!, timeout, undefined, screenshotSecrets)
+                        : capturePage(page!, timeout, screenshotSecrets);
+                }, options.signal);
                 checkPage();
             } catch (error) {
                 screenshot = undefined;
@@ -1119,6 +1132,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
                 let initialApiCache: Map<string, CachedApiResponse> | undefined;
+                let linkedAgentTicket: { url: string; subject: string } | undefined;
                 if (submissionDep) {
                     const linked = submissionResults.get(submissionDep.trim().toLowerCase());
                     if (!linked) {
@@ -1143,6 +1157,13 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         ticketId: resolved.ticketId,
                         ticketSubject: resolved.ticketSubject,
                     });
+                    const agentNavigation = submittedTicketNavigation(item);
+                    if (agentNavigation && resolved.ticketSubject) {
+                        linkedAgentTicket = {
+                            url: agentNavigation.url.replaceAll(SUBMITTED_TICKET_ID, resolved.ticketId),
+                            subject: resolved.ticketSubject,
+                        };
+                    }
                     initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
                 if (!(await ensureBrowser())) {
@@ -1198,6 +1219,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     const result = await executeAttempt(activeBrowser, runnableItem, n, options, progress, {
                         trackTicket: isReferencedSubmission,
                         ...(initialApiCache ? { initialApiCache } : {}),
+                        ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                     });
                     attempts.push(result);
                     if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {

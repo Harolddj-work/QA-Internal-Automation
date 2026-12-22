@@ -72,19 +72,35 @@ export async function findSubmittedZendeskTicket(page: Page, origin: string, sub
   throw new SubmittedTicketLookupError("The ticket with this run’s exact subject did not appear in the recent Zendesk tickets before the lookup timed out.");
 }
 
-export async function verifySubmittedZendeskSubject(page: Page, subject: string, timeout: number, signal?: AbortSignal): Promise<Observation> {
+export async function verifySubmittedZendeskSubject(page: Page, ticket: { url: string; subject: string }, timeout: number, signal?: AbortSignal): Promise<Observation> {
+  const target = new URL(ticket.url);
   const deadline = Date.now() + timeout;
+  const busy = '[aria-busy="true"]';
+  const navigation = ':is(nav, [role="navigation"], [role="tablist"], [role="tab"])';
+  const visibleSubject = page.getByText(ticket.subject, { exact: true })
+    .and(page.locator(`:not(${busy}, ${busy} *, ${navigation}, ${navigation} *)`)).filter({ visible: true });
   do {
     signal?.throwIfAborted();
-    if (await page.getByText(subject, { exact: true }).filter({ visible: true }).count() ||
-        await page.locator('input:not([type="hidden"]), textarea').evaluateAll((elements, expected) => elements.some(element =>
-          (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.value === expected &&
-          element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible"), subject)) {
-      return { passed: true, detail: "Agent Workspace displayed the exact subject submitted in this run." };
+    const current = new URL(page.url());
+    if (current.origin === target.origin && current.pathname === target.pathname) {
+      try {
+        const rendered = await visibleSubject.count() > 0 ||
+          await page.locator('input:not([type="hidden"]), textarea').evaluateAll((elements, expected) => elements.some(element =>
+            (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.value === expected &&
+            element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible" &&
+            !element.closest('[aria-busy="true"]')), ticket.subject);
+        const observed = new URL(page.url());
+        if (rendered && observed.origin === target.origin && observed.pathname === target.pathname) {
+          return { passed: true, detail: "Agent Workspace displayed the exact subject submitted in this run." };
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (page.isClosed() || !/execution context was destroyed|cannot find context|because of a navigation/i.test(message)) throw error;
+      }
     }
     await delay(Math.min(100, Math.max(0, deadline - Date.now())), undefined, { signal });
   } while (Date.now() < deadline);
-  return { passed: false, detail: "Agent Workspace did not display the exact subject submitted in this run." };
+  return { passed: false, detail: `Agent Workspace did not render the exact submitted ticket subject within ${Math.ceil(timeout / 1000)} seconds.` };
 }
 
 export interface CachedApiResponse {
