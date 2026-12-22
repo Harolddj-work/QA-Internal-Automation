@@ -13,7 +13,7 @@ import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } fro
 import { evaluateEvidenceCoverage, redactEvidenceValue, resolveTargetMetadata } from "../execution/evidence.ts";
 import { screenshotMaskCategories } from "../execution/screenshots.js";
 import { writeWorkflowProgress } from "./progress.js";
-import { outcomeLabels, qaOutcome, type QaCaseContent } from "../qa/contracts.ts";
+import { outcomeLabels, qaOutcome, type HandoverPlatformEvidence, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
 import { resolveBrowserConversation } from "../qa/conversation-fields.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
 import type { EnvironmentLogin } from "../qa/project-environment.ts";
@@ -188,6 +188,9 @@ export interface WorkflowInput {
     validation?: {
         caseValidation: ReadonlyMap<string, QaCaseContent>;
         semantic?: SemanticEvaluator;
+        nluCaptureSources?: readonly NluCaptureSourceConfig[] | undefined;
+        now?: (() => Date) | undefined;
+        handoverEvidence?: HandoverPlatformEvidence | undefined;
         signal?: AbortSignal;
         environmentLogin?: EnvironmentLogin;
         managedEnvironment?: boolean;

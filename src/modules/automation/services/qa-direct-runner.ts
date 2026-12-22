@@ -28,7 +28,11 @@ import { createSemanticEvaluator } from "../../../../apps/worker/src/qa/semantic
 import { hasChatTurnFields } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { writeQaWorkbook } from "../../../../apps/worker/src/qa/workbook.ts";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
-import type { CaseResult } from "../../../../apps/worker/src/execution/results.ts";
+import {
+  scrubConversationTraceForPersistence,
+  scrubTurnForPersistence,
+  type CaseResult,
+} from "../../../../apps/worker/src/execution/results.ts";
 import type { TargetEnvironmentMetadata } from "../../../../apps/worker/src/execution/evidence.ts";
 import { applyEnvironmentToSelection, projectEnvironmentRuntime, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { readEnvironmentCredentials } from "../../../../apps/worker/src/qa/project-environment-credentials.ts";
@@ -345,6 +349,17 @@ export async function executeQaRunDirectly(input: {
             detail: scrub(assertion.detail),
           })),
           errors: attempt.errors.map((entry) => scrub(entry)),
+          ...(attempt.turns
+            ? { turns: attempt.turns.map((turn) => scrubTurnForPersistence(turn, scrub)) }
+            : {}),
+          ...(attempt.conversationTrace
+            ? {
+                conversationTrace: scrubConversationTraceForPersistence(
+                  attempt.conversationTrace,
+                  scrub,
+                ),
+              }
+            : {}),
         })),
         status: qaOutcome(row),
         ...(row.apiValidation

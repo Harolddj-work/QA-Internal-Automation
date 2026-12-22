@@ -1,4 +1,167 @@
 import { matchingMethods, maxApprovedAnswers, maxConversationTurns, type BrowserConversation, type ConversationTurn, type MatchingMethod, type QaCaseContent } from "./contracts.ts";
+import { hasNluExpectation } from "./nlu-validation.ts";
+
+export function hasStructuredTurnNlu(turns: readonly ConversationTurn[] | undefined): boolean {
+    return Boolean(turns?.some(turn => hasNluExpectation(turn.nlu)));
+}
+
+export function hasStructuredTurnMetadata(turns: readonly ConversationTurn[] | undefined): boolean {
+    return Boolean(turns?.some(turn => (
+        Boolean(turn.id)
+        || hasNluExpectation(turn.nlu)
+        || Boolean(turn.branches?.length)
+        || Boolean(turn.defaultNextTurnId)
+        || turn.branchAmbiguityPolicy !== undefined
+        || Boolean(turn.suppliesContext?.length)
+        || turn.contextValidation !== undefined
+        || Boolean(turn.behaviorChecks?.length)
+    )));
+}
+
+export function hasStructuredConversationMetadata(conversation: BrowserConversation | undefined): boolean {
+    if (!conversation) return false;
+    return Boolean(
+        conversation.startTurnId
+        || conversation.maxExecutedTurns !== undefined
+        || conversation.contextSlots?.length
+        || conversation.contextValidation !== undefined
+        || conversation.multiBubbleSettleMs !== undefined
+        || conversation.behaviorChecks?.length
+        || hasStructuredTurnMetadata(conversation.turns),
+    );
+}
+
+function mergeStructuredTurnMetadata(existing: ConversationTurn, next: ConversationTurn): ConversationTurn {
+    const id = next.id ?? existing.id;
+    const nlu = next.nlu ?? existing.nlu;
+    const branches = next.branches ?? existing.branches;
+    const defaultNextTurnId = next.defaultNextTurnId ?? existing.defaultNextTurnId;
+    const branchAmbiguityPolicy = next.branchAmbiguityPolicy ?? existing.branchAmbiguityPolicy;
+    const suppliesContext = next.suppliesContext ?? existing.suppliesContext;
+    const contextValidation = next.contextValidation ?? existing.contextValidation;
+    const behaviorChecks = next.behaviorChecks ?? existing.behaviorChecks;
+    return {
+        ...next,
+        ...(id ? { id } : {}),
+        ...(hasNluExpectation(nlu) ? { nlu } : {}),
+        ...(branches?.length ? { branches } : {}),
+        ...(defaultNextTurnId ? { defaultNextTurnId } : {}),
+        ...(branchAmbiguityPolicy !== undefined ? { branchAmbiguityPolicy } : {}),
+        ...(suppliesContext?.length ? { suppliesContext } : {}),
+        ...(contextValidation !== undefined ? { contextValidation } : {}),
+        ...(behaviorChecks?.length ? { behaviorChecks } : {}),
+    };
+}
+
+/**
+ * Reconciles structured turn metadata strictly by stable `turn.id` (never silently remapping by array index).
+ */
+export function reconcileStructuredConversationTurns(
+    existingTurns: readonly ConversationTurn[],
+    updatedTurns: readonly ConversationTurn[],
+): ConversationTurn[] {
+    const existingById = new Map<string, ConversationTurn>();
+    for (const turn of existingTurns) {
+        if (!turn.id) continue;
+        if (existingById.has(turn.id)) {
+            throw new Error(`Duplicate existing conversation turn id "${turn.id}".`);
+        }
+        existingById.set(turn.id, turn);
+    }
+
+    const seenUpdatedIds = new Set<string>();
+    for (const turn of updatedTurns) {
+        if (!turn.id) continue;
+        if (seenUpdatedIds.has(turn.id)) {
+            throw new Error(`Duplicate updated conversation turn id "${turn.id}".`);
+        }
+        seenUpdatedIds.add(turn.id);
+    }
+
+    const hasUnidentifiedStructuredExisting = existingTurns.some(
+        turn => !turn.id && hasStructuredTurnMetadata([turn]),
+    );
+    if (hasUnidentifiedStructuredExisting) {
+        const sameLength = existingTurns.length === updatedTurns.length;
+        const sameInputsInPlace = sameLength && existingTurns.every(
+            (turn, index) => turn.input.trim() === (updatedTurns[index]?.input ?? "").trim(),
+        );
+        if (!sameInputsInPlace) {
+            throw new Error(
+                "Structured conversation turns with validation metadata require stable turn IDs before reordering or editing.",
+            );
+        }
+        return updatedTurns.map((turn, index) => {
+            const existing = existingTurns[index]!;
+            return existing.id ? turn : mergeStructuredTurnMetadata(existing, turn);
+        });
+    }
+
+    return updatedTurns.map((turn) => {
+        if (!turn.id) return turn;
+        const existing = existingById.get(turn.id);
+        return existing ? mergeStructuredTurnMetadata(existing, turn) : turn;
+    });
+}
+
+function normalizeTurnInputKey(value: string): string {
+    return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function mapExistingTurnsByIdentity(
+    existingTurns: readonly ConversationTurn[],
+    turnInputs: readonly string[],
+): ConversationTurn[] {
+    if (existingTurns.length !== turnInputs.length) {
+        throw new Error(
+            "This case has structured NLU expectations or branching/context metadata on its conversation turns; changing the turn count in legacy text fields would drop them. Edit the structured conversation instead.",
+        );
+    }
+    const exactInPlace = existingTurns.every(
+        (turn, index) => normalizeTurnInputKey(turn.input) === normalizeTurnInputKey(turnInputs[index] ?? ""),
+    );
+    if (exactInPlace) {
+        return [...existingTurns];
+    }
+
+    const byInput = new Map<string, ConversationTurn>();
+    for (const turn of existingTurns) {
+        const key = normalizeTurnInputKey(turn.input);
+        if (byInput.has(key)) {
+            throw new Error(
+                "Cannot safely preserve structured turn metadata because duplicate turn messages make reordering ambiguous. Edit the structured conversation instead.",
+            );
+        }
+        byInput.set(key, turn);
+    }
+
+    const matched: ConversationTurn[] = [];
+    for (const input of turnInputs) {
+        const hit = byInput.get(normalizeTurnInputKey(input));
+        if (!hit) {
+            throw new Error(
+                "Cannot safely preserve structured NLU expectations or branching/context metadata after editing turn messages in legacy text fields. Edit the structured conversation instead.",
+            );
+        }
+        matched.push(hit);
+    }
+    return matched;
+}
+
+function copyConversationLevelMetadata(source: BrowserConversation | undefined): Pick<
+    BrowserConversation,
+    "startTurnId" | "maxExecutedTurns" | "contextSlots" | "contextValidation" | "multiBubbleSettleMs" | "behaviorChecks"
+> {
+    if (!source) return {};
+    return {
+        ...(source.startTurnId ? { startTurnId: source.startTurnId } : {}),
+        ...(source.maxExecutedTurns !== undefined ? { maxExecutedTurns: source.maxExecutedTurns } : {}),
+        ...(source.contextSlots?.length ? { contextSlots: source.contextSlots } : {}),
+        ...(source.contextValidation !== undefined ? { contextValidation: source.contextValidation } : {}),
+        ...(source.multiBubbleSettleMs !== undefined ? { multiBubbleSettleMs: source.multiBubbleSettleMs } : {}),
+        ...(source.behaviorChecks?.length ? { behaviorChecks: source.behaviorChecks } : {}),
+    };
+}
 
 type ChatFields = Pick<QaCaseContent, "testData" | "steps" | "expected">;
 const messageLabel = /^(?:\d+[.)]\s+)?Send chat message:\s*/i;
@@ -266,25 +429,35 @@ export function resolveBrowserConversation(
         });
     }
 
+    const existingTurns = content.conversation?.turns;
+    const preserveStructured = hasStructuredConversationMetadata(content.conversation);
+    const alignedExisting = preserveStructured && existingTurns
+        ? mapExistingTurnsByIdentity(existingTurns, turnInputs)
+        : undefined;
+
     return {
         url,
         ...selectors,
+        ...(preserveStructured ? copyConversationLevelMetadata(content.conversation) : {}),
         turns: turnInputs.map((input, index) => {
             const number = index + 1;
             const reply = replies.get(number);
-            if (reply?.setupTurn) {
-                return { input, method: "regex", answers: ["\\S+"], setupTurn: true };
-            }
-            const method = content.assertionMethods[String(number)] ?? reply?.method ?? content.method;
-            if (!reply || reply.answers.length > (method === "semantic" ? maxApprovedAnswers : 1)) {
-                throw new Error(`Enter one Chat reply ${number}: line. Semantic matching supports up to ${maxApprovedAnswers} approved replies for a turn.`);
-            }
-            const answers = reply.answers.map(answer => requireText(answer, `Chat reply ${number}`, method === "regex" ? 300 : 500));
-            if (method === "regex") {
-                try { new RegExp(answers[0]!, "u"); }
-                catch { throw new Error(`Chat reply ${number} has an invalid regular expression.`); }
-            }
-            return { input, method, answers };
+            const matchedExisting = alignedExisting?.[index];
+            const baseTurn: ConversationTurn = reply?.setupTurn
+                ? { input, method: "regex", answers: ["\\S+"], setupTurn: true }
+                : (() => {
+                    const method = content.assertionMethods[String(number)] ?? reply?.method ?? content.method;
+                    if (!reply || reply.answers.length > (method === "semantic" ? maxApprovedAnswers : 1)) {
+                        throw new Error(`Enter one Chat reply ${number}: line. Semantic matching supports up to ${maxApprovedAnswers} approved replies for a turn.`);
+                    }
+                    const answers = reply.answers.map(answer => requireText(answer, `Chat reply ${number}`, method === "regex" ? 300 : 500));
+                    if (method === "regex") {
+                        try { new RegExp(answers[0]!, "u"); }
+                        catch { throw new Error(`Chat reply ${number} has an invalid regular expression.`); }
+                    }
+                    return { input, method, answers };
+                })();
+            return matchedExisting ? mergeStructuredTurnMetadata(matchedExisting, baseTurn) : baseTurn;
         }),
     };
 }
@@ -314,7 +487,7 @@ export interface EditableChatDraft {
 }
 
 export function parseEditableChatDraft(
-    content: Pick<QaCaseContent, keyof ChatFields | "method" | "assertionMethods">,
+    content: Pick<QaCaseContent, keyof ChatFields | "method" | "assertionMethods"> & Partial<Pick<QaCaseContent, "conversation">>,
 ): EditableChatDraft | null {
     if (!hasChatTurnFields(content)) return null;
     const rawDataLines = content.testData.split(/\r?\n/);
@@ -374,34 +547,53 @@ export function parseEditableChatDraft(
         maxConversationTurns,
         Math.max(inputCount, replyMap.size ? Math.max(...replyMap.keys()) : 0, 1),
     );
-    const turns: ConversationTurn[] = Array.from({ length: turnCount }, (_, index) => {
+    const existingTurns = content.conversation?.turns;
+    const draftInputs = Array.from({ length: turnCount }, (_, index) => {
         const number = index + 1;
-        const input = usesCustomerInputs
+        return usesCustomerInputs
             ? (numberedInputs.get(number) ?? "")
             : (messageLines[index] ?? "").replace(messageLabel, "");
+    });
+    let alignedExisting: ConversationTurn[] | undefined;
+    if (hasStructuredTurnMetadata(existingTurns) && existingTurns) {
+        try {
+            alignedExisting = mapExistingTurnsByIdentity(existingTurns, draftInputs);
+        } catch {
+            // Leave unaligned drafts without silently remapping structured turn metadata by index.
+            alignedExisting = undefined;
+        }
+    }
+    const turns: ConversationTurn[] = draftInputs.map((input, index) => {
+        const number = index + 1;
+        const matchedExisting = alignedExisting?.[index];
+        let baseTurn: ConversationTurn;
         if (!hasExplicitReplies && usesCustomerInputs) {
             if (number < turnCount) {
-                return { input, method: "regex", answers: ["\\S+"], setupTurn: true };
+                baseTurn = { input, method: "regex", answers: ["\\S+"], setupTurn: true };
+            } else {
+                const rawExpected = content.expected.replace(/\r\n/g, "\n").trim();
+                const prefix = rawExpected.match(inlineMethodPrefix);
+                const inlineMethod = prefix?.[1]?.toLowerCase() as MatchingMethod | undefined;
+                const cleaned = (prefix ? rawExpected.slice(prefix[0].length) : rawExpected).trim();
+                const finalMethod = content.assertionMethods[String(number)]
+                    ?? inlineMethod
+                    ?? (content.method !== "exact" ? content.method : "semantic");
+                baseTurn = { input, method: finalMethod, answers: [cleaned] };
             }
-            const rawExpected = content.expected.replace(/\r\n/g, "\n").trim();
-            const prefix = rawExpected.match(inlineMethodPrefix);
-            const inlineMethod = prefix?.[1]?.toLowerCase() as MatchingMethod | undefined;
-            const cleaned = (prefix ? rawExpected.slice(prefix[0].length) : rawExpected).trim();
-            const finalMethod = content.assertionMethods[String(number)]
-                ?? inlineMethod
-                ?? (content.method !== "exact" ? content.method : "semantic");
-            return { input, method: finalMethod, answers: [cleaned] };
+        } else {
+            const reply = replyMap.get(number);
+            if (reply?.setupTurn) {
+                baseTurn = { input, method: "regex", answers: ["\\S+"], setupTurn: true };
+            } else {
+                const method = content.assertionMethods[String(number)] ?? reply?.method ?? content.method;
+                const rawAnswers = reply?.answers.length ? reply.answers : [""];
+                const answers = method === "semantic"
+                    ? rawAnswers.slice(0, maxApprovedAnswers)
+                    : [rawAnswers[0] ?? ""];
+                baseTurn = { input, method, answers };
+            }
         }
-        const reply = replyMap.get(number);
-        if (reply?.setupTurn) {
-            return { input, method: "regex", answers: ["\\S+"], setupTurn: true };
-        }
-        const method = content.assertionMethods[String(number)] ?? reply?.method ?? content.method;
-        const rawAnswers = reply?.answers.length ? reply.answers : [""];
-        const answers = method === "semantic"
-            ? rawAnswers.slice(0, maxApprovedAnswers)
-            : [rawAnswers[0] ?? ""];
-        return { input, method, answers };
+        return matchedExisting ? mergeStructuredTurnMetadata(matchedExisting, baseTurn) : baseTurn;
     });
 
     return {

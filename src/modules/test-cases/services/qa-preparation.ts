@@ -3,8 +3,9 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
-import { browserChatSetupRequired } from "../../../../apps/worker/src/qa/contracts.ts";
+import { browserChatSetupRequired, conversationBranchEndTarget } from "../../../../apps/worker/src/qa/contracts.ts";
 import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conversation-fields.ts";
+import { hasNluExpectation } from "../../../../apps/worker/src/qa/nlu-validation.ts";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { credentialReviewMarker } from "../../../infrastructure/security/qa-credentials.ts";
 import type { CasePreparation, LibraryCase } from "../../reviews/services/qa-workflow.ts";
@@ -89,7 +90,30 @@ export async function prepareLibraryCases(
     }
     if (conversation) {
       const { url, turns } = conversation;
+      const turnIds = new Set(turns.flatMap((turn) => (turn.id ? [turn.id] : [])));
+      const branchErrors: string[] = [];
+      if (conversation.startTurnId && !turnIds.has(conversation.startTurnId)) {
+        branchErrors.push(`Start turn "${conversation.startTurnId}" does not match any conversation turn id.`);
+      }
+      for (const [turnIndex, turn] of turns.entries()) {
+        for (const rule of turn.branches ?? []) {
+          if (rule.nextTurnId !== conversationBranchEndTarget && !turnIds.has(rule.nextTurnId)) {
+            branchErrors.push(`Turn ${turnIndex + 1} branch destination "${rule.nextTurnId}" does not match any conversation turn id.`);
+          }
+        }
+        if (turn.defaultNextTurnId && turn.defaultNextTurnId !== conversationBranchEndTarget && !turnIds.has(turn.defaultNextTurnId)) {
+          branchErrors.push(`Turn ${turnIndex + 1} default next turn "${turn.defaultNextTurnId}" does not match any conversation turn id.`);
+        }
+      }
+      if (branchErrors.length > 0) {
+        results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: branchErrors });
+        return [];
+      }
       const requiresEnvironment = url.startsWith("{{BASE_URL}}");
+      const convDetectsRepeats = conversation.contextValidation?.detectRepeatedRequests === true;
+      const convHasTurnBehaviorChecks = Boolean(
+        conversation.behaviorChecks?.some((check) => check.stage !== "initial_greeting"),
+      );
       results.set(id, {
         id,
         version,
@@ -97,11 +121,21 @@ export async function prepareLibraryCases(
         reasons: requiresEnvironment ? ["Select a project environment to resolve the chat page URL."]
           : item.content.draft ? ["Save the case as ready before running it."] : [],
         actions: ["Open the chat page", ...turns.map((_, index) => `Send the message for turn ${index + 1}`)],
-        assertions: turns.map((turn, index) =>
-          turn.setupTurn
+        assertions: turns.map((turn, index) => {
+          const base = turn.setupTurn
             ? `Verify turn ${index + 1} receives a bot reply (setup turn)`
-            : `Check turn ${index + 1} using ${turn.method} matching`,
-        ),
+            : `Check turn ${index + 1} using ${turn.method} matching`;
+          const tags: string[] = [];
+          if (hasNluExpectation(turn.nlu)) tags.push("NLU validation");
+          if (turn.branches?.length || turn.defaultNextTurnId) tags.push("branching");
+          if (turn.contextValidation?.detectRepeatedRequests === true || (turn.contextValidation?.detectRepeatedRequests !== false && convDetectsRepeats)) {
+            tags.push("context check");
+          }
+          if (turn.behaviorChecks?.length || convHasTurnBehaviorChecks) {
+            tags.push("behavior check");
+          }
+          return tags.length > 0 ? `${base} (+ ${tags.join(", ")})` : base;
+        }),
       });
       return [];
     }

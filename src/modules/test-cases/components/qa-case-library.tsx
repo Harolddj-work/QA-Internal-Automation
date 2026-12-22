@@ -19,6 +19,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MessageSquare,
   Pencil,
   Play,
   Plug,
@@ -91,21 +92,21 @@ import { ValidationPanel } from "@/modules/workbooks/components/validation-panel
 import { WorkflowScreenshotGallery } from "@/modules/automation/components/workflow-screenshot-gallery";
 import { CaseTemplateDialog } from "./qa-case-templates";
 import { QaCaseInputField, QaCaseTextField } from "./qa-case-text-field";
+import { ConversationBuilderPanel } from "./conversation-builder-panel";
 import {
-  editableChatFields,
-  parseEditableChatDraft,
-  serializeEditableChatDraft,
-  type EditableChatDraft,
-} from "../../../../apps/worker/src/qa/conversation-fields.ts";
+  buildMaskedEditorState,
+  buildOutgoingCaseContent,
+  createDefaultConversationFromContent,
+  validateConversationDraft,
+  type EditableTextFieldName,
+  type EditorTokenMaps,
+} from "../services/case-editor-state";
 import {
   conversationTurnLabels,
-  maxApprovedAnswers,
-  maxConversationTurns,
-  type ConversationTurn,
-  type MatchingMethod,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import { caseUsesEnvironmentVariables } from "../../../../apps/worker/src/qa/project-environment.ts";
-import { buildPlainLanguageCaseSummary } from "@/modules/automation/services/run-report";
+import { formatFriendlyCaseSummary } from "@/modules/automation/services/case-summary-formatter";
+import { FriendlyCaseSummaryCard } from "@/modules/automation/components/friendly-case-summary";
 import {
   ZendeskOAuthConnector,
   type ConnectedZendeskOAuth,
@@ -840,6 +841,7 @@ export function QaCaseLibrary({
           sheetsProcessed?: string[];
           separatedCount?: number;
           otherFilesDetected?: string[];
+          conversationConflicts?: readonly unknown[];
           preparation?: CasePreparation[];
         }>(path, !(body instanceof FormData) && body.action === "prepare" && environmentId
           ? { ...body, environmentId }
@@ -885,8 +887,13 @@ export function QaCaseLibrary({
             (response.credentialReviewCount ?? 0) > 0
               ? ` ${response.credentialReviewCount} saved as drafts with suspected credentials removed.`
               : "";
+          const conflictCount = response.conversationConflicts?.length ?? 0;
+          const conflictNotice =
+            conflictCount > 0
+              ? ` ${conflictCount} structured chat ${conflictCount === 1 ? "case" : "cases"} kept existing configuration pending review.`
+              : "";
           setMessage(
-            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote} — ready to edit, filter, retire, or run below.${separatedNote}${vaultNotice}${reviewNotice}`,
+            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote} — ready to edit, filter, retire, or run below.${separatedNote}${vaultNotice}${reviewNotice}${conflictNotice}`,
           );
           if (response.sourceFile) {
             setFileFilter(response.sourceFile);
@@ -2960,6 +2967,16 @@ function InlineRunResultsPanel({
     [resultVaultTokens, run.cases, casesById],
   );
 
+  const [detailedCaseIds, setDetailedCaseIds] = useState<Set<string>>(() => new Set());
+  const toggleDetailedCase = (caseId: string) => {
+    setDetailedCaseIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(caseId)) next.delete(caseId);
+      else next.add(caseId);
+      return next;
+    });
+  };
+
   const maskText = (value: string) =>
     formatCredentialsForDisplay(value, { revealed: showCredentials, decryptedByToken });
 
@@ -3084,7 +3101,8 @@ function InlineRunResultsPanel({
             const sourceCase = casesById.get(item.caseId);
             const screenshots = workflowScreenshotPreviews(run.runId, item.screenshots);
             const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
-            const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
+            const friendlySummary = formatFriendlyCaseSummary(item);
+            const showDetailed = detailedCaseIds.has(item.caseId);
             return (
               <details key={item.caseId} className="rounded-lg border p-3.5" open={item.status !== "PASS"}>
                   <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
@@ -3102,15 +3120,14 @@ function InlineRunResultsPanel({
                   )}
                 </summary>
                 <div className="mt-3 space-y-3 text-sm">
-                  {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
-                    <div
-                      role="note"
-                      className="rounded-md border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]/60 px-3 py-2 text-xs text-[var(--text-primary)]"
-                    >
-                      <span className="font-semibold">Summary:</span>{" "}
-                      {maskText(plainLanguageSummary)}
-                    </div>
-                  )}
+                  <FriendlyCaseSummaryCard
+                    compact
+                    status={item.status}
+                    summary={friendlySummary}
+                    showDetailedReport={showDetailed}
+                    onToggleDetailedReport={() => toggleDetailedCase(item.caseId)}
+                    maskText={maskText}
+                  />
 
                   {conversationAttempts.length > 0 ? (
                     <section aria-label="Conversation turn log" className="space-y-2.5">
@@ -3202,84 +3219,110 @@ function InlineRunResultsPanel({
                       <div>
                         <dt className="font-medium">Actual result</dt>
                         <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                          {maskText(item.actualResult)}
+                          {maskText(friendlySummary.friendlyActual)}
                         </dd>
                       </div>
                     </dl>
                   )}
-                  {item.remarks && (
-                    <p className="text-xs text-muted-foreground">{maskText(item.remarks)}</p>
-                  )}
+
                   {item.apiValidation?.enabled && (
                     <ApiValidationDetailsCard result={item.apiValidation} maskText={maskText} />
                   )}
-                  {item.attempts.map((attempt) => (
-                    <section className="space-y-2 rounded border p-3" key={attempt.attempt}>
-                      <h4 className="text-xs font-semibold">
-                        Attempt {attempt.attempt} · {attempt.status}
-                      </h4>
-                      {!attempt.turns?.length && attempt.assertions.length > 0 && (
-                        <ul className="space-y-1.5 text-xs">
-                          {attempt.assertions.map((assertion) => (
-                            <li
-                              key={`check-${assertion.index}`}
-                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <span className="font-medium">
-                                  Check #{assertion.index + 1} · {assertion.status}
-                                </span>
-                                <div className="flex flex-wrap items-center gap-1">
-                                  {assertion.validation?.method && (
-                                    <Badge variant="muted" className="text-[11px]">
-                                      Method: {assertion.validation.method}
-                                    </Badge>
-                                  )}
-                                  {assertion.validation?.score !== undefined && (
-                                    <Badge variant="muted" className="tabular-nums text-[11px]">
-                                      Score: {assertion.validation.score}%
-                                    </Badge>
-                                  )}
-                                </div>
-                              </div>
-                              <p className="mt-1 text-muted-foreground">
-                                {maskText(assertion.validation?.explanation || assertion.detail)}
-                              </p>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {(attempt.actions.length > 0 || attempt.errors.length > 0) && (
-                        <details className="text-xs text-muted-foreground">
-                          <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
-                            Technical execution details ({attempt.actions.length} action
-                            {attempt.actions.length === 1 ? "" : "s"}
-                            {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
-                          </summary>
-                          <ul className="mt-1.5 list-inside list-disc space-y-1">
-                            {attempt.actions.map((action) => (
-                              <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
-                            ))}
-                            {attempt.assertions.map((assertion) => (
-                              <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
-                            ))}
-                            {attempt.errors.map((entry, idx) => (
-                              <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
-                                {maskText(entry)}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
-                      {screenshots.some((shot) => shot.attempt === attempt.attempt) && (
-                        <div className="mt-2">
-                          <WorkflowScreenshotGallery
-                            screenshots={screenshots.filter((shot) => shot.attempt === attempt.attempt)}
-                          />
+
+                  {!showDetailed && screenshots.length > 0 && (
+                    <WorkflowScreenshotGallery screenshots={screenshots} />
+                  )}
+
+                  {showDetailed && (
+                    <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                        Detailed Technical Report
+                      </p>
+                      {item.actualResult && item.actualResult.trim() !== friendlySummary.friendlyActual.trim() && (
+                        <div className="space-y-1 text-xs">
+                          <p className="font-medium text-[var(--text-primary)]">Raw actual result</p>
+                          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                            {maskText(item.actualResult)}
+                          </p>
                         </div>
                       )}
-                    </section>
-                  ))}
+                      {item.remarks && (
+                        <div className="space-y-1 text-xs">
+                          <p className="font-medium text-[var(--text-primary)]">Technical notes &amp; diagnostics</p>
+                          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                            {maskText(item.remarks)}
+                          </p>
+                        </div>
+                      )}
+                      {item.attempts.map((attempt) => (
+                        <section className="space-y-2 rounded border bg-[var(--surface-primary)] p-3" key={attempt.attempt}>
+                          <h4 className="text-xs font-semibold">
+                            Attempt {attempt.attempt} · {attempt.status}
+                          </h4>
+                          {!attempt.turns?.length && attempt.assertions.length > 0 && (
+                            <ul className="space-y-1.5 text-xs">
+                              {attempt.assertions.map((assertion) => (
+                                <li
+                                  key={`check-${assertion.index}`}
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="font-medium">
+                                      Check #{assertion.index + 1} · {assertion.status}
+                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {assertion.validation?.method && (
+                                        <Badge variant="muted" className="text-[11px]">
+                                          Method: {assertion.validation.method}
+                                        </Badge>
+                                      )}
+                                      {assertion.validation?.score !== undefined && (
+                                        <Badge variant="muted" className="tabular-nums text-[11px]">
+                                          Score: {assertion.validation.score}%
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <p className="mt-1 text-muted-foreground">
+                                    {maskText(assertion.validation?.explanation || assertion.detail)}
+                                  </p>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {(attempt.actions.length > 0 || attempt.errors.length > 0) && (
+                            <details className="text-xs text-muted-foreground">
+                              <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
+                                Technical execution details ({attempt.actions.length} action
+                                {attempt.actions.length === 1 ? "" : "s"}
+                                {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
+                              </summary>
+                              <ul className="mt-1.5 list-inside list-disc space-y-1">
+                                {attempt.actions.map((action) => (
+                                  <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
+                                ))}
+                                {attempt.assertions.map((assertion) => (
+                                  <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
+                                ))}
+                                {attempt.errors.map((entry, idx) => (
+                                  <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
+                                    {maskText(entry)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                          {screenshots.some((shot) => shot.attempt === attempt.attempt) && (
+                            <div className="mt-2">
+                              <WorkflowScreenshotGallery
+                                screenshots={screenshots.filter((shot) => shot.attempt === attempt.attempt)}
+                              />
+                            </div>
+                          )}
+                        </section>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </details>
             );
@@ -3359,38 +3402,6 @@ function PreparationDetails({ preparation }: { preparation: CasePreparation }) {
   );
 }
 
-type EditableTextFieldName = "title" | "precondition" | "testData" | "steps" | "expected" | "loginGroup" | "skipReason";
-
-function buildMaskedEditorState(initial: QaCaseContent): {
-  maskedContent: QaCaseContent;
-  tokenMaps: Record<EditableTextFieldName, Array<{ mask: string; placeholder: string }>>;
-} {
-  const fields: EditableTextFieldName[] = [
-    "title",
-    "precondition",
-    "testData",
-    "steps",
-    "expected",
-    "loginGroup",
-    "skipReason",
-  ];
-  const next: QaCaseContent = { ...initial, ...editableChatFields(initial) };
-  delete next.conversation;
-  const tokenMaps = {} as Record<EditableTextFieldName, Array<{ mask: string; placeholder: string }>>;
-
-  for (const field of fields) {
-    const raw = next[field];
-    if (typeof raw === "string") {
-      const { maskedText, tokenMap } = maskFieldForHiddenEditing(raw);
-      (next as unknown as Record<string, unknown>)[field] = maskedText;
-      tokenMaps[field] = tokenMap;
-    } else {
-      tokenMaps[field] = [];
-    }
-  }
-  return { maskedContent: next, tokenMaps };
-}
-
 function CaseEditor({
   projectId,
   environmentVariables,
@@ -3427,43 +3438,15 @@ function CaseEditor({
   const [key, setKey] = useState(item?.case_key ?? "");
   const [content, setContent] = useState<QaCaseContent>(initialEditorState.maskedContent);
   const [templateId, setTemplateId] = useState<string>();
-  const [tokenMaps, setTokenMaps] = useState(initialEditorState.tokenMaps);
+  const [tokenMaps, setTokenMaps] = useState<EditorTokenMaps>(initialEditorState.tokenMaps);
   const [showCredentials, setShowCredentials] = useState(false);
   const [overrides, setOverrides] = useState(Object.entries(baseContent.assertionMethods));
-  const [chatBuilderOpen, setChatBuilderOpen] = useState(() =>
-    Boolean(parseEditableChatDraft(initialEditorState.maskedContent)),
+
+  const hasConversation = Boolean(content.conversation);
+  const conversationErrors = useMemo(
+    () => (content.conversation ? validateConversationDraft(content.conversation) : []),
+    [content.conversation],
   );
-
-  const chatDraft = useMemo<EditableChatDraft>(() => {
-    const parsed = parseEditableChatDraft({
-      ...content,
-      assertionMethods: Object.fromEntries(overrides),
-    });
-    if (parsed) return parsed;
-    return {
-      chatUrl: "",
-      otherTestData: content.testData,
-      turns: [{ input: "", method: content.method, answers: [""] }],
-    };
-  }, [content, overrides]);
-
-  function applyChatDraft(nextDraft: EditableChatDraft, clearedTurnOverride?: number) {
-    const serialized = serializeEditableChatDraft(nextDraft);
-    setContent((current) => ({
-      ...current,
-      testData: serialized.testData,
-      steps: serialized.steps,
-      expected: serialized.expected,
-    }));
-    if (clearedTurnOverride !== undefined) {
-      setOverrides((current) => current.filter(([index]) => index !== String(clearedTurnOverride)));
-    }
-  }
-
-  function updateChatTurn(turnIndex: number, updater: (turn: ConversationTurn) => ConversationTurn) {
-    const nextTurns = chatDraft.turns.map((turn, idx) => idx === turnIndex ? updater(turn) : turn);
-    applyChatDraft({ ...chatDraft, turns: nextTurns }, turnIndex + 1);
-  }
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
@@ -3548,31 +3531,16 @@ function CaseEditor({
   }
 
   function submitCase(draftOverride?: boolean) {
-    const fields: EditableTextFieldName[] = [
-      "title",
-      "precondition",
-      "testData",
-      "steps",
-      "expected",
-      "loginGroup",
-      "skipReason",
-    ];
-    const outgoing: QaCaseContent = {
-      ...content,
-      ...(draftOverride !== undefined ? { draft: draftOverride } : {}),
-      assertionMethods: Object.fromEntries(overrides),
-    };
-    if (!showCredentials) {
-      for (const field of fields) {
-        const val = outgoing[field];
-        if (typeof val === "string") {
-          (outgoing as unknown as Record<string, unknown>)[field] = restoreHiddenMasksToTokens(
-            val,
-            tokenMaps[field] ?? [],
-          );
-        }
-      }
+    if (conversationErrors.length > 0) {
+      return;
     }
+    const outgoing = buildOutgoingCaseContent({
+      content,
+      overrides,
+      showCredentials,
+      tokenMaps,
+      draftOverride,
+    });
     onSave(key, outgoing, templateId);
   }
 
@@ -3749,54 +3717,123 @@ function CaseEditor({
             </div>
           </section>
 
-          {/* Balanced Two-Column Editing Workspace */}
-          <section
-            aria-label="Test case definition"
-            className="grid grid-cols-1 gap-5 lg:grid-cols-2"
-          >
-            {/* Left Column: Preconditions + Test Data */}
-            <div className="min-w-0 space-y-4">
-              {leftEditorFields.map(([field, label, limit, rows, heightClass]) => (
-                <QaCaseTextField
-                  key={field}
-                  id={`${fieldId}-${field}`}
-                  label={label}
-                  rows={rows}
-                  textareaClassName={heightClass}
-                  maxLength={limit}
-                  value={content[field]}
-                  required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
-                  maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
-                  variables={field === "testData"
-                    ? environmentVariables
-                    : environmentVariables.filter((variable) => !variable.credential)}
-                  busy={busy}
-                  onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
-                />
-              ))}
+          {/* Test Case Definition */}
+          <section aria-label="Test case definition" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {hasConversation ? "Structured Chat Conversation" : "Test Case Definition"}
+                </h3>
+                {hasConversation && content.conversation && (
+                  <Badge variant="default">
+                    {content.conversation.turns.length}{" "}
+                    {content.conversation.turns.length === 1 ? "turn" : "turns"}
+                  </Badge>
+                )}
+              </div>
+              {!hasConversation && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={busy || isRevealing}
+                  onClick={() =>
+                    setContent((current) => ({
+                      ...current,
+                      conversation: createDefaultConversationFromContent(
+                        current,
+                        Object.fromEntries(overrides),
+                      ),
+                    }))
+                  }
+                >
+                  <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                  Chat Builder
+                </Button>
+              )}
             </div>
 
-            {/* Right Column: Test Steps + Expected Result */}
-            <div className="min-w-0 space-y-4">
-              {rightEditorFields.map(([field, label, limit, rows, heightClass]) => (
+            {hasConversation && content.conversation ? (
+              <div className="space-y-4">
                 <QaCaseTextField
-                  key={field}
-                  id={`${fieldId}-${field}`}
-                  label={label}
-                  rows={rows}
-                  textareaClassName={heightClass}
-                  maxLength={limit}
-                  value={content[field]}
-                  required={!content.draft && !content.skipReason?.trim()}
-                  maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
-                  variables={field === "steps"
-                    ? environmentVariables
-                    : environmentVariables.filter((variable) => !variable.credential)}
+                  id={`${fieldId}-precondition`}
+                  label="Preconditions"
+                  rows={2}
+                  textareaClassName="min-h-[60px]"
+                  maxLength={4000}
+                  value={content.precondition}
+                  required={false}
+                  maskedCount={showCredentials ? 0 : tokenMaps.precondition?.length ?? 0}
+                  variables={environmentVariables.filter((variable) => !variable.credential)}
                   busy={busy}
-                  onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                  onValueChange={(value) =>
+                    setContent((current) => ({ ...current, precondition: value }))
+                  }
                 />
-              ))}
-            </div>
+                <ConversationBuilderPanel
+                  conversation={content.conversation}
+                  environmentVariables={environmentVariables}
+                  disabled={busy || isRevealing}
+                  onChange={(nextConv) =>
+                    setContent((current) => ({ ...current, conversation: nextConv }))
+                  }
+                  onDisableBuilder={() =>
+                    setContent((current) => {
+                      const next = { ...current };
+                      delete next.conversation;
+                      return next;
+                    })
+                  }
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                {/* Left Column: Preconditions + Test Data */}
+                <div className="min-w-0 space-y-4">
+                  {leftEditorFields.map(([field, label, limit, rows, heightClass]) => (
+                    <QaCaseTextField
+                      key={field}
+                      id={`${fieldId}-${field}`}
+                      label={label}
+                      rows={rows}
+                      textareaClassName={heightClass}
+                      maxLength={limit}
+                      value={content[field]}
+                      required={!content.draft && !content.skipReason?.trim() && field !== "testData"}
+                      maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+                      variables={field === "testData"
+                        ? environmentVariables
+                        : environmentVariables.filter((variable) => !variable.credential)}
+                      busy={busy}
+                      onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                    />
+                  ))}
+                </div>
+
+                {/* Right Column: Test Steps + Expected Result */}
+                <div className="min-w-0 space-y-4">
+                  {rightEditorFields.map(([field, label, limit, rows, heightClass]) => (
+                    <QaCaseTextField
+                      key={field}
+                      id={`${fieldId}-${field}`}
+                      label={label}
+                      rows={rows}
+                      textareaClassName={heightClass}
+                      maxLength={limit}
+                      value={content[field]}
+                      required={!content.draft && !content.skipReason?.trim()}
+                      maskedCount={showCredentials ? 0 : tokenMaps[field]?.length ?? 0}
+                      variables={field === "steps"
+                        ? environmentVariables
+                        : environmentVariables.filter((variable) => !variable.credential)}
+                      busy={busy}
+                      onValueChange={(value) => setContent((current) => ({ ...current, [field]: value }))}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Collapsible Advanced Settings */}
@@ -3990,7 +4027,7 @@ function CaseEditor({
           {content.draft && !needsCredentialReview(content) && (
             <Button
               type="button"
-              disabled={busy || hasDuplicateOverride}
+              disabled={busy || hasDuplicateOverride || conversationErrors.length > 0}
               onClick={() => submitCase(false)}
             >
               {busy ? "Saving…" : "Save & Mark Ready"}
@@ -3999,7 +4036,7 @@ function CaseEditor({
           <Button
             type="submit"
             variant={content.draft && !needsCredentialReview(content) ? "outline" : "default"}
-            disabled={busy || hasDuplicateOverride}
+            disabled={busy || hasDuplicateOverride || conversationErrors.length > 0}
           >
             {busy
               ? "Saving…"

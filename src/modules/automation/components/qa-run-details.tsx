@@ -45,11 +45,12 @@ import { QaRunCertificationCard } from "@/modules/automation/components/qa-run-c
 import { QaRunPrintReport } from "@/modules/automation/components/qa-run-print-report";
 import { emptyComparisonMessage } from "@/modules/automation/services/run-comparison";
 import {
-  buildPlainLanguageCaseSummary,
   buildRunReportModel,
   formatReportDuration,
   formatReportTimestampUtc,
 } from "@/modules/automation/services/run-report";
+import { formatFriendlyCaseSummary } from "@/modules/automation/services/case-summary-formatter";
+import { FriendlyCaseSummaryCard } from "@/modules/automation/components/friendly-case-summary";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { cn } from "@/shared/utils/utils";
 import { workflowScreenshotPreviews } from "@/modules/automation/services/automation-service";
@@ -1584,7 +1585,12 @@ function ResultCaseBody({
 }) {
   const screenshots = workflowScreenshotPreviews(runId, item.screenshots);
   const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
-  const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
+  const baseFriendlySummary = formatFriendlyCaseSummary(item);
+  const friendlySummary =
+    isClassifiableFailureStatus(item.status) && !baseFriendlySummary.hasDetailedReport
+      ? { ...baseFriendlySummary, hasDetailedReport: true }
+      : baseFriendlySummary;
+  const [showDetailedReport, setShowDetailedReport] = useState(false);
   const passedAfterRetry =
     item.passedAfterRetry === true
     || (item.status === "FLAKY" && item.attempts.at(-1)?.status === "PASS");
@@ -1615,29 +1621,56 @@ function ResultCaseBody({
         borderedTop && "border-t border-[var(--border-subtle)]",
       )}
     >
-      {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
-        <div
-          role="note"
-          aria-label="Plain-language failure summary"
-          className={cn(
-            "rounded-lg border px-3.5 py-2.5 text-sm",
-            item.status === "FAIL" || item.status === "ERROR"
-              ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]"
-              : "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[var(--text-primary)]",
-          )}
-        >
-          <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">
-            {item.status === "BLOCKED"
-              ? "Why review or clarification is needed"
-              : item.status === "FLAKY"
-                ? "Why an attempt failed before passing"
-                : "Why this test failed"}
-          </p>
-          <p className="mt-1 font-medium text-[var(--text-primary)]">
-            {formatCredentialsForDisplay(plainLanguageSummary)}
-          </p>
-        </div>
-      )}
+      <FriendlyCaseSummaryCard
+        status={item.status}
+        summary={friendlySummary}
+        showDetailedReport={showDetailedReport}
+        onToggleDetailedReport={() => setShowDetailedReport((prev) => !prev)}
+        maskText={(text) => formatCredentialsForDisplay(text)}
+        detailedReport={
+          <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-3.5 text-xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+              Detailed Technical Report
+            </p>
+            {item.actualResult && item.actualResult.trim() !== friendlySummary.friendlyActual.trim() && (
+              <div className="space-y-1">
+                <p className="font-semibold text-[var(--text-primary)]">Raw actual result</p>
+                <p className="whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                  {formatCredentialsForDisplay(item.actualResult)}
+                </p>
+              </div>
+            )}
+            {item.remarks && (
+              <div className="space-y-1">
+                <p className="font-semibold text-[var(--text-primary)]">Technical notes &amp; diagnostics</p>
+                <p className="whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                  {formatCredentialsForDisplay(item.remarks)}
+                </p>
+              </div>
+            )}
+            {failedAttemptLogs.length > 0 && (
+              <div className="space-y-1.5 rounded-md border border-amber-500/35 bg-amber-500/[0.06] p-2.5">
+                <p className="font-semibold text-[var(--text-primary)]">
+                  {passedAfterRetry
+                    ? "Passed After Retry — Failed Attempt Reasons Logged"
+                    : "Recorded Failure Reasons by Attempt"}
+                </p>
+                <ul className="space-y-1 text-[var(--text-secondary)]">
+                  {failedAttemptLogs.map((entry) => (
+                    <li key={`${item.caseId}-fail-reason-${entry.attempt}`} className="break-words">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Attempt {entry.attempt} ({entry.status}
+                        {entry.transient ? " · Transient error" : ""}):
+                      </span>{" "}
+                      {formatCredentialsForDisplay(entry.reason)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        }
+      />
 
       {conversationAttempts.length > 0 ? (
         <section aria-label="Conversation turn log" className="space-y-3">
@@ -1779,44 +1812,17 @@ function ResultCaseBody({
                 Actual Result
               </dt>
               <dd className="mt-1 whitespace-pre-wrap break-words text-[var(--text-primary)]">
-                {formatCredentialsForDisplay(item.actualResult)}
+                {formatCredentialsForDisplay(friendlySummary.friendlyActual)}
               </dd>
             </div>
           </dl>}
-
-          {item.remarks && (
-            <p className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 px-3 py-2 text-xs text-[var(--text-secondary)]">
-              {formatCredentialsForDisplay(item.remarks)}
-            </p>
-          )}
 
           {item.apiValidation?.enabled && (
             <ApiValidationDetailsCard result={item.apiValidation} />
           )}
 
-          {failedAttemptLogs.length > 0 && (
-            <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-xs">
-              <p className="font-semibold text-[var(--text-primary)]">
-                {passedAfterRetry
-                  ? "Passed After Retry — Failed Attempt Reasons Logged"
-                  : "Recorded Failure Reasons by Attempt"}
-              </p>
-              <ul className="space-y-1 text-[var(--text-secondary)]">
-                {failedAttemptLogs.map((entry) => (
-                  <li key={`${item.caseId}-fail-reason-${entry.attempt}`} className="break-words">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      Attempt {entry.attempt} ({entry.status}
-                      {entry.transient ? " · Transient error" : ""}):
-                    </span>{" "}
-                    {formatCredentialsForDisplay(entry.reason)}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* DEF-01B Failure Evidence Panel & Expandable Execution Logs (connected to DEF-02 classification) */}
-          {isClassifiableFailureStatus(item.status) && (
+          {/* DEF-01B Failure Evidence Panel & Expandable Execution Logs (shown inside Detailed Report) */}
+          {showDetailedReport && isClassifiableFailureStatus(item.status) && (
             <section
               aria-label="Failure evidence"
               className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3.5"
