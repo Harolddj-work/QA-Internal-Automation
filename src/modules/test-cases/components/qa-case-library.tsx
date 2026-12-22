@@ -105,7 +105,8 @@ import {
   conversationTurnLabels,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import { caseUsesEnvironmentVariables } from "../../../../apps/worker/src/qa/project-environment.ts";
-import { buildPlainLanguageCaseSummary } from "@/modules/automation/services/run-report";
+import { formatFriendlyCaseSummary } from "@/modules/automation/services/case-summary-formatter";
+import { FriendlyCaseSummaryCard } from "@/modules/automation/components/friendly-case-summary";
 import {
   ZendeskOAuthConnector,
   type ConnectedZendeskOAuth,
@@ -2966,6 +2967,16 @@ function InlineRunResultsPanel({
     [resultVaultTokens, run.cases, casesById],
   );
 
+  const [detailedCaseIds, setDetailedCaseIds] = useState<Set<string>>(() => new Set());
+  const toggleDetailedCase = (caseId: string) => {
+    setDetailedCaseIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(caseId)) next.delete(caseId);
+      else next.add(caseId);
+      return next;
+    });
+  };
+
   const maskText = (value: string) =>
     formatCredentialsForDisplay(value, { revealed: showCredentials, decryptedByToken });
 
@@ -3090,7 +3101,8 @@ function InlineRunResultsPanel({
             const sourceCase = casesById.get(item.caseId);
             const screenshots = workflowScreenshotPreviews(run.runId, item.screenshots);
             const conversationAttempts = item.attempts.filter((attempt) => attempt.turns?.length);
-            const plainLanguageSummary = buildPlainLanguageCaseSummary(item);
+            const friendlySummary = formatFriendlyCaseSummary(item);
+            const showDetailed = detailedCaseIds.has(item.caseId);
             return (
               <details key={item.caseId} className="rounded-lg border p-3.5" open={item.status !== "PASS"}>
                   <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
@@ -3108,15 +3120,14 @@ function InlineRunResultsPanel({
                   )}
                 </summary>
                 <div className="mt-3 space-y-3 text-sm">
-                  {item.status !== "PASS" && item.status !== "SKIPPED" && plainLanguageSummary && (
-                    <div
-                      role="note"
-                      className="rounded-md border border-[var(--status-fail-border)] bg-[var(--status-fail-bg)]/60 px-3 py-2 text-xs text-[var(--text-primary)]"
-                    >
-                      <span className="font-semibold">Summary:</span>{" "}
-                      {maskText(plainLanguageSummary)}
-                    </div>
-                  )}
+                  <FriendlyCaseSummaryCard
+                    compact
+                    status={item.status}
+                    summary={friendlySummary}
+                    showDetailedReport={showDetailed}
+                    onToggleDetailedReport={() => toggleDetailedCase(item.caseId)}
+                    maskText={maskText}
+                  />
 
                   {conversationAttempts.length > 0 ? (
                     <section aria-label="Conversation turn log" className="space-y-2.5">
@@ -3208,84 +3219,110 @@ function InlineRunResultsPanel({
                       <div>
                         <dt className="font-medium">Actual result</dt>
                         <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                          {maskText(item.actualResult)}
+                          {maskText(friendlySummary.friendlyActual)}
                         </dd>
                       </div>
                     </dl>
                   )}
-                  {item.remarks && (
-                    <p className="text-xs text-muted-foreground">{maskText(item.remarks)}</p>
-                  )}
+
                   {item.apiValidation?.enabled && (
                     <ApiValidationDetailsCard result={item.apiValidation} maskText={maskText} />
                   )}
-                  {item.attempts.map((attempt) => (
-                    <section className="space-y-2 rounded border p-3" key={attempt.attempt}>
-                      <h4 className="text-xs font-semibold">
-                        Attempt {attempt.attempt} · {attempt.status}
-                      </h4>
-                      {!attempt.turns?.length && attempt.assertions.length > 0 && (
-                        <ul className="space-y-1.5 text-xs">
-                          {attempt.assertions.map((assertion) => (
-                            <li
-                              key={`check-${assertion.index}`}
-                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <span className="font-medium">
-                                  Check #{assertion.index + 1} · {assertion.status}
-                                </span>
-                                <div className="flex flex-wrap items-center gap-1">
-                                  {assertion.validation?.method && (
-                                    <Badge variant="muted" className="text-[11px]">
-                                      Method: {assertion.validation.method}
-                                    </Badge>
-                                  )}
-                                  {assertion.validation?.score !== undefined && (
-                                    <Badge variant="muted" className="tabular-nums text-[11px]">
-                                      Score: {assertion.validation.score}%
-                                    </Badge>
-                                  )}
-                                </div>
-                              </div>
-                              <p className="mt-1 text-muted-foreground">
-                                {maskText(assertion.validation?.explanation || assertion.detail)}
-                              </p>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {(attempt.actions.length > 0 || attempt.errors.length > 0) && (
-                        <details className="text-xs text-muted-foreground">
-                          <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
-                            Technical execution details ({attempt.actions.length} action
-                            {attempt.actions.length === 1 ? "" : "s"}
-                            {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
-                          </summary>
-                          <ul className="mt-1.5 list-inside list-disc space-y-1">
-                            {attempt.actions.map((action) => (
-                              <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
-                            ))}
-                            {attempt.assertions.map((assertion) => (
-                              <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
-                            ))}
-                            {attempt.errors.map((entry, idx) => (
-                              <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
-                                {maskText(entry)}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
-                      {screenshots.some((shot) => shot.attempt === attempt.attempt) && (
-                        <div className="mt-2">
-                          <WorkflowScreenshotGallery
-                            screenshots={screenshots.filter((shot) => shot.attempt === attempt.attempt)}
-                          />
+
+                  {!showDetailed && screenshots.length > 0 && (
+                    <WorkflowScreenshotGallery screenshots={screenshots} />
+                  )}
+
+                  {showDetailed && (
+                    <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                        Detailed Technical Report
+                      </p>
+                      {item.actualResult && item.actualResult.trim() !== friendlySummary.friendlyActual.trim() && (
+                        <div className="space-y-1 text-xs">
+                          <p className="font-medium text-[var(--text-primary)]">Raw actual result</p>
+                          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                            {maskText(item.actualResult)}
+                          </p>
                         </div>
                       )}
-                    </section>
-                  ))}
+                      {item.remarks && (
+                        <div className="space-y-1 text-xs">
+                          <p className="font-medium text-[var(--text-primary)]">Technical notes &amp; diagnostics</p>
+                          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                            {maskText(item.remarks)}
+                          </p>
+                        </div>
+                      )}
+                      {item.attempts.map((attempt) => (
+                        <section className="space-y-2 rounded border bg-[var(--surface-primary)] p-3" key={attempt.attempt}>
+                          <h4 className="text-xs font-semibold">
+                            Attempt {attempt.attempt} · {attempt.status}
+                          </h4>
+                          {!attempt.turns?.length && attempt.assertions.length > 0 && (
+                            <ul className="space-y-1.5 text-xs">
+                              {attempt.assertions.map((assertion) => (
+                                <li
+                                  key={`check-${assertion.index}`}
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="font-medium">
+                                      Check #{assertion.index + 1} · {assertion.status}
+                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {assertion.validation?.method && (
+                                        <Badge variant="muted" className="text-[11px]">
+                                          Method: {assertion.validation.method}
+                                        </Badge>
+                                      )}
+                                      {assertion.validation?.score !== undefined && (
+                                        <Badge variant="muted" className="tabular-nums text-[11px]">
+                                          Score: {assertion.validation.score}%
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <p className="mt-1 text-muted-foreground">
+                                    {maskText(assertion.validation?.explanation || assertion.detail)}
+                                  </p>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {(attempt.actions.length > 0 || attempt.errors.length > 0) && (
+                            <details className="text-xs text-muted-foreground">
+                              <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
+                                Technical execution details ({attempt.actions.length} action
+                                {attempt.actions.length === 1 ? "" : "s"}
+                                {attempt.errors.length > 0 ? ` · ${attempt.errors.length} error${attempt.errors.length === 1 ? "" : "s"}` : ""})
+                              </summary>
+                              <ul className="mt-1.5 list-inside list-disc space-y-1">
+                                {attempt.actions.map((action) => (
+                                  <li key={`action-${action.index}`}>{maskText(action.detail)}</li>
+                                ))}
+                                {attempt.assertions.map((assertion) => (
+                                  <li key={`assertion-${assertion.index}`}>{maskText(assertion.detail)}</li>
+                                ))}
+                                {attempt.errors.map((entry, idx) => (
+                                  <li key={`err-${idx}`} className="text-[var(--status-fail-fg)]">
+                                    {maskText(entry)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                          {screenshots.some((shot) => shot.attempt === attempt.attempt) && (
+                            <div className="mt-2">
+                              <WorkflowScreenshotGallery
+                                screenshots={screenshots.filter((shot) => shot.attempt === attempt.attempt)}
+                              />
+                            </div>
+                          )}
+                        </section>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </details>
             );
