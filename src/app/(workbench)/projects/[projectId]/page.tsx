@@ -50,6 +50,11 @@ import {
   type QaProjectReviewEvent,
   type QaReviewCase,
 } from "@/modules/reviews/services/qa-workflow";
+import {
+  evaluateTokenBudget,
+  readAiTokenBudgetConfig,
+  resolveProjectTokenThreshold,
+} from "@/modules/administration/services/ai-token-budget";
 
 export const metadata: Metadata = { title: "Project Details" };
 
@@ -315,9 +320,23 @@ export default async function ProjectPage({
                   Unable to load project token usage.
                 </AlertDescription>
               </Alert>
-            ) : (
+            ) : (() => {
+              const budgetConfig = readAiTokenBudgetConfig();
+              const projectThreshold = resolveProjectTokenThreshold(projectId, budgetConfig);
+              const projectBudget = evaluateTokenBudget(
+                totals.tokens,
+                projectThreshold,
+                budgetConfig.warningPercent,
+              );
+              const barColor =
+                projectBudget.status === "exceeded"
+                  ? "bg-[var(--status-fail-fg)]"
+                  : projectBudget.status === "warning"
+                    ? "bg-[var(--status-flaky-fg)]"
+                    : "bg-emerald-500";
+              return (
               <Card>
-                <CardHeader className="flex-row items-center justify-between gap-3">
+                <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
                   <CardTitle className="flex items-center gap-2 text-base font-semibold">
                     <Sparkles
                       className="h-4 w-4 text-[var(--primary)]"
@@ -325,15 +344,47 @@ export default async function ProjectPage({
                     />
                     Token Usage
                   </CardTitle>
+                  <Badge
+                    variant="muted"
+                    className={
+                      projectBudget.status === "exceeded"
+                        ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[11px] text-[var(--status-fail-fg)]"
+                        : projectBudget.status === "warning"
+                          ? "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[11px] text-[var(--status-flaky-fg)]"
+                          : "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[11px] text-[var(--status-pass-fg)]"
+                    }
+                  >
+                    {projectBudget.status === "exceeded"
+                      ? "Threshold reached · Non-blocking"
+                      : projectBudget.status === "warning"
+                        ? "Approaching threshold"
+                        : "Within threshold"}
+                  </Badge>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <dl className="grid gap-3 text-sm sm:grid-cols-3">
+                  <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
                     <div className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
                       <dt className="text-xs text-[var(--text-muted)]">
-                        Total tokens
+                        Tokens used
                       </dt>
                       <dd className="mt-0.5 text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-                        {totals.tokens.toLocaleString()}
+                        {projectBudget.used.toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
+                      <dt className="text-xs text-[var(--text-muted)]">
+                        {projectBudget.overBy > 0 ? "Over threshold by" : "Tokens remaining"}
+                      </dt>
+                      <dd
+                        className={`mt-0.5 text-lg font-semibold tabular-nums ${
+                          projectBudget.overBy > 0
+                            ? "text-[var(--status-fail-fg)]"
+                            : "text-emerald-600 dark:text-emerald-400"
+                        }`}
+                      >
+                        {projectBudget.overBy > 0
+                          ? `+${projectBudget.overBy.toLocaleString()}`
+                          : projectBudget.remaining.toLocaleString()}
                       </dd>
                     </div>
                     <div className="rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
@@ -360,6 +411,28 @@ export default async function ProjectPage({
                       </dd>
                     </div>
                   </dl>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                      <span>
+                        Project soft threshold ({projectBudget.percentUsed}% used)
+                      </span>
+                      <span className="tabular-nums text-[var(--text-muted)]">
+                        {projectBudget.used.toLocaleString()} /{" "}
+                        {projectBudget.limit.toLocaleString()} tokens
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-secondary)]">
+                      <div
+                        className={`h-full rounded-full ${barColor}`}
+                        style={{
+                          width: `${projectBudget.used > 0 ? Math.max(2, projectBudget.barPercent) : 0}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Advisory only — reaching this threshold never blocks test runs.
+                    </p>
+                  </div>
                   {usage.data?.length ? (
                     <ul className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-xs">
                       {usage.data.map((row) => (
@@ -377,7 +450,8 @@ export default async function ProjectPage({
                   ) : null}
                 </CardContent>
               </Card>
-            )}
+              );
+            })()}
           </div>
         </>
       ) : null}
