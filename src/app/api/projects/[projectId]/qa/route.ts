@@ -21,9 +21,11 @@ import {
 } from "@/infrastructure/security/qa-credential-vault";
 import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
 import { isExecutionRunCancelled } from "@/modules/automation/services/run-cancellation";
+import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
+import type { EffectiveRunConfigSnapshot, QaCaseSnapshot } from "../../../../../../apps/worker/src/qa/contracts.ts";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -84,6 +86,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       allowedOrigins: string | null;
       zendeskOAuthKey: string | null;
       zendeskSubdomain: string | null;
+      previousRunId: string | null;
     } | null = null;
 
     if (request.headers.get("content-type")?.includes("multipart/form-data")) {
@@ -187,7 +190,19 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         const { items: hydratedCases, secretValues } = environment
           ? { items: ordered, secretValues: [] }
           : await hydrateCaseContentsWithVault(projectId, ordered);
-        const rawPreparation = await prepareLibraryCases(hydratedCases, projectId, environment ?? undefined);
+        const policyState = await getProjectQaPolicy(auth.supabase, projectId);
+        const hasPolicy = Object.keys(policyState.policy).length > 0;
+        const rawPreparation = await prepareLibraryCases(
+          hydratedCases,
+          projectId,
+          environment ?? undefined,
+          {
+            ...(hasPolicy ? { projectPolicy: policyState.policy } : {}),
+            ...(policyState.policyVersion ? { policyVersion: policyState.policyVersion } : {}),
+            ...(policyState.policyHash ? { policyHash: policyState.policyHash } : {}),
+            ...(typeof environmentId === "string" ? { environmentId } : {}),
+          },
+        );
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
               ...entry,
@@ -482,7 +497,13 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           ...(body.previous ? { previous: body.previous } : {}),
           ...(environmentId ? { target_environment: environmentId } : {}),
         };
-        runOptions = { interactionId, allowedOrigins, zendeskOAuthKey, zendeskSubdomain };
+        runOptions = {
+          interactionId,
+          allowedOrigins,
+          zendeskOAuthKey,
+          zendeskSubdomain,
+          previousRunId: typeof body.previous === "string" ? body.previous : null,
+        };
       } else {
         return problem("Unsupported project action.");
       }
@@ -539,6 +560,41 @@ export async function POST(request: Request, context: { params: Promise<{ projec
     }
 
     if (rpc === "qa_enqueue" && typeof data === "string" && runOptions) {
+      // On retry runs, copy frozen AUTO-1B effectiveConfigSnapshot entries from the parent run's
+      // qa_jobs.selection (matching caseId + version) so retries execute the exact original config.
+      if (runOptions.previousRunId) {
+        try {
+          const admin = createSupabaseAdminClient();
+          const [{ data: parentJob }, { data: retryJob }] = await Promise.all([
+            admin.from("qa_jobs").select("selection").eq("run_id", runOptions.previousRunId).maybeSingle(),
+            admin.from("qa_jobs").select("selection").eq("run_id", data).maybeSingle(),
+          ]);
+          if (Array.isArray(parentJob?.selection) && Array.isArray(retryJob?.selection)) {
+            const parentSnapshots = new Map<string, EffectiveRunConfigSnapshot>();
+            for (const entry of parentJob.selection as QaCaseSnapshot[]) {
+              if (entry?.caseId && entry.effectiveConfigSnapshot) {
+                parentSnapshots.set(`${entry.caseId}:${entry.version}`, entry.effectiveConfigSnapshot);
+              }
+            }
+            if (parentSnapshots.size > 0) {
+              let copiedAny = false;
+              const nextSelection = (retryJob.selection as QaCaseSnapshot[]).map((entry) => {
+                if (!entry || entry.effectiveConfigSnapshot) return entry;
+                const frozen = parentSnapshots.get(`${entry.caseId}:${entry.version}`);
+                if (!frozen) return entry;
+                copiedAny = true;
+                return { ...entry, effectiveConfigSnapshot: frozen };
+              });
+              if (copiedAny) {
+                await admin.from("qa_jobs").update({ selection: nextSelection }).eq("run_id", data);
+              }
+            }
+          }
+        } catch {
+          // Safe best-effort: legacy pre-AUTO-1B parent runs without snapshots still retry cleanly.
+        }
+      }
+
       const run = await executeQaRunDirectly({
         runId: data,
         projectId,

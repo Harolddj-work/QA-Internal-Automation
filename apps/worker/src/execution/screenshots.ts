@@ -38,9 +38,7 @@ async function captureCredentialMaskedScreenshot(
                 const codeHint = /one[\s_-]*time[\s_-]*(?:code|password)|(?:verification|security|recovery|backup|authenticator|2fa|mfa)[\s_-]*code|\b(?:otp|totp|passcode|pin)\b/i;
                 const credentialHint = /(?:api|access|refresh|auth|session|id)[\s_-]*(?:key|token|secret)|client[\s_-]*secret|private[\s_-]*key/i;
                 const labelledSecret = /\b(?:password|passphrase|passwd|pwd|otp|totp|passcode|pin|(?:verification|security|recovery|backup)[\s_-]*code|(?:api|access|refresh|auth|session|id)[\s_-]*(?:key|token|secret)|client[\s_-]*secret|private[\s_-]*key)["']?\s*[:=]\s*["']?[^"'\s,;}]+/i;
-                const hasSecret = (text: string) =>
-                    secrets.some(secret => secret.length >= 4 ? text.includes(secret) : text.trim() === secret) ||
-                    labelledSecret.test(text) || /\b(?:Bearer|Basic)\s+[\w.+/~=-]{6,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/i.test(text);
+                const bearerOrKeySecret = /\b(?:Bearer|Basic)\s+[\w.+/~=-]{6,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/i;
                 const roots: (Document | ShadowRoot)[] = [root.ownerDocument];
                 for (const tree of roots) {
                     for (const node of tree.querySelectorAll("*")) {
@@ -64,20 +62,26 @@ async function captureCredentialMaskedScreenshot(
                                 .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2");
                             const value = input || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement
                                 ? node.value : node.innerText;
+                            const valueHasSecret =
+                                secrets.some(secret => secret.length >= 4 ? value.includes(secret) : value.trim() === secret) ||
+                                labelledSecret.test(value) || bearerOrKeySecret.test(value);
                             if ((input && node.type === "password") || /\b(?:current|new)-password\b/i.test(autocomplete)) {
                                 category = "Password";
                             } else if (/\bone-time-code\b/i.test(autocomplete) || codeHint.test(hint)) {
                                 category = "Verification code";
                             } else if (passwordHint.test(hint)) {
                                 category = "Password";
-                            } else if (credentialHint.test(hint) || hasSecret(value)) {
+                            } else if (credentialHint.test(hint) || valueHasSecret) {
                                 category = "Credential";
                             }
                         } else {
                             const text = Array.from(node.childNodes)
                                 .filter(child => child.nodeType === Node.TEXT_NODE)
                                 .map(child => child.textContent ?? "").join("");
-                            if (hasSecret(text)) category = "Credential";
+                            const textHasSecret =
+                                secrets.some(secret => secret.length >= 4 ? text.includes(secret) : text.trim() === secret) ||
+                                labelledSecret.test(text) || bearerOrKeySecret.test(text);
+                            if (textHasSecret) category = "Credential";
                         }
                         if (category) {
                             node.setAttribute(marker, "");
@@ -133,62 +137,78 @@ export async function captureZendeskUatPage(page: Page, timeout: number, ticket?
             const highlightDeadline = Date.now() + Math.min(1500, Math.floor(remaining() / 2));
             do {
                 missingHighlights = await page.locator(":root").evaluate((_root, { ticket, marker }) => {
-                    const normalize = (value: string) => value.trim().replace(/\s+/g, " ");
                     const root = document;
                     root.querySelectorAll(`[${marker}]`).forEach(node => node.remove());
                     const nodes = Array.from(root.querySelectorAll<HTMLElement>('a, button, div, span, p, label, input, textarea, h1, h2, h3, [role], [data-test-id]'));
-                    const renderedBounds = (node: HTMLElement) => {
-                        if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return node.getBoundingClientRect();
-                        const range = root.createRange();
-                        range.selectNodeContents(node);
-                        const text = range.getBoundingClientRect();
-                        return text.width && text.height ? text : node.getBoundingClientRect();
-                    };
-                    const eligible = (node: HTMLElement) => {
-                        const bounds = renderedBounds(node);
+                    const visible: Array<{ node: HTMLElement; bounds: DOMRect; vals: string[] }> = [];
+                    for (const node of nodes) {
+                        let bounds: DOMRect;
+                        if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) {
+                            bounds = node.getBoundingClientRect();
+                        } else {
+                            const range = root.createRange();
+                            range.selectNodeContents(node);
+                            const textBounds = range.getBoundingClientRect();
+                            bounds = textBounds.width && textBounds.height ? textBounds : node.getBoundingClientRect();
+                        }
                         const style = getComputedStyle(node);
-                        return bounds.width > 0 && bounds.height > 0 && bounds.width <= 520 && bounds.height <= 130 &&
-                            bounds.right > 0 && bounds.bottom > 0 && bounds.left < innerWidth && bounds.top < innerHeight && style.visibility === "visible";
-                    };
-                    const values = (node: HTMLElement) => [node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : node.innerText,
-                        node.getAttribute("aria-label"), node.getAttribute("title")].filter((value): value is string => Boolean(value)).map(normalize);
+                        if (!(bounds.width > 0 && bounds.height > 0 && bounds.width <= 520 && bounds.height <= 130 &&
+                            bounds.right > 0 && bounds.bottom > 0 && bounds.left < innerWidth && bounds.top < innerHeight && style.visibility === "visible")) {
+                            continue;
+                        }
+                        const rawVals = [
+                            node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : node.innerText,
+                            node.getAttribute("aria-label"),
+                            node.getAttribute("title"),
+                        ];
+                        const vals: string[] = [];
+                        for (const raw of rawVals) {
+                            if (raw) vals.push(raw.trim().replace(/\s+/g, " "));
+                        }
+                        visible.push({ node, bounds, vals });
+                    }
                     const ticketText = new RegExp(`^(?:(?:new|open|pending|on[- ]hold|solved|closed)\\s+)?(?:ticket\\s*)?#\\s*${ticket.id}$|^ticket\\s+${ticket.id}$`, "i");
-                    const visible = nodes.filter(eligible);
-                    const ticketBox = visible.filter(node => values(node).some(value => ticketText.test(value)) ||
-                        (normalize(node.innerText ?? "") === String(ticket.id) &&
-                            /ticket[-_ ](?:id|number)/i.test(`${node.getAttribute("data-test-id") ?? ""} ${node.getAttribute("aria-label") ?? ""}`)))
-                        .sort((a, b) => renderedBounds(a).height * renderedBounds(a).width - renderedBounds(b).height * renderedBounds(b).width)[0];
+                    const ticketCandidates = visible.filter(({ node, vals }) =>
+                        vals.some(value => ticketText.test(value)) ||
+                        ((node.innerText ?? "").trim().replace(/\s+/g, " ") === String(ticket.id) &&
+                            /ticket[-_ ](?:id|number)/i.test(`${node.getAttribute("data-test-id") ?? ""} ${node.getAttribute("aria-label") ?? ""}`)),
+                    );
+                    ticketCandidates.sort((a, b) => a.bounds.height * a.bounds.width - b.bounds.height * b.bounds.width);
+                    const ticketBox = ticketCandidates[0];
                     const userPath = ticket.requesterId ? `/agent/users/${ticket.requesterId}` : null;
-                    const requesterLink = userPath ? visible.find(node => {
-                        if (!(node instanceof HTMLAnchorElement) || !normalize(node.innerText)) return false;
+                    const requesterLink = userPath ? visible.find(({ node }) => {
+                        if (!(node instanceof HTMLAnchorElement) || !(node.innerText ?? "").trim().replace(/\s+/g, " ")) return false;
                         if (!URL.canParse(node.href, location.href)) return false;
                         const href = new URL(node.href, location.href);
                         return href.origin === location.origin && (href.pathname === userPath || href.pathname.startsWith(`${userPath}/`));
                     }) : undefined;
                     const requesterEmail = ticket.requesterEmail?.toLowerCase();
-                    const emailMatch = requesterEmail ? visible.find(node => values(node).some(value => value.toLowerCase() === requesterEmail)) : undefined;
-                    const requesterField = visible.find(node => {
+                    const emailMatch = requesterEmail ? visible.find(({ vals }) => vals.some(value => value.toLowerCase() === requesterEmail)) : undefined;
+                    const requesterField = visible.find(({ node }) => {
                         const testId = node.getAttribute("data-test-id") ?? "";
                         const labels = [node.getAttribute("aria-label") ?? "",
                             ...(node.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => root.getElementById(id)?.textContent ?? "")];
                         if (node instanceof HTMLInputElement) labels.push(...Array.from(node.labels ?? [], label => label.textContent ?? ""));
-                        const isRequester = /(?:^|[-_])requester(?:$|[-_])/.test(testId) || labels.some(label => /^(?:requester|sender)(?:\s*[:*])?$/i.test(normalize(label)));
-                        const value = node instanceof HTMLInputElement ? node.value : node.innerText;
-                        return isRequester && Boolean(normalize(value ?? "")) && !/^(?:requester|sender)(?:\s*[:*])?$/i.test(normalize(value));
+                        const isRequester = /(?:^|[-_])requester(?:$|[-_])/.test(testId) || labels.some(label => /^(?:requester|sender)(?:\s*[:*])?$/i.test(label.trim().replace(/\s+/g, " ")));
+                        const rawValue = node instanceof HTMLInputElement ? node.value : node.innerText;
+                        const normValue = (rawValue ?? "").trim().replace(/\s+/g, " ");
+                        return isRequester && Boolean(normValue) && !/^(?:requester|sender)(?:\s*[:*])?$/i.test(normValue);
                     });
                     const requesterBox = requesterLink ?? emailMatch ?? requesterField;
-                    const outline = (node: HTMLElement | undefined, kind: string) => {
-                        if (!node) return;
-                        const bounds = renderedBounds(node);
+                    const targets: Array<{ entry: { node: HTMLElement; bounds: DOMRect } | undefined; kind: string }> = [
+                        { entry: ticketBox, kind: "ticket" },
+                        { entry: requesterBox, kind: "requester" },
+                    ];
+                    for (const item of targets) {
+                        if (!item.entry) continue;
+                        const bounds = item.entry.bounds;
                         const box = root.createElement("div");
-                        box.setAttribute(marker, kind);
+                        box.setAttribute(marker, item.kind);
                         box.setAttribute("aria-hidden", "true");
                         Object.assign(box.style, { position: "fixed", pointerEvents: "none", zIndex: "2147483647", margin: "0",
                             left: `${bounds.left}px`, top: `${bounds.top}px`, width: `${bounds.width}px`, height: `${bounds.height}px` });
                         root.body.append(box);
-                    };
-                    outline(ticketBox, "ticket");
-                    outline(requesterBox, "requester");
+                    }
                     return [...(ticketBox ? [] : ["ticket ID"]), ...(requesterBox ? [] : ["requester"])];
                 }, { ticket, marker }, { timeout: remaining() });
                 if (!missingHighlights.length || Date.now() >= highlightDeadline) break;
@@ -234,41 +254,43 @@ export async function capturePage(page: Page, timeout: number, sensitiveValues: 
     const target = page.locator(`[${targetAttribute}]`);
     try {
         const found = await page.locator(":root").evaluate((_root, { expectedText, targetAttribute, revealAttribute, maskAttribute, revealTarget, ticketId, allowedTicketValues }) => {
-            const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
-            const textOf = (node: HTMLElement) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : node.innerText;
             const safeMain = 'main, [role="main"]';
             const heading = 'h1, h2, h3, [role="heading"]';
             const editor = 'input[type="text"], input:not([type]), textarea';
             const privateRegion = 'input, textarea, select, [contenteditable], iframe, canvas, video, object, embed, img, table, [role="grid"], [role="dialog"], [data-sensitive], [data-qa-sensitive]';
             const privateContainer = 'table, [role="grid"], [role="dialog"], [data-sensitive], [data-qa-sensitive]';
-            const visible = (node: HTMLElement) => {
-                const bounds = node.getBoundingClientRect();
-                return bounds.width > 0 && bounds.height > 0 && getComputedStyle(node).visibility === "visible";
-            };
-            const reveal = (node: HTMLElement) => {
-                const channels = getComputedStyle(node).color.match(/\d+/g)?.slice(0, 3).map(Number);
-                const bright = channels?.length === 3 && (channels[0]! * 0.299 + channels[1]! * 0.587 + channels[2]! * 0.114) > 150;
-                node.setAttribute(revealAttribute, bright ? "light" : "dark");
-            };
             const roots: (Document | ShadowRoot)[] = [document];
             const nodes: HTMLElement[] = [];
+            const visibleNodes = new Set<HTMLElement>();
             for (const root of roots) {
                 for (const node of root.querySelectorAll("*")) {
                     if (node.shadowRoot) roots.push(node.shadowRoot);
-                    if (node instanceof HTMLElement) nodes.push(node);
+                    if (node instanceof HTMLElement) {
+                        nodes.push(node);
+                        const bounds = node.getBoundingClientRect();
+                        if (bounds.width > 0 && bounds.height > 0 && getComputedStyle(node).visibility === "visible") {
+                            visibleNodes.add(node);
+                        }
+                    }
                 }
             }
-            const exact = expectedText ? nodes.filter(node =>
-                (node.childElementCount === 0 || node.matches(heading) || node.matches(editor)) && !node.closest(privateContainer) &&
-                !node.matches("html, body, script, style, template, noscript") && visible(node) && normalize(textOf(node) ?? "") === normalize(expectedText),
-            ) : [];
+            const normalizedExpected = expectedText ? expectedText.trim().replace(/\s+/g, " ") : "";
+            const exact = expectedText ? nodes.filter(node => {
+                if (!((node.childElementCount === 0 || node.matches(heading) || node.matches(editor)) && !node.closest(privateContainer) &&
+                    !node.matches("html, body, script, style, template, noscript") && visibleNodes.has(node))) {
+                    return false;
+                }
+                const rawText = node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.value : node.innerText;
+                return (rawText ?? "").trim().replace(/\s+/g, " ") === normalizedExpected;
+            }) : [];
             const selected = exact.find(node => node.matches(heading) && node.closest(safeMain))
                 ?? exact.find(node => node.matches(editor) && node.closest(safeMain))
                 ?? exact.find(node => node.matches(heading)) ?? exact.find(node => node.matches(editor))
                 ?? exact.find(node => node.closest(safeMain)) ?? exact[0];
+            const toReveal: HTMLElement[] = [];
             if (selected) {
                 selected.setAttribute(targetAttribute, "");
-                if (revealTarget) reveal(selected);
+                if (revealTarget) toReveal.push(selected);
                 else selected.setAttribute(maskAttribute, "");
             }
 
@@ -276,17 +298,23 @@ export async function capturePage(page: Page, timeout: number, sensitiveValues: 
             const safeLabels = new Set(["ticket", "requester", "assignee", "group", "brand", "priority", "status", "type", "tags", "subject", "ticket status", "ticket type", "ticket id", "ticket fields", "public reply", "internal note"]);
             const ticketLabels = ticketId ? new Set([`#${ticketId}`, `# ${ticketId}`, `ticket #${ticketId}`, `ticket # ${ticketId}`, `ticket ${ticketId}`]) : new Set<string>();
             for (const node of nodes) {
-                if (node === selected || node.childElementCount !== 0 || !visible(node) || node.matches(privateRegion) || node.closest(privateContainer)) continue;
-                const text = normalize(node.innerText ?? "");
+                if (node === selected || node.childElementCount !== 0 || !visibleNodes.has(node) || node.matches(privateRegion) || node.closest(privateContainer)) continue;
+                const text = (node.innerText ?? "").trim().replace(/\s+/g, " ");
                 const lower = text.toLowerCase();
                 if ((node.closest('nav, [role="navigation"]') && safeChrome.has(text)) ||
                     (ticketId && (ticketLabels.has(lower) || safeLabels.has(lower) || allowedTicketValues.includes(lower)))) {
-                    reveal(node);
+                    toReveal.push(node);
                 }
             }
 
+            for (const node of toReveal) {
+                const channels = getComputedStyle(node).color.match(/\d+/g)?.slice(0, 3).map(Number);
+                const bright = channels?.length === 3 && (channels[0]! * 0.299 + channels[1]! * 0.587 + channels[2]! * 0.114) > 150;
+                node.setAttribute(revealAttribute, bright ? "light" : "dark");
+            }
+
             for (const node of nodes) {
-                if (node === selected || node.contains(selected ?? null) || !visible(node)) continue;
+                if (node === selected || node.contains(selected ?? null) || !visibleNodes.has(node)) continue;
                 if (node.matches(privateRegion)) {
                     node.setAttribute(maskAttribute, "");
                 } else if (!node.closest(`[${revealAttribute}]`) && !node.querySelector(`[${revealAttribute}]`) &&

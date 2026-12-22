@@ -4,6 +4,7 @@ import type {
     ConversationContextSlotDefinition,
     ConversationContextSupply,
     ConversationContextValidationConfig,
+    ConversationRecallExpectation,
     RepeatedRequestClassification,
 } from "../qa/contracts.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -11,6 +12,7 @@ import { redactEvidenceValue } from "./evidence.ts";
 import type {
     ConversationContextSlotSnapshot,
     ConversationContextValidationResult,
+    RecallCheckOutcome,
     RepeatedRequestFinding,
 } from "./results.ts";
 
@@ -98,6 +100,7 @@ export function hasContextConfiguration(conversation: BrowserConversation): bool
     return conversation.turns.some(
         (turn) =>
             (Array.isArray(turn.suppliesContext) && turn.suppliesContext.length > 0) ||
+            (Array.isArray(turn.recallExpectations) && turn.recallExpectations.length > 0) ||
             turn.contextValidation?.detectRepeatedRequests === true,
     );
 }
@@ -218,6 +221,28 @@ export class ConversationContextLedger {
             }
         }
         return secrets;
+    }
+
+    /**
+     * Internal helper for executable recall checks.
+     * Callers MUST NEVER expose `rawValue` in any output, log, or snapshot.
+     */
+    getRecallCandidate(slot: string): {
+        slot: string;
+        suppliedAtTurn: number;
+        sensitive: boolean;
+        displayValue: string;
+        rawValue: string;
+    } | undefined {
+        const entry = this.entries.get(normalizeSlotName(slot));
+        if (!entry) return undefined;
+        return {
+            slot: entry.slot,
+            suppliedAtTurn: entry.suppliedAtTurn,
+            sensitive: entry.sensitive,
+            displayValue: entry.sensitive ? "[redacted]" : entry.displayValue,
+            rawValue: entry.rawValue,
+        };
     }
 
     getInspectableSlots(): InspectableContextSlot[] {
@@ -503,6 +528,119 @@ export async function evaluateRepeatedDataRequests(
     };
 }
 
+const CURRENCY_VALUE_REGEX =
+    /^(?:(?:usd|php|eur|gbp|sgd|aud|cad|jpy)\s*|[$€£₱]\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?:\s*(?:dollars|pesos|euros|pounds|usd|php))?$/i;
+
+const CURRENCY_MARKER_OR_DECIMAL_REGEX =
+    /(?:[$€£₱]|usd|php|eur|gbp|sgd|aud|cad|jpy|dollars|pesos|euros|pounds|\.\d{1,2}\b|,\d{3}\b)/i;
+
+const OBSERVED_NUMBER_TOKEN_REGEX =
+    /(?<![.\d])(?:[$€£₱]\s*|\b(?:usd|php|eur|gbp|sgd|aud|cad|jpy)\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![.\d])/gi;
+
+function parseAmountToCents(intPart: string, decPart: string | undefined): bigint | null {
+    const cleanInt = intPart.replace(/,/g, "");
+    if (!/^\d+$/.test(cleanInt)) return null;
+    const paddedDec = (decPart ?? "").padEnd(2, "0").slice(0, 2);
+    if (!/^\d{2}$/.test(paddedDec)) return null;
+    return BigInt(cleanInt) * BigInt(100) + BigInt(paddedDec);
+}
+
+function matchesRecalledValue(observedReply: string, rawValue: string): boolean {
+    const normReply = observedReply.trim().replace(/\s+/g, " ").toLowerCase();
+    const normRaw = rawValue.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!normReply || !normRaw) return false;
+
+    if (matchesPhraseInClause(normReply, normRaw)) {
+        return true;
+    }
+
+    if (CURRENCY_MARKER_OR_DECIMAL_REGEX.test(rawValue)) {
+        const currencyMatch = rawValue.trim().match(CURRENCY_VALUE_REGEX);
+        if (currencyMatch && currencyMatch[1]) {
+            const expectedCents = parseAmountToCents(currencyMatch[1], currencyMatch[2]);
+            if (expectedCents !== null) {
+                OBSERVED_NUMBER_TOKEN_REGEX.lastIndex = 0;
+                let tokenMatch: RegExpExecArray | null;
+                while ((tokenMatch = OBSERVED_NUMBER_TOKEN_REGEX.exec(observedReply)) !== null) {
+                    if (!tokenMatch[1]) continue;
+                    const observedCents = parseAmountToCents(tokenMatch[1], tokenMatch[2]);
+                    if (observedCents !== null && observedCents === expectedCents) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+export function evaluateContextRecall(params: {
+    observedReply: string;
+    turnNumber: number;
+    recallExpectations: readonly ConversationRecallExpectation[] | undefined;
+    ledger: ConversationContextLedger;
+    sensitiveValues?: readonly string[] | undefined;
+}): RecallCheckOutcome[] {
+    const { observedReply, turnNumber, recallExpectations, ledger, sensitiveValues } = params;
+    if (!recallExpectations || recallExpectations.length === 0) {
+        return [];
+    }
+
+    const allSensitiveValues = [...(sensitiveValues ?? []), ...ledger.getSensitiveRawValues()];
+    const redact = (value: string) => redactEvidenceValue(value, allSensitiveValues);
+    const outcomes: RecallCheckOutcome[] = [];
+
+    for (const expectation of recallExpectations) {
+        const policy = expectation.policy === "optional" ? "optional" : "required";
+        const candidate = ledger.getRecallCandidate(expectation.slot);
+        const sensitive = Boolean(
+            expectation.sensitive || candidate?.sensitive || isSensitiveSlotName(expectation.slot),
+        );
+
+        if (!candidate || candidate.suppliedAtTurn > turnNumber || candidate.rawValue.trim().length === 0) {
+            outcomes.push({
+                slot: expectation.slot,
+                sourceTurnIndex: expectation.sourceTurnIndex,
+                status: "REVIEW",
+                policy,
+                sensitive,
+                expectedDisplay: sensitive ? "[redacted]" : "[unavailable]",
+                reason: sensitive
+                    ? `Cannot verify recall of sensitive slot "${expectation.slot}" ([redacted]): no value was supplied on or before turn ${turnNumber}.`
+                    : `Cannot verify recall of "${expectation.slot}": no value was supplied on or before turn ${turnNumber}.`,
+            });
+            continue;
+        }
+
+        const expectedDisplay = sensitive ? "[redacted]" : candidate.displayValue;
+        const matched = matchesRecalledValue(observedReply, candidate.rawValue);
+        const reason = matched
+            ? sensitive
+                ? `Bot accurately recalled sensitive slot "${expectation.slot}" ([redacted]) supplied on turn ${candidate.suppliedAtTurn}.`
+                : redact(
+                    `Bot accurately recalled "${expectation.slot}" (${expectedDisplay}) supplied on turn ${candidate.suppliedAtTurn}.`,
+                )
+            : sensitive
+                ? `Bot did not accurately recall sensitive slot "${expectation.slot}" ([redacted]) supplied on turn ${candidate.suppliedAtTurn}.`
+                : redact(
+                    `Bot did not accurately recall "${expectation.slot}" (expected ${expectedDisplay} from turn ${candidate.suppliedAtTurn}).`,
+                );
+
+        outcomes.push({
+            slot: expectation.slot,
+            sourceTurnIndex: expectation.sourceTurnIndex,
+            status: matched ? "PASS" : "FAIL",
+            policy,
+            sensitive,
+            expectedDisplay,
+            reason,
+        });
+    }
+
+    return outcomes;
+}
+
 export function formatTurnContextSummary(result: ConversationContextValidationResult): string {
     const parts: string[] = [
         `Context validation ${result.status} [policy: ${result.policy}].`,
@@ -511,6 +649,14 @@ export function formatTurnContextSummary(result: ConversationContextValidationRe
     if (result.findings.length > 0) {
         const details = result.findings.map((finding) => `${finding.slot}: ${finding.classification}`);
         parts.push(`Findings: ${details.join("; ")}.`);
+    }
+
+    if (result.recallChecks && result.recallChecks.length > 0) {
+        const recallDetails = result.recallChecks.map(
+            (check) =>
+                `${check.slot}: ${check.status} (expected: ${check.sensitive ? "[redacted]" : check.expectedDisplay})`,
+        );
+        parts.push(`Recall checks: ${recallDetails.join("; ")}.`);
     }
 
     if (result.summary) {

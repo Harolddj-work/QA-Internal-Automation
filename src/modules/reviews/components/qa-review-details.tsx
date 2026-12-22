@@ -56,6 +56,14 @@ import {
   type FailureEvidence,
 } from "@/modules/automation/services/failure-evidence";
 import {
+  summarizeAttemptValidationCategories,
+  validationStatusBadgeClass,
+} from "@/modules/automation/services/turn-validation-view";
+import type {
+  ConversationExecutionTrace,
+  ConversationTurnResult,
+} from "../../../../apps/worker/src/execution/results";
+import {
   QaCertificateDocument,
   waitForCertificateImages,
 } from "@/modules/reviews/components/qa-certificate-document";
@@ -136,6 +144,7 @@ export function QaReviewDetails({
   events = [],
   failureClassifications = {},
   failureEvidenceByKey = {},
+  conversationEvidenceByKey = {},
   review,
   isSubmitter = false,
   canClaim,
@@ -150,6 +159,13 @@ export function QaReviewDetails({
   events?: QaProjectReviewEvent[];
   failureClassifications?: Record<string, string>;
   failureEvidenceByKey?: Record<string, FailureEvidence>;
+  conversationEvidenceByKey?: Record<
+    string,
+    {
+      turns?: ConversationTurnResult[];
+      conversationTrace?: ConversationExecutionTrace;
+    }
+  >;
   review: QaReview;
   isSubmitter?: boolean;
   canClaim: boolean;
@@ -916,6 +932,18 @@ export function QaReviewDetails({
                   {review.snapshot.map((row) => {
                     const badgeStatus = snapshotStatusToBadge(row.status);
                     const exceptionNote = review.exceptions[row.caseId];
+                    const conversationEvidence =
+                      !certified && row.runId
+                        ? conversationEvidenceByKey[`${row.runId}:${row.caseId}`]
+                        : undefined;
+                    const validationCategories =
+                      conversationEvidence?.turns &&
+                      conversationEvidence.turns.length > 0
+                        ? summarizeAttemptValidationCategories(
+                            conversationEvidence.turns,
+                            conversationEvidence.conversationTrace,
+                          )
+                        : null;
                     return (
                       <TableRow key={row.caseId}>
                         <TableCell className="whitespace-nowrap font-semibold text-[var(--text-primary)]">
@@ -960,6 +988,26 @@ export function QaReviewDetails({
                               No run evidence
                             </span>
                           )}
+                          {validationCategories ? (
+                            <div
+                              className="flex flex-wrap items-center gap-1"
+                              aria-label={`${row.key} validation categories`}
+                            >
+                              {validationCategories.map((cat) => (
+                                <Badge
+                                  key={cat.key}
+                                  variant="muted"
+                                  className={cn(
+                                    "px-1.5 py-0 text-[10px]",
+                                    validationStatusBadgeClass(cat.status),
+                                  )}
+                                  title={`${cat.label}: ${cat.status}`}
+                                >
+                                  {cat.label}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : null}
                           {exceptionNote ? (
                             <p className="whitespace-pre-wrap break-words rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/30 px-2.5 py-1.5 text-xs text-[var(--text-secondary)]">
                               {exceptionNote}

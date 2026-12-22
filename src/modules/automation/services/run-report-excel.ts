@@ -1,9 +1,13 @@
 import ExcelJS from "exceljs";
 import {
-  conversationTurnLabels,
   outcomeLabels,
   outcomeStatuses,
 } from "../../../../apps/worker/src/qa/contracts.ts";
+import {
+  writeConversationTurnLogSheet,
+  type ConversationTurnLogEntry,
+} from "../../../../apps/worker/src/excel-update/conversation-log.ts";
+import type { ConversationExecutionTrace } from "../../../../apps/worker/src/execution/results.ts";
 import { emptyComparisonMessage } from "./run-comparison.ts";
 import {
   formatReportDuration,
@@ -463,32 +467,23 @@ export async function buildRunReportExcelBuffer(
     }
   }
 
-  if (report.cases.some((item) => item.attempts.some((attempt) => attempt.turns?.length))) {
-    const sheet = workbook.addWorksheet(RUN_REPORT_SHEET_NAMES.turns);
-    const widths = [18, 10, 8, 32, 38, 38, 14, 10, 23, 52];
-    sheet.columns = widths.map((width) => ({ width }));
-    sheet.views = [{ state: "frozen", ySplit: 1 }];
-    addWrappedRow(sheet, ["Test Case ID", "Attempt", "Turn", "Input", "Expected", "Actual", "Method", "Score", "Check result", "Explanation"], widths, {
-      bold: true, fill: HEADER_FILL, fontColor: "FFFFFFFF",
-    });
-    for (const item of report.cases) {
-      for (const attempt of item.attempts) {
-        for (const turn of attempt.turns ?? []) {
-          addWrappedRow(sheet, [
-            item.key,
-            attempt.attempt,
-            turn.number,
-            turn.input,
-            turn.expected.join("\n"),
-            turn.actual ?? "No reply captured",
-            turn.method,
-            turn.score !== undefined ? `${turn.score}%` : "—",
-            conversationTurnLabels[turn.status],
-            turn.explanation,
-          ], widths);
-        }
+  const turnEntries: ConversationTurnLogEntry[] = [];
+  for (const item of report.cases) {
+    for (const attempt of item.attempts) {
+      const trace = (attempt as { conversationTrace?: ConversationExecutionTrace | undefined })
+        .conversationTrace;
+      for (const turn of attempt.turns ?? []) {
+        turnEntries.push({
+          testCaseId: item.key,
+          attempt: attempt.attempt,
+          turn,
+          trace,
+        });
       }
     }
+  }
+  if (turnEntries.length > 0) {
+    writeConversationTurnLogSheet(workbook, RUN_REPORT_SHEET_NAMES.turns, turnEntries);
   }
 
   if (report.comparison) {

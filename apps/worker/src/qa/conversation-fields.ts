@@ -14,6 +14,8 @@ export function hasStructuredTurnMetadata(turns: readonly ConversationTurn[] | u
         || turn.branchAmbiguityPolicy !== undefined
         || Boolean(turn.suppliesContext?.length)
         || turn.contextValidation !== undefined
+        || Boolean(turn.recallExpectations?.length)
+        || turn.intentAlignment !== undefined
         || Boolean(turn.behaviorChecks?.length)
     )));
 }
@@ -39,6 +41,8 @@ function mergeStructuredTurnMetadata(existing: ConversationTurn, next: Conversat
     const branchAmbiguityPolicy = next.branchAmbiguityPolicy ?? existing.branchAmbiguityPolicy;
     const suppliesContext = next.suppliesContext ?? existing.suppliesContext;
     const contextValidation = next.contextValidation ?? existing.contextValidation;
+    const recallExpectations = next.recallExpectations ?? existing.recallExpectations;
+    const intentAlignment = next.intentAlignment ?? existing.intentAlignment;
     const behaviorChecks = next.behaviorChecks ?? existing.behaviorChecks;
     return {
         ...next,
@@ -49,6 +53,8 @@ function mergeStructuredTurnMetadata(existing: ConversationTurn, next: Conversat
         ...(branchAmbiguityPolicy !== undefined ? { branchAmbiguityPolicy } : {}),
         ...(suppliesContext?.length ? { suppliesContext } : {}),
         ...(contextValidation !== undefined ? { contextValidation } : {}),
+        ...(recallExpectations?.length ? { recallExpectations } : {}),
+        ...(intentAlignment !== undefined ? { intentAlignment } : {}),
         ...(behaviorChecks?.length ? { behaviorChecks } : {}),
     };
 }

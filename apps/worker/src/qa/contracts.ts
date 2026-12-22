@@ -217,6 +217,70 @@ export interface BehaviorCheckConfig {
     useSemantic?: boolean | undefined;
 }
 
+export const intentAlignmentDecisions = [
+    "aligned",
+    "misaligned",
+    "uncertain",
+    "not_applicable",
+    "unavailable",
+] as const;
+export type IntentAlignmentDecision = typeof intentAlignmentDecisions[number];
+
+export const intentAlignmentEvidenceSources = [
+    "explicit_config",
+    "auto_derived",
+    "reused_semantic",
+    "ai_intent_evaluator",
+    "deterministic_rule",
+] as const;
+export type IntentAlignmentEvidenceSource = typeof intentAlignmentEvidenceSources[number];
+
+export type IntentAlignmentThresholdPolicy =
+    | "reporting_only_pending_aiv06_calibration"
+    | "approved_thresholds_enforced";
+
+export interface IntentAlignmentThresholds {
+    alignedMin: number;
+    misalignedMax: number;
+}
+
+export interface IntentAlignmentConfig {
+    enabled?: boolean | undefined;
+    expectedIntent?: string | undefined;
+    intentSource?: "explicit_config" | "auto_derived" | undefined;
+    applicable?: boolean | undefined;
+    notApplicableReason?: string | undefined;
+    thresholdPolicy?: IntentAlignmentThresholdPolicy | undefined;
+    approvedThresholds?: IntentAlignmentThresholds | undefined;
+}
+
+export interface IntentAlignmentResult {
+    expectedIntent: string | null;
+    intentSource?: "explicit_config" | "auto_derived" | undefined;
+    /** Independent 0..100 AI-assessed intent alignment score (NOT native NLU confidence or calibrated probability). */
+    score?: number | undefined;
+    decision: IntentAlignmentDecision;
+    explanation: string;
+    evidenceSource: IntentAlignmentEvidenceSource;
+    evaluatorVersion: string;
+    model?: string | undefined;
+    promptVersion?: string | undefined;
+    available: boolean;
+    reusedSemanticEvaluation: boolean;
+    thresholdPolicy: IntentAlignmentThresholdPolicy;
+    approvedThresholds?: IntentAlignmentThresholds | undefined;
+    /** Always false under reporting_only_pending_aiv06_calibration; never overrides definitive failures. */
+    controlsVerdict: boolean;
+}
+
+export interface ConversationRecallExpectation {
+    slot: string;
+    sourceTurnIndex: number;
+    policy?: ContextValidationPolicy | undefined;
+    sensitive?: boolean | undefined;
+    reason?: string | undefined;
+}
+
 export interface ConversationTurn {
     /** Optional stable identifier used for branching and non-positional config preservation. */
     id?: string | undefined;
@@ -237,6 +301,10 @@ export interface ConversationTurn {
     suppliesContext?: ConversationContextSupply[] | undefined;
     /** Optional AIV-04 per-turn override for repeated-data-request detection. */
     contextValidation?: ConversationContextValidationConfig | undefined;
+    /** Optional AUTO-1B executable context recall expectations evaluated against this turn's reply. */
+    recallExpectations?: ConversationRecallExpectation[] | undefined;
+    /** Optional AUTO-1E independent customer intent alignment configuration. */
+    intentAlignment?: IntentAlignmentConfig | undefined;
     /** Optional AIV-05 per-turn behavioral & policy validation checks. */
     behaviorChecks?: BehaviorCheckConfig[] | undefined;
 }
@@ -263,10 +331,171 @@ export interface BrowserConversation {
     multiBubbleSettleMs?: number | undefined;
     /** Optional AIV-05 conversation-level behavioral & policy validation checks. */
     behaviorChecks?: BehaviorCheckConfig[] | undefined;
+    /** Optional AUTO-1A list of optional behavior checks explicitly disabled by QA (cannot disable mandatory empty_response safeguard). */
+    disabledAutoBehaviorChecks?: BehaviorCheckType[] | undefined;
+}
+
+export const automationReadinessStatuses = [
+    "auto_ready",
+    "auto_ready_with_warnings",
+    "needs_human_input",
+    "unsupported_or_unavailable",
+    "invalid",
+] as const;
+export type AutomationReadinessStatus = typeof automationReadinessStatuses[number];
+
+export const configProvenanceSources = [
+    "system_safeguard",
+    "manual_override",
+    "explicit_workbook",
+    "project_policy",
+    "auto_derived",
+    "ai_assisted",
+] as const;
+export type ConfigProvenanceSource = typeof configProvenanceSources[number];
+
+export interface ConfigFieldOrigin {
+    field: string;
+    source: ConfigProvenanceSource;
+    summary: string;
+    explicitDisabled?: boolean | undefined;
+}
+
+export interface CaseAnalysisRequirement {
+    code: string;
+    field: string;
+    message: string;
+    severity: "blocking" | "warning" | "info";
+    requiredEvidence?: boolean | undefined;
+}
+
+export interface ExtractedCustomerDetail {
+    slot: string;
+    displayValue: string;
+    sourceTurnIndex: number;
+    sourceTurnId?: string | undefined;
+    sensitive: boolean;
+    recallExpected: boolean;
+    aliases: string[];
+}
+
+export interface DerivedRecallAssertion {
+    slot: string;
+    sourceTurnIndex: number;
+    targetTurnIndex: number;
+    expectedDisplayValue: string;
+    sensitive: boolean;
+    reason: string;
+}
+
+export interface ProjectQaPolicy {
+    policyVersion?: string | undefined;
+    businessHoursSchedule?: BusinessHoursScheduleConfig | undefined;
+    permittedLanguages?: string[] | undefined;
+    allowMixedLanguage?: boolean | undefined;
+    toneRubric?: string | undefined;
+    prohibitedTonePatterns?: string[] | undefined;
+    handoverMode?: HandoverExpectationMode | undefined;
+    availableNluSources?: readonly string[] | undefined;
+    handoverEvidenceAvailable?: boolean | undefined;
+}
+
+export interface CaseAnalysisSummary {
+    analyzerVersion: string;
+    mode: "deterministic" | "hybrid";
+    readiness: AutomationReadinessStatus;
+    provenance: ConfigFieldOrigin[];
+    extractedCustomerDetails: ExtractedCustomerDetail[];
+    derivedRecallAssertions: DerivedRecallAssertion[];
+    derivedBehaviorCheckTypes: BehaviorCheckType[];
+    effectiveConversation?: BrowserConversation | undefined;
+    warnings: string[];
+    missingRequirements: CaseAnalysisRequirement[];
+    requiredUnavailableChecks: string[];
+    optionalUnavailableChecks: string[];
+    manualOverridePreserved: boolean;
+    /** Uncalibrated 0..100 confidence in interpreting case requirements (never native NLU or similarity). */
+    analysisConfidence?: number | undefined;
+    aiModel?: string | undefined;
+    promptVersion?: string | undefined;
+    cacheKey?: string | undefined;
+    cacheHit?: boolean | undefined;
+    aiFallbackReason?: string | undefined;
+    policyVersion?: string | undefined;
+    policyHash?: string | undefined;
+}
+
+export interface EffectiveRunConfigSnapshot {
+    snapshotVersion: 1;
+    caseVersion: number;
+    capturedAt: string;
+    analyzerVersion: string;
+    mode: "deterministic" | "hybrid";
+    readiness: AutomationReadinessStatus;
+    configSource: ConfigProvenanceSource;
+    provenance: ConfigFieldOrigin[];
+    effectiveConversation?: BrowserConversation | undefined;
+    policyVersion?: string | undefined;
+    policyHash?: string | undefined;
+    aiModel?: string | undefined;
+    promptVersion?: string | undefined;
+    intentAlignmentEvaluatorVersion?: string | undefined;
+    intentAlignmentPromptVersion?: string | undefined;
+    intentAlignmentThresholdPolicy?: IntentAlignmentThresholdPolicy | undefined;
+    approvedIntentThresholds?: IntentAlignmentThresholds | undefined;
+    analysisConfidence?: number | undefined;
+    requiredUnavailableChecks: string[];
+    optionalUnavailableChecks: string[];
+    warnings: string[];
+    missingRequirements: CaseAnalysisRequirement[];
+    reproducibilityNote: string;
 }
 export const outcomeStatuses = ["PASS", "FAIL", "FLAKY", "ERROR", "SKIPPED", "BLOCKED"] as const;
 export type OutcomeStatus = typeof outcomeStatuses[number];
 export const failureCategories = ["Product", "Test", "Automation", "Environment", "Data", "AI Variance"] as const;
+export type FailureCategory = typeof failureCategories[number];
+export const failureClassificationSources = [
+    "auto_deterministic",
+    "auto_ai_assisted",
+    "manual_override",
+    "historical",
+] as const;
+export type FailureClassificationSource = typeof failureClassificationSources[number];
+
+export interface AttemptFailureClassification {
+    attempt: number;
+    category: FailureCategory | "Unclassified";
+    source: "auto_deterministic" | "auto_ai_assisted";
+    reason: string;
+    evidenceRefs: string[];
+}
+
+export interface AutoFailureClassification {
+    category: FailureCategory | "Unclassified";
+    source: "auto_deterministic" | "auto_ai_assisted";
+    reason: string;
+    evidenceRefs: string[];
+    classifierVersion: string;
+    classifiedAt: string;
+    aiModel?: string | undefined;
+    promptVersion?: string | undefined;
+    /** Uncalibrated 0..100 AI confidence (only when source === "auto_ai_assisted"; never a calibrated probability). */
+    aiConfidence?: number | undefined;
+    aiFallbackReason?: string | undefined;
+    attemptClassifications?: AttemptFailureClassification[] | undefined;
+    selectionRule?: string | undefined;
+}
+
+export interface FailureClassificationOverrideRecord {
+    effectiveCategory: FailureCategory;
+    originalCategory: FailureCategory | "Unclassified";
+    source: FailureClassificationSource;
+    reason: string;
+    actorId: string;
+    actorEmail?: string | undefined;
+    updatedAt: string;
+    action: "override" | "reset";
+}
 export const qaRoles = ["qa", "qa_senior", "qa_manager"] as const;
 export type QaRole = typeof qaRoles[number];
 export const qaRoleLabels: Record<QaRole, string> = { qa: "QA", qa_senior: "QA Senior", qa_manager: "QA Manager" };
@@ -369,6 +598,8 @@ export interface QaCaseSnapshot {
     key: string;
     version: number;
     content: QaCaseContent;
+    /** Optional immutable AUTO-1B effective configuration snapshot captured at enqueue/run start. */
+    effectiveConfigSnapshot?: EffectiveRunConfigSnapshot | undefined;
 }
 
 export function qaOutcome(row: { status: string; disposition: string; attempts?: readonly { runtime: Record<string, unknown> }[] }): OutcomeStatus {

@@ -13,8 +13,19 @@ import { alreadyPassed, blocked, indexBySource, sourceKey, type CaseResult } fro
 import { evaluateEvidenceCoverage, redactEvidenceValue, resolveTargetMetadata } from "../execution/evidence.ts";
 import { screenshotMaskCategories } from "../execution/screenshots.js";
 import { writeWorkflowProgress } from "./progress.js";
-import { outcomeLabels, qaOutcome, type HandoverPlatformEvidence, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
+import {
+    outcomeLabels,
+    qaOutcome,
+    type EffectiveRunConfigSnapshot,
+    type HandoverPlatformEvidence,
+    type NluCaptureSourceConfig,
+    type ProjectQaPolicy,
+    type QaCaseContent,
+} from "../qa/contracts.ts";
+import { analyzeConversationCase, resolveAvailableNluSourcesForUrl } from "../qa/case-analyzer.ts";
+import { classifyCaseFailureDeterministically } from "../qa/failure-classifier.ts";
 import { resolveBrowserConversation } from "../qa/conversation-fields.ts";
+import type { IntentAlignmentEvaluator } from "../qa/intent-alignment.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
 import type { EnvironmentLogin } from "../qa/project-environment.ts";
 const ReportSchema = z.object({ contractVersion: z.literal(4), sourceFile: z.string().nullable().optional(), sourceProcessedAt: z.string().nullable().optional(), cases: z.array(z.object({ sourceSheet: z.string().min(1), sourceRow: z.number().int().positive(), testCaseId: z.string().min(1), status: z.enum(["READY", "NEEDS_CLARIFICATION", "UNSUPPORTED", "INVALID", "CONVERSION_ERROR"]), issues: z.array(z.string()).optional(), clarificationQuestions: z.array(z.string()).optional() })) });
@@ -131,7 +142,21 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         totalCases: prepared.cases.length,
     });
     const evidenceCoverage = evaluateEvidenceCoverage(results);
-    await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), environment: runMetadata, evidenceCoverage, counts, alreadyPassed: results.filter(c => c.disposition === "ALREADY_PASSED").length, cases: results });
+    const classifiableOutcomes = new Set(["FAIL", "ERROR", "FLAKY", "BLOCKED"]);
+    const classifiedResults: CaseResult[] = results.map(row => {
+        if (row.autoFailureClassification || !classifiableOutcomes.has(qaOutcome(row))) {
+            return row;
+        }
+        try {
+            const autoFailureClassification = classifyCaseFailureDeterministically(row, {
+                sensitiveValues: evidenceSecrets,
+            });
+            return autoFailureClassification ? { ...row, autoFailureClassification } : row;
+        } catch {
+            return row;
+        }
+    });
+    await writeJson(resultPath, { version: 1, contract: "qa-execution-results-v1", sourceSha256, generatedAt: new Date().toISOString(), environment: runMetadata, evidenceCoverage, counts, alreadyPassed: classifiedResults.filter(c => c.disposition === "ALREADY_PASSED").length, cases: classifiedResults });
     applyResults(
         prepared,
         results,
@@ -187,7 +212,10 @@ export interface WorkflowInput {
     env?: NodeJS.ProcessEnv;
     validation?: {
         caseValidation: ReadonlyMap<string, QaCaseContent>;
+        caseSnapshots?: ReadonlyMap<string, EffectiveRunConfigSnapshot> | undefined;
+        projectPolicy?: ProjectQaPolicy | undefined;
         semantic?: SemanticEvaluator;
+        intentAlignmentEvaluator?: IntentAlignmentEvaluator | undefined;
         nluCaptureSources?: readonly NluCaptureSourceConfig[] | undefined;
         now?: (() => Date) | undefined;
         handoverEvidence?: HandoverPlatformEvidence | undefined;
@@ -255,9 +283,34 @@ async function runPreparedWorkflow(
             for (const [id, content] of caseValidation) {
                 if (content.skipReason?.trim()) continue;
                 try {
+                    const frozen = validation.caseSnapshots?.get(id)?.effectiveConversation;
+                    if (frozen) {
+                        if (frozen.url.startsWith("{{BASE_URL}}")) {
+                            throw new Error("Select a project environment to resolve the Chat URL.");
+                        }
+                        caseValidation.set(id, { ...content, conversation: frozen });
+                        continue;
+                    }
                     const conversation = resolveBrowserConversation(content, env.QA_CHAT_SELECTORS_BY_ORIGIN);
-                    if (conversation?.url.startsWith("{{BASE_URL}}")) throw new Error("Select a project environment to resolve the Chat URL.");
-                    if (conversation) caseValidation.set(id, { ...content, conversation });
+                    if (conversation?.url.startsWith("{{BASE_URL}}")) {
+                        throw new Error("Select a project environment to resolve the Chat URL.");
+                    }
+                    if (conversation) {
+                        const analysis = analyzeConversationCase({
+                            content,
+                            conversation,
+                            projectPolicy: validation.projectPolicy,
+                            availableNluSources: resolveAvailableNluSourcesForUrl(
+                                conversation.url,
+                                env.QA_NLU_CAPTURE_SOURCES,
+                                validation.projectPolicy,
+                            ),
+                        });
+                        caseValidation.set(id, {
+                            ...content,
+                            conversation: analysis.effectiveConversation ?? conversation,
+                        });
+                    }
                 } catch (error) {
                     if (!(error instanceof Error)) throw error;
                     chatErrors.set(id, error.message);

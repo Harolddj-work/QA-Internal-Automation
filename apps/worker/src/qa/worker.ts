@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { outcomeStatuses, qaOutcome, type QaCaseSnapshot } from "./contracts.ts";
+import { outcomeStatuses, qaOutcome, type AutoFailureClassification, type EffectiveRunConfigSnapshot, type OutcomeStatus, type QaCaseSnapshot } from "./contracts.ts";
+import { rehydrateRuntimeSnapshotConversation } from "./case-analyzer.ts";
+import { classifyCaseFailureDeterministically } from "./failure-classifier.ts";
+import { redactEvidenceValue } from "../execution/evidence.ts";
+import { createIntentAlignmentEvaluator } from "./intent-alignment.ts";
 import { openResponse } from "./sealed-response.ts";
 import { createSemanticEvaluator } from "./semantic.ts";
 import { writeQaWorkbook } from "./workbook.ts";
@@ -33,6 +37,33 @@ interface Job {
 
 const bucket = "qa-workbench-results";
 const excelMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const classifiableOutcomes = new Set<OutcomeStatus>(["FAIL", "ERROR", "FLAKY", "BLOCKED"]);
+
+function scrubAutoFailureClassification(
+    classification: AutoFailureClassification,
+    scrub: (text: string) => string,
+): AutoFailureClassification {
+    return {
+        ...classification,
+        reason: scrub(classification.reason),
+        evidenceRefs: classification.evidenceRefs.map(ref => scrub(ref)),
+        ...(classification.aiFallbackReason !== undefined
+            ? { aiFallbackReason: scrub(classification.aiFallbackReason) }
+            : {}),
+        ...(classification.selectionRule !== undefined
+            ? { selectionRule: scrub(classification.selectionRule) }
+            : {}),
+        ...(classification.attemptClassifications !== undefined
+            ? {
+                attemptClassifications: classification.attemptClassifications.map(entry => ({
+                    ...entry,
+                    reason: scrub(entry.reason),
+                    evidenceRefs: entry.evidenceRefs.map(ref => scrub(ref)),
+                })),
+            }
+            : {}),
+    };
+}
 
 async function optionalJson<T>(filename: string): Promise<T | null> {
     try {
@@ -100,14 +131,37 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         process.env.QA_USAGE_PROJECT_ID = job.projectId;
         process.env.QA_USAGE_ACTIVITY = "Automation planning";
         const semantic = createSemanticEvaluator();
+        const intentAlignmentEvaluator = createIntentAlignmentEvaluator({ env: runtime });
+        const caseSnapshots = new Map<string, EffectiveRunConfigSnapshot>();
+        for (const item of selection) {
+            if (item.effectiveConfigSnapshot) {
+                const existingSnapshot = item.effectiveConfigSnapshot;
+                if (existingSnapshot.effectiveConversation) {
+                    const rehydratedConversation = rehydrateRuntimeSnapshotConversation(
+                        existingSnapshot.effectiveConversation,
+                        item.content,
+                        runtime.QA_CHAT_SELECTORS_BY_ORIGIN,
+                    );
+                    caseSnapshots.set(item.key, {
+                        ...existingSnapshot,
+                        effectiveConversation: rehydratedConversation,
+                    });
+                } else {
+                    caseSnapshots.set(item.key, existingSnapshot);
+                }
+            }
+        }
         stage = "execute the selected test cases";
         const output = await runWorkflow({
             original: source, outputDir: root,
             env: { ...runtime, QA_INTERACTION_DIR: interaction, QA_2FA_TIMEOUT_MS: "120000", QA_CAPTURE_OBSERVED_TEXT: "0" },
             validation: {
                 caseValidation: new Map(selection.map(item => [item.key, item.content])), signal: controller.signal,
+                ...(caseSnapshots.size > 0 ? { caseSnapshots } : {}),
                 ...(job.environment ? { managedEnvironment: true } : {}),
-                ...(semantic ? { semantic } : {}), ...(credentials.login ? { environmentLogin: credentials.login } : {}),
+                ...(semantic ? { semantic } : {}),
+                intentAlignmentEvaluator,
+                ...(credentials.login ? { environmentLogin: credentials.login } : {}),
             },
         });
         controller.signal.throwIfAborted();
@@ -118,17 +172,40 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
             evidenceCoverage?: unknown;
             cases: CaseResult[];
         };
+        const sensitiveValues = [
+            credentials.login?.password ?? "",
+            credentials.login?.username ?? "",
+            credentials.oauthToken ?? "",
+        ].filter((value): value is string => value.length > 0);
+        const scrub = (text: string) => redactEvidenceValue(text, sensitiveValues);
         const sourceByKey = new Map(job.selection.map(item => [item.key, item]));
         const cases = result.cases.map(row => {
             const item = sourceByKey.get(row.testCaseId);
             if (!item) throw new Error("Result has no case version.");
+            const outcome = qaOutcome(row);
             const failureEvidence = row.failureEvidence
                 ? { ...row.failureEvidence, runId: job.runId }
+                : undefined;
+            let rawAutoClassification: AutoFailureClassification | null =
+                row.autoFailureClassification ?? null;
+            if (!rawAutoClassification && classifiableOutcomes.has(outcome)) {
+                try {
+                    rawAutoClassification =
+                        classifyCaseFailureDeterministically(row, {
+                            sensitiveValues,
+                        }) ?? null;
+                } catch {
+                    rawAutoClassification = null;
+                }
+            }
+            const autoFailureClassification = rawAutoClassification
+                ? scrubAutoFailureClassification(rawAutoClassification, scrub)
                 : undefined;
             return {
                 ...row,
                 ...(failureEvidence ? { failureEvidence } : {}),
-                status: qaOutcome(row),
+                ...(autoFailureClassification ? { autoFailureClassification } : {}),
+                status: outcome,
                 caseId: item.caseId,
                 key: item.key,
                 version: item.version,

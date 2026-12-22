@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import ExcelJS from "exceljs";
 import {
@@ -11,7 +11,12 @@ import {
   summarizeFailureClassifications,
   UNCLASSIFIED_CATEGORY,
 } from "../services/failure-classification.ts";
-import { enrichWorkbookWithClassifications } from "../services/qa-workbook-export.ts";
+import {
+  DETAILED_FAILURE_CLASSIFICATION_HEADERS,
+  enrichWorkbookWithClassifications,
+  FAILURE_CLASSIFICATION_SHEET_NAME,
+  type ExportableRunCase,
+} from "../services/qa-workbook-export.ts";
 
 const EXISTING_13_HEADERS = [
   "Test Case ID",
@@ -280,9 +285,10 @@ test("enrichWorkbookWithClassifications preserves 13 columns, screenshots, appen
   assert.equal(resultsSheet.getRow(3).getCell(10).value, 2);
   assert.equal(resultsSheet.getImages().length, 2);
 
-  // Verify Failure Classification Summary metrics and breakdown
-  const summarySheet = parsedFirst.getWorksheet("Failure Classification Summary");
+  // Verify Failure Classification metrics and breakdown (renamed from Failure Classification Summary)
+  const summarySheet = parsedFirst.getWorksheet(FAILURE_CLASSIFICATION_SHEET_NAME);
   assert.ok(summarySheet);
+  assert.equal(parsedFirst.getWorksheet("Failure Classification Summary"), undefined);
   assert.equal(summarySheet.getRow(2).getCell(1).value, "Total Classification-Eligible Failures");
   assert.equal(summarySheet.getRow(2).getCell(2).value, 7);
   assert.equal(summarySheet.getRow(3).getCell(1).value, "Total Classified");
@@ -314,12 +320,274 @@ test("enrichWorkbookWithClassifications preserves 13 columns, screenshots, appen
   const parsedUpdated = new ExcelJS.Workbook();
   await parsedUpdated.xlsx.load(Buffer.from(updatedBytes) as never);
   assert.equal(parsedUpdated.getWorksheet("Test Cases")?.getRow(9).getCell(14).value, "Product");
-  const updatedSummary = parsedUpdated.getWorksheet("Failure Classification Summary");
+  const updatedSummary = parsedUpdated.getWorksheet(FAILURE_CLASSIFICATION_SHEET_NAME);
   assert.equal(updatedSummary?.getRow(3).getCell(2).value, 7); // Total Classified
   assert.equal(updatedSummary?.getRow(4).getCell(2).value, 0); // Total Unclassified
   assert.equal(updatedSummary?.getRow(5).getCell(2).value, "100%"); // Progress
   assert.equal(updatedSummary?.getRow(8).getCell(2).value, 2); // Product count
   assert.equal(updatedSummary?.getRow(8).getCell(3).value, "29%"); // 2/7 rounded
+});
+
+test("enrichWorkbookWithClassifications enforces 4-sheet conversational order, 3-sheet non-chat order, and detailed Failure Classification provenance", async () => {
+  // 1. Conversational workbook (including stale legacy Conversation Turn Log & Failure Classification Summary)
+  const chatBaseWb = new ExcelJS.Workbook();
+  const chatCasesSheet = chatBaseWb.addWorksheet("Test Cases");
+  chatCasesSheet.addRow([...EXISTING_13_HEADERS]);
+  chatCasesSheet.addRow(["TC-CHAT-01", "FAQ pass", "Pre", "Data", "Step 1", "Expected", "Passed", "Passed", "", 1, "Chat", "Customer", ""]);
+  chatCasesSheet.addRow(["TC-CHAT-02", "Bot wrong refund window", "Pre", "Data", "Step 1", "Expected", "30 days", "Failed", "Mismatch", 1, "Chat", "Customer", ""]);
+  chatCasesSheet.addRow(["TC-CHAT-03", "Overridden auto classification", "Pre", "Data", "Step 1", "Expected", "Timeout", "Failed", "Overridden", 1, "Chat", "Customer", ""]);
+  chatCasesSheet.addRow(["TC-CHAT-04", "Historical manual classification", "Pre", "Data", "Step 1", "Expected", "Old fail", "Failed", "Legacy", 1, "Chat", "Customer", ""]);
+  chatCasesSheet.addRow(["TC-CHAT-05", "Unclassified failure", "Pre", "Data", "Step 1", "Expected", "Unknown", "Failed", "Pending", 1, "Chat", "Customer", ""]);
+  const staleTurnSheet = chatBaseWb.addWorksheet("Conversation Turn Log");
+  staleTurnSheet.addRow(["Test Case ID", "Old Column"]);
+  const staleSummarySheet = chatBaseWb.addWorksheet("Failure Classification Summary");
+  staleSummarySheet.addRow(["Metric", "Value"]);
+  const chatBaseBuffer = new Uint8Array(await chatBaseWb.xlsx.writeBuffer());
+
+  const chatCases: ExportableRunCase[] = [
+    {
+      caseId: "chat-1",
+      key: "TC-CHAT-01",
+      status: "PASS",
+      attempts: [
+        {
+          testCaseId: "TC-CHAT-01",
+          sourceSheet: "Test Cases",
+          sourceRow: 2,
+          attempt: 1,
+          startedAt: "2026-12-22T09:00:00.000Z",
+          finishedAt: "2026-12-22T09:00:05.000Z",
+          status: "PASS",
+          actions: [],
+          assertions: [],
+          runtime: {},
+          errors: [],
+          turns: [
+            {
+              number: 1,
+              input: "What are your support hours?",
+              expected: ["Monday to Friday, 9 AM to 6 PM"],
+              actual: "Our support hours are Monday to Friday, 9 AM to 6 PM.",
+              method: "contains",
+              status: "PASS",
+              score: 100,
+              explanation: "Matched approved support hours.",
+              intentAlignment: {
+                expectedIntent: "support_hours",
+                intentSource: "explicit_config",
+                score: 97,
+                decision: "aligned",
+                explanation: "Reply directly answered support hours.",
+                evidenceSource: "ai_intent_evaluator",
+                evaluatorVersion: "1.0.0",
+                available: true,
+                reusedSemanticEvaluation: false,
+                thresholdPolicy: "reporting_only_pending_aiv06_calibration",
+                controlsVerdict: false,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      caseId: "chat-2",
+      key: "TC-CHAT-02",
+      status: "FAIL",
+      autoFailureClassification: {
+        category: "Product",
+        source: "auto_deterministic",
+        reason: "Bot returned 30 days instead of 14 days.",
+        evidenceRefs: ["Turn 1 semantic mismatch (28%)"],
+        classifierVersion: "1.0.0",
+        classifiedAt: "2026-12-22T09:01:06.000Z",
+      },
+      attempts: [
+        {
+          testCaseId: "TC-CHAT-02",
+          sourceSheet: "Test Cases",
+          sourceRow: 3,
+          attempt: 1,
+          startedAt: "2026-12-22T09:01:00.000Z",
+          finishedAt: "2026-12-22T09:01:05.000Z",
+          status: "FAIL",
+          actions: [],
+          assertions: [],
+          runtime: {},
+          errors: [],
+          turns: [
+            {
+              number: 1,
+              input: "What is the refund window?",
+              expected: ["14 days"],
+              actual: "30 days",
+              method: "semantic",
+              status: "FAIL",
+              score: 28,
+              explanation: "Stated 30 days instead of 14 days.",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      caseId: "chat-3",
+      key: "TC-CHAT-03",
+      status: "FAIL",
+      autoFailureClassification: {
+        category: "Environment",
+        source: "auto_ai_assisted",
+        reason: "Gateway timeout observed during checkout.",
+        evidenceRefs: ["HTTP 504 on /checkout"],
+        classifierVersion: "1.0.0",
+        classifiedAt: "2026-12-22T09:02:00.000Z",
+      },
+      overrideRecord: {
+        effectiveCategory: "Product",
+        originalCategory: "Environment",
+        source: "manual_override",
+        reason: "=Confirmed backend regression in release 2.4",
+        actorId: "qa-lead-1",
+        actorEmail: "qa.lead@example.com",
+        updatedAt: "2026-12-22T10:00:00.000Z",
+        action: "override",
+      },
+    },
+    {
+      caseId: "chat-4",
+      key: "TC-CHAT-04",
+      status: "FAIL",
+      // Historical run: no autoFailureClassification, manual classification only
+    },
+    {
+      caseId: "chat-5",
+      key: "TC-CHAT-05",
+      status: "FAIL",
+      // Unclassified
+    },
+  ];
+
+  const chatEnriched = await enrichWorkbookWithClassifications(chatBaseBuffer, chatCases, {
+    "chat-3": "Product",
+    "chat-4": "Data",
+  });
+
+  if (process.env.STAGE2_CHAT_SAMPLE_XLSX_PATH) {
+    await mkdir(path.dirname(process.env.STAGE2_CHAT_SAMPLE_XLSX_PATH), { recursive: true });
+    await writeFile(process.env.STAGE2_CHAT_SAMPLE_XLSX_PATH, chatEnriched);
+  }
+
+  const parsedChat = new ExcelJS.Workbook();
+  await parsedChat.xlsx.load(Buffer.from(chatEnriched) as never);
+
+  // Exact 4-sheet order for conversational runs
+  assert.deepEqual(
+    parsedChat.worksheets.map((ws) => ws.name),
+    ["Test Cases", "AI Validation", "Failure Classification", "Failure Evidence"],
+  );
+
+  // AI Validation rebuilt with all 19 columns (including "Not recorded" for historical turns)
+  const aiSheet = parsedChat.getWorksheet("AI Validation")!;
+  assert.equal(aiSheet.columnCount, 19);
+  assert.equal(aiSheet.getRow(1).getCell(10).value, "Expected Intent");
+  assert.equal(aiSheet.getRow(1).getCell(11).value, "Intent Score");
+  assert.equal(aiSheet.getRow(1).getCell(12).value, "Intent Result");
+  assert.equal(aiSheet.getRow(2).getCell(10).value, "support_hours");
+  assert.equal(aiSheet.getRow(2).getCell(11).value, 0.97);
+  assert.equal(aiSheet.getRow(3).getCell(10).value, "Not recorded");
+  assert.equal(aiSheet.getRow(3).getCell(11).value, "Not recorded");
+
+  // Failure Classification sheet: summary counts reflect effective categories (Auto + Overridden + Historical)
+  const fcSheet = parsedChat.getWorksheet("Failure Classification")!;
+  assert.equal(fcSheet.getRow(2).getCell(2).value, 4); // Total failures
+  assert.equal(fcSheet.getRow(3).getCell(2).value, 3); // Classified: chat-2 (Product), chat-3 (Product), chat-4 (Data)
+  assert.equal(fcSheet.getRow(4).getCell(2).value, 1); // Unclassified: chat-5
+  assert.equal(fcSheet.getRow(8).getCell(1).value, "Product");
+  assert.equal(fcSheet.getRow(8).getCell(2).value, 2);
+
+  // Detailed Failure Classifications table headers & rows
+  assert.equal(fcSheet.getRow(16).getCell(1).value, "Detailed Failure Classifications");
+  const detailHeaders = DETAILED_FAILURE_CLASSIFICATION_HEADERS.map((_, idx) =>
+    fcSheet.getRow(17).getCell(idx + 1).value,
+  );
+  assert.deepEqual(detailHeaders, [...DETAILED_FAILURE_CLASSIFICATION_HEADERS]);
+
+  // Row 18: chat-2 (Auto)
+  assert.equal(fcSheet.getRow(18).getCell(1).value, "TC-CHAT-02");
+  assert.equal(fcSheet.getRow(18).getCell(5).value, "Product");
+  assert.equal(fcSheet.getRow(18).getCell(6).value, "Product");
+  assert.equal(fcSheet.getRow(18).getCell(7).value, "Auto");
+  assert.equal(fcSheet.getRow(18).getCell(10).value, "Not applicable");
+  assert.equal(fcSheet.getRow(18).getCell(11).value, "Not applicable");
+
+  // Row 19: chat-3 (Overridden — preserves Original Auto Category + escaped QA Correction Reason + Actor/Timestamp)
+  assert.equal(fcSheet.getRow(19).getCell(1).value, "TC-CHAT-03");
+  assert.equal(fcSheet.getRow(19).getCell(5).value, "Product");
+  assert.equal(fcSheet.getRow(19).getCell(6).value, "Environment");
+  assert.equal(fcSheet.getRow(19).getCell(7).value, "Overridden");
+  assert.equal(fcSheet.getRow(19).getCell(10).value, "'=Confirmed backend regression in release 2.4");
+  assert.equal(fcSheet.getRow(19).getCell(11).value, "qa.lead@example.com (2026-12-22T10:00:00.000Z)");
+
+  // Row 20: chat-4 (Historical — does NOT fabricate Original Auto Category)
+  assert.equal(fcSheet.getRow(20).getCell(1).value, "TC-CHAT-04");
+  assert.equal(fcSheet.getRow(20).getCell(5).value, "Data");
+  assert.equal(fcSheet.getRow(20).getCell(6).value, "Not recorded (historical)");
+  assert.equal(fcSheet.getRow(20).getCell(7).value, "Historical");
+
+  // Row 21: chat-5 (Unclassified)
+  assert.equal(fcSheet.getRow(21).getCell(1).value, "TC-CHAT-05");
+  assert.equal(fcSheet.getRow(21).getCell(5).value, "Unclassified");
+  assert.equal(fcSheet.getRow(21).getCell(7).value, "Unclassified");
+
+  // 2. Non-conversational workbook (with stale empty Conversation Turn Log removed) -> 3 sheets ONLY
+  const nonChatBaseWb = new ExcelJS.Workbook();
+  const nonChatSheet = nonChatBaseWb.addWorksheet("Test Cases");
+  nonChatSheet.addRow([...EXISTING_13_HEADERS]);
+  nonChatSheet.addRow(["TC-WEB-01", "Login form", "Pre", "Data", "Step 1", "Expected", "Failed", "Failed", "Err", 1, "Web", "Agent", ""]);
+  const emptyLegacyTurnSheet = nonChatBaseWb.addWorksheet("Conversation Turn Log");
+  emptyLegacyTurnSheet.addRow(["Test Case ID"]);
+  const nonChatBaseBuffer = new Uint8Array(await nonChatBaseWb.xlsx.writeBuffer());
+
+  const nonChatEnriched = await enrichWorkbookWithClassifications(
+    nonChatBaseBuffer,
+    [
+      {
+        caseId: "web-1",
+        key: "TC-WEB-01",
+        status: "FAIL",
+        attempts: [
+          {
+            testCaseId: "TC-WEB-01",
+            sourceSheet: "Test Cases",
+            sourceRow: 2,
+            attempt: 1,
+            startedAt: "2026-12-22T09:00:00.000Z",
+            finishedAt: "2026-12-22T09:00:05.000Z",
+            status: "FAIL",
+            actions: [],
+            assertions: [],
+            runtime: {},
+            errors: ["Button not visible"],
+          },
+        ],
+      },
+    ],
+    { "web-1": "Automation" },
+  );
+
+  if (process.env.STAGE2_NONCHAT_SAMPLE_XLSX_PATH) {
+    await mkdir(path.dirname(process.env.STAGE2_NONCHAT_SAMPLE_XLSX_PATH), { recursive: true });
+    await writeFile(process.env.STAGE2_NONCHAT_SAMPLE_XLSX_PATH, nonChatEnriched);
+  }
+
+  const parsedNonChat = new ExcelJS.Workbook();
+  await parsedNonChat.xlsx.load(Buffer.from(nonChatEnriched) as never);
+  assert.deepEqual(
+    parsedNonChat.worksheets.map((ws) => ws.name),
+    ["Test Cases", "Failure Classification", "Failure Evidence"],
+  );
+  assert.equal(parsedNonChat.getWorksheet("AI Validation"), undefined);
+  assert.equal(parsedNonChat.getWorksheet("Conversation Turn Log"), undefined);
 });
 
 test("enrichWorkbookWithClassifications handles zero-failure runs without division errors", async () => {
@@ -344,7 +612,7 @@ test("enrichWorkbookWithClassifications handles zero-failure runs without divisi
   assert.equal(resultsSheet?.getRow(2).getCell(14).value, "");
   assert.equal(resultsSheet?.getRow(3).getCell(14).value, "");
 
-  const summary = parsed.getWorksheet("Failure Classification Summary");
+  const summary = parsed.getWorksheet(FAILURE_CLASSIFICATION_SHEET_NAME);
   assert.ok(summary);
   assert.equal(summary.getRow(2).getCell(2).value, 0);
   assert.equal(summary.getRow(3).getCell(2).value, 0);

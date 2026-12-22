@@ -323,10 +323,27 @@ describe("RPT-01 Run Report Model & Excel Export", () => {
       /All 1 conversation turn passed\./,
     );
     const workbook = XLSX.read(await buildRunReportExcelBuffer(report), { type: "buffer" });
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[RUN_REPORT_SHEET_NAMES.turns]!, { header: 1 });
-    assert.deepEqual(rows[1], [
-      item.key, 1, 1, "What is the return period?", "14 days\nTwo weeks", "30 days", "semantic", "28%", "Failed", "The reply gave the wrong return period.",
+    assert.equal(RUN_REPORT_SHEET_NAMES.turns, "AI Validation");
+    const rows = XLSX.utils.sheet_to_json<Array<string | number>>(workbook.Sheets[RUN_REPORT_SHEET_NAMES.turns]!, { header: 1 });
+    assert.equal(rows[0]?.length, 19);
+    assert.equal(rows[0]?.[7], "Match Score");
+    assert.equal(rows[0]?.[9], "Expected Intent");
+    assert.equal(rows[0]?.[10], "Intent Score");
+    assert.equal(rows[0]?.[11], "Intent Result");
+    assert.equal(rows[0]?.[12], "Native NLU Confidence");
+    assert.equal(rows[0]?.[13], "NLU Result");
+    assert.deepEqual(rows[1]?.slice(0, 9), [
+      item.key, 1, 1, "What is the return period?", "14 days\nTwo weeks", "30 days", "semantic", 0.28, "Failed",
     ]);
+    assert.equal(rows[1]?.[9], "Not recorded");
+    assert.equal(rows[1]?.[10], "Not recorded");
+    assert.equal(rows[1]?.[11], "Not recorded");
+    assert.equal(rows[1]?.[12], "Not recorded");
+    assert.equal(rows[1]?.[13], "Not recorded");
+    assert.equal(rows[1]?.[14], "Not recorded");
+    assert.equal(rows[1]?.[15], "Not recorded");
+    assert.equal(rows[1]?.[16], "Not recorded");
+    assert.equal(rows[1]?.[17], "The reply gave the wrong return period.");
   });
 
   it("1. computes exact totals and pass rate matching case results", () => {
