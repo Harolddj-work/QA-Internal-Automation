@@ -33,6 +33,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend({ type: z.literal("uncheck"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("press"), locator: LocatorSchema, key: z.string().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("hover"), locator: LocatorSchema }).strict(),
+  BaseAction.extend({ type: z.literal("scroll"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
   BaseAction.extend({
     type: z.literal("sendMessage"),

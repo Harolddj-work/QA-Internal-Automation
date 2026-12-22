@@ -208,14 +208,38 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   const testData = testCase.testData;
   let match: RegExpMatchArray | null;
 
-  // Navigate to "the URL in Test Data".
-  match = step.match(/^(?:navigate to|go to|open|visit)\s+(?:the\s+)?(?:url|site|page|application|app|link)?\s*(?:from|in|given in|specified in)\s+test data$/i);
+  // Navigate to "the URL in Test Data" (including "Open the ticket URL in Test Data").
+  match = step.match(/^(?:navigate to|go to|open|visit)\s+(?:the\s+)?(?:ticket\s+)?(?:url|site|page|application|app|link|ticket)?\s*(?:from|in|given in|specified in)\s+test data$/i);
   if (match) {
-    const url = testDataValue(testData, /^(?:base\s*)?(?:url|site|link)$/i);
+    const url = testDataValue(testData, /^(?:base\s*|ticket(?:_ui)?\s*)?(?:url|site|link)$/i);
     if (url && /^https?:\/\/\S+$/i.test(url)) {
       return [{ type: "navigate", url, description: "Navigate to the URL supplied in Test Data.", sourceStep }];
     }
     return null;
+  }
+
+  // Plain-English Zendesk Agent Workspace Event Logs toggle:
+  // "Open the Event logs", "Click Event logs", "Open Events", "Click the Event logs button"
+  if (/^(?:open|click|view|show)\s+(?:the\s+)?(?:ticket\s+)?event(?:\s*logs?)?(?:\s+(?:button|icon|panel|tab))?$/i.test(step)) {
+    const eventLogsLocator = {
+      strategy: "xpath",
+      value: "//button[contains(translate(@aria-label,'EVENT','event'),'event') or contains(translate(@data-test-id,'EVENT','event'),'event')]",
+    };
+    return [
+      {
+        type: "waitFor",
+        locator: eventLogsLocator,
+        state: "visible",
+        description: "Wait for the Zendesk ticket Event logs button to be visible.",
+        sourceStep,
+      },
+      {
+        type: "click",
+        locator: eventLogsLocator,
+        description: "Open the Zendesk ticket Event logs panel.",
+        sourceStep,
+      },
+    ];
   }
 
   match = step.match(/^wait for heading "(.+?)" to be visible$/i);
@@ -305,6 +329,30 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
       type: "hover", locator: locatorFrom(selector),
       description: "Hover over the explicitly identified element.", sourceStep,
     }];
+  }
+
+  // Scroll [down] [the ... ] until "text" [is visible|displayed|found] / Scroll to "text" or <selector>
+  match = step.match(/^scroll(?:\s+down|\s+up)?(?:\s+(?:the\s+|in\s+the\s+|through\s+the\s+)?[^"'“”]+?)?\s+(?:until|till)\s+(?:the\s+text\s+)?["“]([^"”]+)["”](?:\s+(?:is|becomes)\s+(?:visible|displayed|shown|found))?\.?$/i)
+    ?? step.match(/^scroll\s+(?:down\s+)?to\s+(?:the\s+text\s+)?["“]([^"”]+)["”]\.?$/i);
+  if (match?.[1] && !findPlaceholder(match[1])) {
+    return [{
+      type: "scroll",
+      locator: { strategy: "text", value: match[1].trim(), exact: false },
+      description: `Scroll until "${match[1].trim()}" is visible.`,
+      sourceStep,
+    }];
+  }
+  match = step.match(/^scroll(?:\s+down|\s+up)?\s+(?:to|until|till)\s+(?:the\s+)?(?:element\s+)?(.+?)(?:\s+(?:is|becomes)\s+(?:visible|displayed|shown|found))?\.?$/i);
+  if (match?.[1]) {
+    const selector = parseSelector(match[1]);
+    if (selector) {
+      return [{
+        type: "scroll",
+        locator: locatorFrom(selector),
+        description: "Scroll until the explicitly identified element is visible.",
+        sourceStep,
+      }];
+    }
   }
 
   // Click|Tap [on] <selector>

@@ -606,3 +606,43 @@ test("Section 1 mixed workbook retains the expected five READY and three clarifi
     else process.env.CONVERSION_AI_MODE = previousMode;
   }
 });
+
+test("maps plain-English Zendesk Event logs and scroll-until-visible steps deterministically to READY", () => {
+  const source = {
+    sourceSheet: "Test Cases",
+    sourceRow: 2,
+    testCaseId: "UAT-EV-SCROLL-001",
+    channel: "Web",
+    actorRole: "Agent",
+    testScenario: "Open ticket Event logs and scroll until trigger and SLA are visible.",
+    preCondition: "Zendesk Account Sign-In connected.",
+    testData: "URL: https://con-blinkcx1.zendesk.com/agent/tickets/1072639",
+    testSteps: [
+      "1. Open the ticket URL in Test Data",
+      "2. Open the Event logs",
+      '3. Scroll the event logs until "Haraya_Route_Fraud_24x7" is visible',
+      '4. Scroll the event logs until "Haraya_SLA_Fraud_24x7" is visible',
+    ].join("\n"),
+    expectedOutput: [
+      'URL contains "con-blinkcx1.zendesk.com/agent/tickets/1072639"',
+      '"Haraya_Route_Fraud_24x7" is visible',
+      '"Haraya_SLA_Fraud_24x7" is visible',
+    ].join("\n"),
+    classification: "READY_FOR_PLANNING" as const,
+  };
+
+  const deterministic = mapTestCaseDeterministically(source);
+  assert.equal(deterministic.unresolvedSteps.length, 0);
+  const normalized = normalizePlannerOutput({
+    actions: deterministic.actions,
+    assertions: deterministic.assertions,
+    ...emptyPlannerFields,
+  }, "Web");
+
+  assert.deepEqual(
+    normalized.actions.map((a) => a.type),
+    ["navigate", "waitFor", "click", "scroll", "scroll"],
+  );
+  assert.equal(normalized.assertions.length, 3);
+  assert.equal(normalized.clarificationQuestions.length, 0);
+});
