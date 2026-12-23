@@ -90,7 +90,9 @@ test("structured turn.nlu survives parseCaseContent -> JSONB -> applyProjectEnvi
     retired: false,
     content: persisted,
   };
-  const [prep] = await prepareLibraryCases([libraryCase], undefined, envFixture);
+  const [prep] = await prepareLibraryCases([libraryCase], undefined, envFixture, {
+    projectPolicy: { availableNluSources: ["test-nlu-source"] },
+  });
   assert.equal(prep?.status, "READY");
   assert.match(prep?.assertions?.[0] ?? "", /\(\+ NLU validation\)$/);
   assert.doesNotMatch(prep?.assertions?.[1] ?? "", /NLU validation/);

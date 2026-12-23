@@ -11,6 +11,7 @@ import { SelectField } from "@/shared/components/ui/select-field";
 import { Textarea } from "@/shared/components/ui/textarea";
 import { qaRequest } from "@/modules/reviews/services/qa-workflow";
 import { MAX_PROJECT_NAME_LENGTH } from "../services/validation";
+import { ProjectPoliciesPanel } from "./project-policies-panel";
 import type { EnvironmentAuthMode, ProjectEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 
 const authLabels: Record<EnvironmentAuthMode, string> = {
@@ -174,6 +175,7 @@ export function ProjectEnvironments({ projectId, projectName, sourceBaseUrl, env
           {status && <p role="status" className="text-sm">{status}</p>}
         </CardContent>
       </Card>
+      <ProjectPoliciesPanel projectId={projectId} />
       {canDuplicate && (
         <Card>
           <CardHeader>

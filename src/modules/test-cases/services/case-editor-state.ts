@@ -2,8 +2,12 @@ import {
   conversationBranchEndTarget,
   maxConversationTurns,
   maxExecutedConversationTurns,
+  type AutomationReadinessStatus,
   type BehaviorCheckType,
   type BrowserConversation,
+  type CaseAnalysisRequirement,
+  type ConfigFieldOrigin,
+  type ConfigProvenanceSource,
   type ConversationTurn,
   type MatchingMethod,
 } from "../../../../apps/worker/src/qa/contracts.ts";
@@ -16,7 +20,11 @@ import {
   maskFieldForHiddenEditing,
   restoreHiddenMasksToTokens,
 } from "../../../infrastructure/security/qa-credentials.ts";
-import type { QaCaseContent } from "../../reviews/services/qa-workflow.ts";
+import type {
+  CasePreparation,
+  LibraryCase,
+  QaCaseContent,
+} from "../../reviews/services/qa-workflow.ts";
 
 export type EditableTextFieldName =
   | "title"
@@ -239,17 +247,17 @@ export function findTurnBranchReferences(
   if (!target) return [];
   const refs: string[] = [];
   if (conversation.startTurnId?.trim() === target) {
-    refs.push("Conversation Settings → Start turn");
+    refs.push("Chat settings → Starting message");
   }
   for (const [index, turn] of conversation.turns.entries()) {
     if (turn.id?.trim() === target) continue;
-    const label = turn.id?.trim() ? `Turn ${index + 1} (${turn.id.trim()})` : `Turn ${index + 1}`;
+    const label = turn.id?.trim() ? `Message ${index + 1} (${turn.id.trim()})` : `Message ${index + 1}`;
     if (turn.defaultNextTurnId?.trim() === target) {
-      refs.push(`${label} → Default next turn`);
+      refs.push(`${label} → Next message`);
     }
     for (const [ruleIdx, rule] of (turn.branches ?? []).entries()) {
       if (rule.nextTurnId.trim() === target) {
-        refs.push(`${label} → Branch ${ruleIdx + 1}`);
+        refs.push(`${label} → Flow rule ${ruleIdx + 1}`);
       }
     }
   }
@@ -448,6 +456,222 @@ function validateBehaviorList(
   }
 }
 
+export interface ConversationFlowSummaryItem {
+  index: number;
+  id: string;
+  inputPreview: string;
+  nextLabel: string;
+  checks: string[];
+}
+
+export interface ConversationConfigurationReview {
+  messageCount: number;
+  responseCheckCount: number;
+  acceptAnyReplyCount: number;
+  intentCheckCount: number;
+  trackedDetails: string[];
+  memoryCheckEnabled: boolean;
+  behaviorCheckCount: number;
+  behaviorTypes: BehaviorCheckType[];
+  flowRuleCount: number;
+  blockingErrors: string[];
+  warnings: string[];
+  flowSummary: ConversationFlowSummaryItem[];
+}
+
+export function reviewConversationConfiguration(
+  conversation: BrowserConversation,
+): ConversationConfigurationReview {
+  const blockingErrors = validateConversationDraft(conversation);
+  const warnings: string[] = [];
+
+  const detailSet = new Set<string>();
+  for (const slot of conversation.contextSlots ?? []) {
+    if (slot.name.trim()) detailSet.add(slot.name.trim());
+  }
+
+  let responseCheckCount = 0;
+  let acceptAnyReplyCount = 0;
+  let intentCheckCount = 0;
+  let flowRuleCount = 0;
+  let behaviorCheckCount = conversation.behaviorChecks?.length ?? 0;
+  let usesAiMeaning = false;
+  let hasConfirmedTransfer = false;
+  let memoryCheckEnabled = conversation.contextValidation?.detectRepeatedRequests === true;
+  if (conversation.contextValidation?.useSemanticForAmbiguous === true) {
+    usesAiMeaning = true;
+  }
+
+  const behaviorTypeSet = new Set<BehaviorCheckType>();
+  for (const check of conversation.behaviorChecks ?? []) {
+    behaviorTypeSet.add(check.type);
+    if (check.type === "handover" && check.handoverMode === "confirmed_transfer") {
+      hasConfirmedTransfer = true;
+    }
+    if (check.useSemantic === true || check.answerMatchMethod === "semantic" || check.method === "semantic") {
+      usesAiMeaning = true;
+    }
+  }
+
+  const idToIndex = new Map<string, number>();
+  conversation.turns.forEach((turn, idx) => {
+    const id = turn.id?.trim();
+    if (id) idToIndex.set(id, idx);
+  });
+
+  const labelForTarget = (target: string | undefined, currentIdx: number): string => {
+    if (!target) {
+      return currentIdx + 1 < conversation.turns.length
+        ? `Message ${currentIdx + 2}`
+        : "End conversation";
+    }
+    if (target === conversationBranchEndTarget) return "End conversation";
+    const targetIdx = idToIndex.get(target);
+    return targetIdx !== undefined ? `Message ${targetIdx + 1}` : `Unknown (${target})`;
+  };
+
+  const flowSummary: ConversationFlowSummaryItem[] = [];
+
+  conversation.turns.forEach((turn, idx) => {
+    if (turn.setupTurn) {
+      acceptAnyReplyCount += 1;
+    } else {
+      responseCheckCount += 1;
+      if (turn.method === "semantic") usesAiMeaning = true;
+    }
+
+    const checks: string[] = [];
+    if (turn.setupTurn) {
+      checks.push("Accept any reply");
+    } else {
+      checks.push(turn.method === "semantic" ? "Meaning (AI)" : "Reply check");
+    }
+
+    if (hasNluExpectation(turn.nlu)) {
+      intentCheckCount += 1;
+      checks.push("Intent");
+    }
+
+    for (const supplied of turn.suppliesContext ?? []) {
+      if (supplied.slot.trim()) detailSet.add(supplied.slot.trim());
+    }
+    if ((turn.suppliesContext?.length ?? 0) > 0 || turn.contextValidation?.detectRepeatedRequests === true) {
+      checks.push("Memory");
+    }
+    if (turn.contextValidation?.detectRepeatedRequests === true) {
+      memoryCheckEnabled = true;
+    }
+    if (turn.contextValidation?.useSemanticForAmbiguous === true) {
+      usesAiMeaning = true;
+    }
+
+    const turnBehaviors = turn.behaviorChecks ?? [];
+    if (turnBehaviors.length > 0) {
+      behaviorCheckCount += turnBehaviors.length;
+      checks.push(`Behavior (${turnBehaviors.length})`);
+      for (const check of turnBehaviors) {
+        behaviorTypeSet.add(check.type);
+        if (check.type === "handover" && check.handoverMode === "confirmed_transfer") {
+          hasConfirmedTransfer = true;
+        }
+        if (check.useSemantic === true || check.answerMatchMethod === "semantic" || check.method === "semantic") {
+          usesAiMeaning = true;
+        }
+      }
+    }
+
+    const branchCount = turn.branches?.length ?? 0;
+    flowRuleCount += branchCount;
+    if (branchCount > 0 || turn.defaultNextTurnId) {
+      checks.push(branchCount > 0 ? `Flow (${branchCount})` : "Flow");
+    }
+
+    const rawPreview = turn.input.trim();
+    const inputPreview = rawPreview.length > 48 ? `${rawPreview.slice(0, 48)}…` : rawPreview || "(empty message)";
+    const defaultNext = labelForTarget(turn.defaultNextTurnId, idx);
+    const nextLabel = branchCount > 0
+      ? `${branchCount} rule${branchCount === 1 ? "" : "s"} · otherwise ${defaultNext}`
+      : defaultNext;
+
+    flowSummary.push({
+      index: idx,
+      id: turn.id?.trim() || `turn_${idx + 1}`,
+      inputPreview,
+      nextLabel,
+      checks,
+    });
+  });
+
+  if (conversation.url.trim().startsWith("{{BASE_URL}}")) {
+    warnings.push("Chat URL uses {{BASE_URL}}. Select a Project Environment before running this test.");
+  }
+  if (intentCheckCount > 0) {
+    warnings.push(
+      "Intent validation requires your connected chatbot platform to expose NLU metadata during execution. Availability is not verified until a run executes.",
+    );
+  }
+  if (hasConfirmedTransfer) {
+    warnings.push(
+      "Confirmed agent transfer checks require authorized platform transfer evidence; chatbot text alone will not pass.",
+    );
+  }
+  if (usesAiMeaning) {
+    warnings.push("AI-based meaning evaluation is enabled for one or more checks in this conversation.");
+  }
+
+  // Check reachability when explicit flow rules or startTurnId exist.
+  const hasExplicitFlow = Boolean(
+    conversation.startTurnId?.trim()
+    || conversation.turns.some((t) => (t.branches?.length ?? 0) > 0 || Boolean(t.defaultNextTurnId)),
+  );
+  if (hasExplicitFlow && conversation.turns.length > 1) {
+    const startIdx = conversation.startTurnId?.trim()
+      ? (idToIndex.get(conversation.startTurnId.trim()) ?? 0)
+      : 0;
+    const reachable = new Set<number>();
+    const queue = [startIdx];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      if (reachable.has(curr) || curr < 0 || curr >= conversation.turns.length) continue;
+      reachable.add(curr);
+      const turn = conversation.turns[curr]!;
+      for (const rule of turn.branches ?? []) {
+        const nextIdx = idToIndex.get(rule.nextTurnId);
+        if (nextIdx !== undefined && !reachable.has(nextIdx)) queue.push(nextIdx);
+      }
+      if (turn.defaultNextTurnId) {
+        if (turn.defaultNextTurnId !== conversationBranchEndTarget) {
+          const nextIdx = idToIndex.get(turn.defaultNextTurnId);
+          if (nextIdx !== undefined && !reachable.has(nextIdx)) queue.push(nextIdx);
+        }
+      } else if (curr + 1 < conversation.turns.length && !reachable.has(curr + 1)) {
+        queue.push(curr + 1);
+      }
+    }
+    const unreachableNums = conversation.turns
+      .map((_, idx) => idx)
+      .filter((idx) => !reachable.has(idx))
+      .map((idx) => `Message ${idx + 1}`);
+    if (unreachableNums.length > 0) {
+      warnings.push(`Unreachable from starting message: ${unreachableNums.join(", ")}.`);
+    }
+  }
+
+  return {
+    messageCount: conversation.turns.length,
+    responseCheckCount,
+    acceptAnyReplyCount,
+    intentCheckCount,
+    trackedDetails: [...detailSet],
+    memoryCheckEnabled,
+    behaviorCheckCount,
+    behaviorTypes: [...behaviorTypeSet],
+    flowRuleCount,
+    blockingErrors,
+    warnings,
+    flowSummary,
+  };
+}
 export interface ConversationValidationSummary {
   turnCount: number;
   hasStableIds: boolean;
@@ -491,4 +715,350 @@ export function summarizeConversationValidations(
     hasInitialGreeting,
     behaviorTypes: [...behaviorTypeSet],
   };
+}
+
+export const READINESS_DISPLAY_LABELS: Record<AutomationReadinessStatus, string> = {
+  auto_ready: "Ready",
+  auto_ready_with_warnings: "Warning",
+  needs_human_input: "Review",
+  unsupported_or_unavailable: "Unsupported",
+  invalid: "Invalid",
+};
+
+export const PROVENANCE_DISPLAY_LABELS: Record<ConfigProvenanceSource, string> = {
+  auto_derived: "Auto",
+  ai_assisted: "Auto",
+  system_safeguard: "Auto",
+  explicit_workbook: "Workbook",
+  project_policy: "Policy",
+  manual_override: "Custom",
+};
+
+export function getProvenanceLabel(
+  origin: Pick<ConfigFieldOrigin, "source" | "explicitDisabled">,
+): string {
+  if (origin.source === "manual_override" && origin.explicitDisabled) {
+    return "Disabled";
+  }
+  return PROVENANCE_DISPLAY_LABELS[origin.source];
+}
+
+export interface ExceptionRequirementClassification {
+  kind: "qa_actionable" | "platform_limitation" | "structural_error";
+  targetTab: "conversation" | "validation" | "review";
+  targetSection?: string | undefined;
+}
+
+export function classifyExceptionRequirement(
+  req: CaseAnalysisRequirement,
+): ExceptionRequirementClassification {
+  if (
+    req.requiredEvidence === true
+    || req.code === "REQUIRED_NLU_METADATA_UNAVAILABLE"
+    || req.code === "REQUIRED_HANDOVER_EVIDENCE_UNAVAILABLE"
+  ) {
+    const isNlu =
+      req.code === "REQUIRED_NLU_METADATA_UNAVAILABLE"
+      || req.code.includes("NLU")
+      || req.field.toLowerCase().includes("nlu");
+    return {
+      kind: "platform_limitation",
+      targetTab: "validation",
+      targetSection: isNlu ? "intent" : "behavior",
+    };
+  }
+
+  if (
+    req.code === "CREDENTIAL_REVIEW_REQUIRED"
+    || req.code === "INVALID_CONVERSATION_GRAPH"
+  ) {
+    return {
+      kind: "structural_error",
+      targetTab: "review",
+    };
+  }
+
+  if (req.code === "MISSING_BUSINESS_HOURS_SCHEDULE") {
+    return {
+      kind: "qa_actionable",
+      targetTab: "validation",
+      targetSection: "behavior",
+    };
+  }
+
+  if (req.code === "AMBIGUOUS_CONDITIONAL_BRANCH") {
+    return {
+      kind: "qa_actionable",
+      targetTab: "validation",
+      targetSection: "flow",
+    };
+  }
+
+  if (req.code === "MISSING_NLU_EXPECTATION") {
+    return {
+      kind: "qa_actionable",
+      targetTab: "validation",
+      targetSection: "intent",
+    };
+  }
+
+  return {
+    kind: "qa_actionable",
+    targetTab: "review",
+  };
+}
+
+export interface ExcludedExecutionCase {
+  item: LibraryCase;
+  readinessLabel: string;
+  reason: string;
+  kind: "qa_actionable" | "platform_limitation" | "structural_error" | "skipped";
+  requirement?: CaseAnalysisRequirement | undefined;
+}
+
+export interface ExecutionSelectionPartition {
+  runnable: LibraryCase[];
+  excluded: ExcludedExecutionCase[];
+}
+
+function lookupPreparationForCase(
+  item: LibraryCase,
+  preparedById: ReadonlyMap<string, CasePreparation> | Record<string, CasePreparation>,
+): CasePreparation | undefined {
+  const entry = preparedById instanceof Map
+    ? preparedById.get(item.id)
+    : (preparedById as Record<string, CasePreparation | undefined>)[item.id];
+  if (!entry) return undefined;
+  return entry.version === item.current_version ? entry : undefined;
+}
+
+function selectPrimaryRequirement(
+  preparation: CasePreparation,
+): CaseAnalysisRequirement | undefined {
+  const requirements = preparation.analysis?.missingRequirements;
+  if (!requirements?.length) return undefined;
+  return (
+    requirements.find((req) => req.severity === "blocking")
+    ?? requirements.find((req) => req.requiredEvidence === true)
+    ?? requirements[0]
+  );
+}
+
+export function partitionSelectionForExecution(
+  cases: readonly LibraryCase[],
+  preparedById: ReadonlyMap<string, CasePreparation> | Record<string, CasePreparation>,
+): ExecutionSelectionPartition {
+  const runnable: LibraryCase[] = [];
+  const excluded: ExcludedExecutionCase[] = [];
+
+  for (const item of cases) {
+    if (item.retired) continue;
+
+    if (item.content.draft) {
+      continue;
+    }
+
+    const preparation = lookupPreparationForCase(item, preparedById);
+
+    if (!preparation) {
+      if (item.content.skipReason?.trim()) {
+        excluded.push({
+          item,
+          readinessLabel: "Skipped",
+          reason: item.content.skipReason.trim(),
+          kind: "skipped",
+        });
+      } else {
+        runnable.push(item);
+      }
+      continue;
+    }
+
+    if (preparation.status === "SKIPPED") {
+      excluded.push({
+        item,
+        readinessLabel: "Skipped",
+        reason:
+          preparation.reasons[0]
+          || item.content.skipReason?.trim()
+          || "Configured to skip during execution.",
+        kind: "skipped",
+      });
+      continue;
+    }
+
+    const primaryReq = selectPrimaryRequirement(preparation);
+
+    if (preparation.status === "CREDENTIAL_REVIEW") {
+      excluded.push({
+        item,
+        readinessLabel: preparation.readiness
+          ? READINESS_DISPLAY_LABELS[preparation.readiness]
+          : "Review",
+        reason:
+          primaryReq?.message
+          || preparation.reasons[0]
+          || "Credential review is required before execution.",
+        kind: "structural_error",
+        ...(primaryReq ? { requirement: primaryReq } : {}),
+      });
+      continue;
+    }
+
+    if (preparation.readiness) {
+      if (
+        preparation.readiness === "auto_ready"
+        || preparation.readiness === "auto_ready_with_warnings"
+      ) {
+        if (
+          preparation.status === "UNSUPPORTED"
+          || preparation.status === "INVALID"
+          || preparation.status === "CONVERSION_ERROR"
+          || preparation.status === "NEEDS_CLARIFICATION"
+        ) {
+          // Respect explicit blocking preparation status if present.
+        } else {
+          runnable.push(item);
+          continue;
+        }
+      }
+
+      if (preparation.readiness === "needs_human_input") {
+        const classified = primaryReq ? classifyExceptionRequirement(primaryReq) : null;
+        excluded.push({
+          item,
+          readinessLabel: READINESS_DISPLAY_LABELS.needs_human_input,
+          reason:
+            primaryReq?.message
+            || preparation.reasons[0]
+            || "Needs human review before execution.",
+          kind: classified?.kind ?? "qa_actionable",
+          ...(primaryReq ? { requirement: primaryReq } : {}),
+        });
+        continue;
+      }
+
+      if (preparation.readiness === "unsupported_or_unavailable") {
+        excluded.push({
+          item,
+          readinessLabel: READINESS_DISPLAY_LABELS.unsupported_or_unavailable,
+          reason:
+            primaryReq?.message
+            || preparation.reasons[0]
+            || "Required platform evidence or capability is unavailable.",
+          kind: "platform_limitation",
+          ...(primaryReq ? { requirement: primaryReq } : {}),
+        });
+        continue;
+      }
+
+      if (preparation.readiness === "invalid") {
+        excluded.push({
+          item,
+          readinessLabel: READINESS_DISPLAY_LABELS.invalid,
+          reason:
+            primaryReq?.message
+            || preparation.reasons[0]
+            || "Test case configuration is invalid.",
+          kind: "structural_error",
+          ...(primaryReq ? { requirement: primaryReq } : {}),
+        });
+        continue;
+      }
+    }
+
+    if (preparation.status === "READY") {
+      runnable.push(item);
+      continue;
+    }
+
+    if (preparation.status === "NEEDS_CLARIFICATION") {
+      const classified = primaryReq ? classifyExceptionRequirement(primaryReq) : null;
+      excluded.push({
+        item,
+        readinessLabel: "Review",
+        reason:
+          primaryReq?.message
+          || preparation.reasons[0]
+          || "Needs clarification before execution.",
+        kind: classified?.kind ?? "qa_actionable",
+        ...(primaryReq ? { requirement: primaryReq } : {}),
+      });
+      continue;
+    }
+
+    if (preparation.status === "UNSUPPORTED") {
+      excluded.push({
+        item,
+        readinessLabel: "Unsupported",
+        reason:
+          primaryReq?.message
+          || preparation.reasons[0]
+          || "Unsupported instructions.",
+        kind: "platform_limitation",
+        ...(primaryReq ? { requirement: primaryReq } : {}),
+      });
+      continue;
+    }
+
+    excluded.push({
+      item,
+      readinessLabel: "Invalid",
+      reason:
+        primaryReq?.message
+        || preparation.reasons[0]
+        || "Invalid test case instructions.",
+      kind: "structural_error",
+      ...(primaryReq ? { requirement: primaryReq } : {}),
+    });
+  }
+
+  return { runnable, excluded };
+}
+
+export function hasManualConversationOverrides(
+  conversation: BrowserConversation,
+): boolean {
+  if (
+    (conversation.contextSlots?.length ?? 0) > 0
+    || conversation.contextValidation !== undefined
+    || (conversation.disabledAutoBehaviorChecks?.length ?? 0) > 0
+    || (conversation.behaviorChecks?.length ?? 0) > 0
+    || conversation.maxExecutedTurns !== undefined
+    || conversation.multiBubbleSettleMs !== undefined
+  ) {
+    return true;
+  }
+  return conversation.turns.some(
+    (turn) =>
+      turn.nlu !== undefined
+      || (turn.suppliesContext?.length ?? 0) > 0
+      || turn.contextValidation !== undefined
+      || (turn.behaviorChecks?.length ?? 0) > 0
+      || (turn.recallExpectations?.length ?? 0) > 0,
+  );
+}
+
+export function resetConversationOverridesToAuto(
+  conversation: BrowserConversation,
+): BrowserConversation {
+  const next = cloneConversation(conversation);
+  delete next.contextSlots;
+  delete next.contextValidation;
+  delete next.disabledAutoBehaviorChecks;
+  delete next.behaviorChecks;
+  delete next.maxExecutedTurns;
+  delete next.multiBubbleSettleMs;
+
+  next.turns = next.turns.map((turn) => {
+    const cleaned: ConversationTurn = { ...turn };
+    delete cleaned.nlu;
+    delete cleaned.suppliesContext;
+    delete cleaned.contextValidation;
+    delete cleaned.behaviorChecks;
+    delete cleaned.recallExpectations;
+    return cleaned;
+  });
+
+  return next;
 }

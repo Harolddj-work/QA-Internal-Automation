@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   History,
   KeyRound,
+  Lock,
   Pencil,
   Printer,
   RotateCcw,
@@ -55,16 +56,24 @@ import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { cn } from "@/shared/utils/utils";
 import { workflowScreenshotPreviews } from "@/modules/automation/services/automation-service";
 import {
+  buildEffectiveClassificationMap,
   filterCasesByFailureCategory,
   isClassifiableFailureStatus,
+  resolveCaseFailureClassification,
   summarizeFailureClassifications,
   UNCLASSIFIED_CATEGORY,
   type FailureCategoryFilter,
+  type ResolvedFailureClassification,
 } from "@/modules/automation/services/failure-classification";
 import {
   formatMissingEvidenceField,
   summarizeRunEvidenceCoverage,
 } from "@/modules/automation/services/failure-evidence";
+import {
+  buildTurnValidationSummary,
+  summarizeAttemptValidationCategories,
+  validationStatusBadgeClass,
+} from "@/modules/automation/services/turn-validation-view";
 import { formatCredentialsForDisplay } from "@/infrastructure/security/qa-credentials";
 import {
   failureCategories,
@@ -72,11 +81,14 @@ import {
   outcomeStatuses,
   qaOverrideStatuses,
   qaRequest,
+  type FailureCategory,
+  type FailureClassificationOverrideRecord,
   type QaResultCase,
   type QaRun,
   type QaVerdictOverride,
   type QaVerdictOverrideStatus,
 } from "@/modules/reviews/services/qa-workflow";
+import { isRunReviewCertified } from "@/modules/reviews/services/run-certification";
 import { conversationTurnLabels, type OutcomeStatus } from "../../../../apps/worker/src/qa/contracts";
 
 type StatusFilterValue = "ALL" | OutcomeStatus;
@@ -202,6 +214,25 @@ export function QaRunDetails({
       return override ? { ...item, status: override.overrideStatus } : item;
     });
   }, [run?.result?.cases, run?.overrides]);
+  const classifications = useMemo(
+    () => run?.classifications ?? {},
+    [run?.classifications],
+  );
+  const classificationOverrides = useMemo(
+    () => run?.classificationOverrides ?? {},
+    [run?.classificationOverrides],
+  );
+  const effectiveClassifications = useMemo(
+    () => buildEffectiveClassificationMap(cases, classifications),
+    [cases, classifications],
+  );
+  const isRunCertified = Boolean(
+    run?.certification &&
+      (isRunReviewCertified(run.certification.latest?.status) ||
+        run.certification.history.some((record) =>
+          isRunReviewCertified(record.status),
+        )),
+  );
   const hasApiValidationCases = useMemo(
     () => cases.some((item) => item.apiValidation?.enabled),
     [cases],
@@ -221,14 +252,13 @@ export function QaRunDetails({
       generatedAt: run.result.generatedAt ?? null,
       selection: run.selection,
       cases: run.result.cases,
-      classifications: run.classifications,
+      classifications: effectiveClassifications,
       overrides: run.overrides ?? {},
-      thresholds: run.result.thresholds ?? null,
       suite: run.suite,
       certification: run.certification?.latest ?? null,
       comparison: run.comparison,
     });
-  }, [run, projectName]);
+  }, [run, projectName, effectiveClassifications]);
 
   // Support #caseKey deep links without breaking under active status filters
   const applyHashDeepLink = useCallback(
@@ -305,14 +335,101 @@ export function QaRunDetails({
     }
   }
 
+  const handleClassifyCase = useCallback(
+    async (caseId: string, category: FailureCategory, reason: string) => {
+      const response = await qaRequest<{
+        ok: boolean;
+        effectiveCategory: FailureCategory;
+        originalCategory: FailureCategory | typeof UNCLASSIFIED_CATEGORY | null;
+        updatedAt?: string;
+      }>(url, {
+        action: "classify",
+        caseId,
+        category,
+        reason,
+      });
+      const updatedAt = response.updatedAt ?? new Date().toISOString();
+      const trimmedReason = reason.trim();
+      setRun((current) => {
+        if (!current) return current;
+        const nextClassifications = {
+          ...current.classifications,
+          [caseId]: category,
+        };
+        const nextOverrides: Record<string, FailureClassificationOverrideRecord> = {
+          ...(current.classificationOverrides ?? {}),
+          [caseId]: {
+            effectiveCategory: category,
+            originalCategory: response.originalCategory ?? UNCLASSIFIED_CATEGORY,
+            source: "manual_override",
+            reason: trimmedReason || "Manual classification applied.",
+            actorId: viewerId ?? "",
+            updatedAt,
+            action: "override",
+          },
+        };
+        return {
+          ...current,
+          classifications: nextClassifications,
+          classificationOverrides: nextOverrides,
+        };
+      });
+    },
+    [url, viewerId],
+  );
+
+  const handleResetCaseClassification = useCallback(
+    async (caseId: string, reason: string) => {
+      const response = await qaRequest<{
+        ok: boolean;
+        effectiveCategory: FailureCategory | typeof UNCLASSIFIED_CATEGORY;
+        originalCategory: FailureCategory | typeof UNCLASSIFIED_CATEGORY | null;
+        updatedAt?: string;
+      }>(url, {
+        action: "reset_classification",
+        caseId,
+        reason,
+      });
+      const updatedAt = response.updatedAt ?? new Date().toISOString();
+      const trimmedReason = reason.trim();
+      setRun((current) => {
+        if (!current) return current;
+        const nextClassifications = { ...current.classifications };
+        delete nextClassifications[caseId];
+        const nextOverrides: Record<string, FailureClassificationOverrideRecord> = {
+          ...(current.classificationOverrides ?? {}),
+        };
+        if (response.effectiveCategory !== UNCLASSIFIED_CATEGORY) {
+          nextOverrides[caseId] = {
+            effectiveCategory: response.effectiveCategory,
+            originalCategory: response.originalCategory ?? response.effectiveCategory,
+            source: "auto_deterministic",
+            reason: trimmedReason,
+            actorId: viewerId ?? "",
+            updatedAt,
+            action: "reset",
+          };
+        } else {
+          delete nextOverrides[caseId];
+        }
+        return {
+          ...current,
+          classifications: nextClassifications,
+          classificationOverrides: nextOverrides,
+        };
+      });
+    },
+    [url, viewerId],
+  );
+
   const classificationSummary = useMemo(
     () =>
       summarizeFailureClassifications(
         cases,
-        run?.classifications ?? {},
+        effectiveClassifications,
         "caseId",
       ),
-    [cases, run?.classifications],
+    [cases, effectiveClassifications],
   );
 
   const evidenceCoverage = useMemo(
@@ -327,14 +444,14 @@ export function QaRunDetails({
         : cases.filter((item) => item.status === statusFilter);
     const categoryFiltered = filterCasesByFailureCategory(
       statusFiltered,
-      run?.classifications ?? {},
+      effectiveClassifications,
       categoryFilter,
       "caseId",
     );
     const query = searchQuery.trim().toLowerCase();
     if (!query) return categoryFiltered;
     return categoryFiltered.filter((item) => {
-      const category = run?.classifications[item.caseId] ?? "";
+      const category = effectiveClassifications[item.caseId] ?? "";
       return (
         item.key.toLowerCase().includes(query) ||
         item.title.toLowerCase().includes(query) ||
@@ -343,7 +460,7 @@ export function QaRunDetails({
         category.toLowerCase().includes(query)
       );
     });
-  }, [cases, statusFilter, categoryFilter, searchQuery, run?.classifications]);
+  }, [cases, statusFilter, categoryFilter, searchQuery, effectiveClassifications]);
 
   const caseBounds = getPaginationBounds(
     casePage,
@@ -1238,7 +1355,7 @@ export function QaRunDetails({
                 >
                   {paginatedCases.map((item) => {
                     const isSelected = activeDesktopCase?.caseId === item.caseId;
-                    const itemCategory = run.classifications[item.caseId];
+                    const itemCategory = effectiveClassifications[item.caseId];
                     const shotCount = workflowScreenshotPreviews(runId, item.screenshots).length;
                     return (
                       <button
@@ -1319,9 +1436,9 @@ export function QaRunDetails({
                             {outcomeLabels[run.overrides[activeDesktopCase.caseId]!.overrideStatus]})
                           </Badge>
                         ) : null}
-                        {run.classifications[activeDesktopCase.caseId] ? (
+                        {effectiveClassifications[activeDesktopCase.caseId] ? (
                           <Badge variant="gold" className="text-[11px]">
-                            {run.classifications[activeDesktopCase.caseId]}
+                            {effectiveClassifications[activeDesktopCase.caseId]}
                           </Badge>
                         ) : null}
                         <StatusBadge status={outcomeToBadgeStatus(activeDesktopCase.status)} />
@@ -1337,29 +1454,18 @@ export function QaRunDetails({
                       }
                       input={snapshots.get(activeDesktopCase.caseId)?.testData ?? ""}
                       expected={snapshots.get(activeDesktopCase.caseId)?.expected ?? ""}
-                      category={run.classifications[activeDesktopCase.caseId]}
-                      override={run.overrides?.[activeDesktopCase.caseId]}
-                      onClassify={
-                        canClassify
-                          ? (category) =>
-                              void act(async () => {
-                                await qaRequest(url, {
-                                  action: "classify",
-                                  caseId: activeDesktopCase.caseId,
-                                  category,
-                                });
-                                setRun(
-                                  (current) =>
-                                    current && {
-                                      ...current,
-                                      classifications: {
-                                        ...current.classifications,
-                                        [activeDesktopCase.caseId]: category,
-                                      },
-                                    },
-                                );
-                              })
-                          : undefined
+                      manualCategory={classifications[activeDesktopCase.caseId]}
+                      overrideRecord={classificationOverrides[activeDesktopCase.caseId]}
+                      canClassify={canClassify}
+                      certified={isRunCertified}
+                      onClassify={(category, reason) =>
+                        handleClassifyCase(activeDesktopCase.caseId, category, reason)
+                      }
+                      onResetClassification={(reason) =>
+                        handleResetCaseClassification(activeDesktopCase.caseId, reason)
+                      }
+                      onOverride={
+                        canClassify && run.status === "COMPLETED"
                       }
                       onOverride={
                         canClassify && run.status === "COMPLETED"
@@ -1413,29 +1519,19 @@ export function QaRunDetails({
                     }
                     input={snapshots.get(item.caseId)?.testData ?? ""}
                     expected={snapshots.get(item.caseId)?.expected ?? ""}
-                    category={run.classifications[item.caseId]}
-                    override={run.overrides?.[item.caseId]}
-                    onClassify={
-                      canClassify
-                        ? (category) =>
-                            void act(async () => {
-                              await qaRequest(url, {
-                                action: "classify",
-                                caseId: item.caseId,
-                                category,
-                              });
-                              setRun(
-                                (current) =>
-                                  current && {
-                                    ...current,
-                                    classifications: {
-                                      ...current.classifications,
-                                      [item.caseId]: category,
-                                    },
-                                  },
-                              );
-                            })
-                        : undefined
+                    effectiveCategory={effectiveClassifications[item.caseId]}
+                    manualCategory={classifications[item.caseId]}
+                    overrideRecord={classificationOverrides[item.caseId]}
+                    canClassify={canClassify}
+                    certified={isRunCertified}
+                    onClassify={(category, reason) =>
+                      handleClassifyCase(item.caseId, category, reason)
+                    }
+                    onResetClassification={(reason) =>
+                      handleResetCaseClassification(item.caseId, reason)
+                    }
+                    onOverride={
+                      canClassify && run.status === "COMPLETED"
                     }
                     onOverride={
                       canClassify && run.status === "COMPLETED"
@@ -1562,10 +1658,19 @@ function ResultCase({
   onToggle,
   input,
   expected,
+  onToggle,
+  input,
+  expected,
+  effectiveCategory,
+  manualCategory,
+  overrideRecord,
+  canClassify,
+  certified,
   category,
   override,
   editUrl,
   onClassify,
+  onResetClassification,
   onOverride,
   onClearOverride,
 }: {
@@ -1576,10 +1681,19 @@ function ResultCase({
   onToggle: () => void;
   input: string;
   expected: string;
+  onToggle: () => void;
+  input: string;
+  expected: string;
+  effectiveCategory?: string | undefined;
+  manualCategory?: string | undefined;
+  overrideRecord?: FailureClassificationOverrideRecord | undefined;
+  canClassify: boolean;
+  certified: boolean;
   category?: string | undefined;
   override?: QaVerdictOverride | undefined;
   editUrl?: string | undefined;
-  onClassify?: ((value: string) => void) | undefined;
+  onClassify: (category: FailureCategory, reason: string) => Promise<void>;
+  onResetClassification: (reason: string) => Promise<void>;
   onOverride?: ((overrideStatus: QaVerdictOverrideStatus, reason: string) => Promise<void>) | undefined;
   onClearOverride?: (() => Promise<void>) | undefined;
 }) {
@@ -1641,9 +1755,9 @@ function ResultCase({
               Overridden
             </Badge>
           )}
-          {category && (
+          {effectiveCategory && (
             <Badge variant="gold" className="text-[11px]">
-              {category}
+              {effectiveCategory}
             </Badge>
           )}
           {screenshots.length > 0 && (
@@ -1665,10 +1779,18 @@ function ResultCase({
           runId={runId}
           input={input}
           expected={expected}
+          runId={runId}
+          input={input}
+          expected={expected}
+          manualCategory={manualCategory}
+          overrideRecord={overrideRecord}
+          canClassify={canClassify}
+          certified={certified}
           category={category}
           override={override}
           editUrl={editUrl}
           onClassify={onClassify}
+          onResetClassification={onResetClassification}
           onOverride={onOverride}
           onClearOverride={onClearOverride}
           borderedTop
@@ -1678,132 +1800,148 @@ function ResultCase({
   );
 }
 
-function QaVerdictOverridePanel({
-  caseKey,
-  currentStatus,
-  override,
-  onOverride,
-  onClearOverride,
+function classificationSourceBadgeMeta(
+  source: ResolvedFailureClassification["source"],
+): { label: string; variant: "default" | "gold" | "emerald" | "muted"; className?: string } {
+  switch (source) {
+    case "auto_deterministic":
+      return { label: "Auto", variant: "default", className: "border-[var(--primary)]/35 bg-[var(--primary)]/10 text-[var(--text-primary)]" };
+    case "auto_ai_assisted":
+      return { label: "AI", variant: "emerald" };
+    case "manual_override":
+      return { label: "Overridden", variant: "gold" };
+    case "historical":
+      return { label: "Historical", variant: "muted" };
+    case "unclassified":
+      return { label: "Unclassified", variant: "muted" };
+  }
+}
+
+function FailureClassificationPanel({
+  item,
+  manualCategory,
+  overrideRecord,
+  canClassify,
+  certified,
+  onClassify,
+  onResetClassification,
 }: {
-  caseKey: string;
-  currentStatus: OutcomeStatus;
-  override?: QaVerdictOverride | undefined;
-  onOverride?: ((overrideStatus: QaVerdictOverrideStatus, reason: string) => Promise<void>) | undefined;
-  onClearOverride?: (() => Promise<void>) | undefined;
+  item: QaResultCase;
+  manualCategory?: string | undefined;
+  overrideRecord?: FailureClassificationOverrideRecord | undefined;
+  canClassify: boolean;
+  certified: boolean;
+  onClassify: (category: FailureCategory, reason: string) => Promise<void>;
+  onResetClassification: (reason: string) => Promise<void>;
 }) {
-  const [nextStatus, setNextStatus] = useState<QaVerdictOverrideStatus>(
-    override?.overrideStatus ?? (currentStatus === "PASS" ? "FAIL" : "PASS"),
+  const resolved = useMemo(
+    () => resolveCaseFailureClassification(item, manualCategory, overrideRecord),
+    [item, manualCategory, overrideRecord],
   );
-  const [reason, setReason] = useState(override?.reason ?? "");
-  const [submitting, setSubmitting] = useState(false);
+  const [mode, setMode] = useState<"view" | "edit" | "reset">("view");
+  const [draftCategory, setDraftCategory] = useState<string>(resolved.effectiveCategory !== UNCLASSIFIED_CATEGORY ? resolved.effectiveCategory : "");
+  const [draftReason, setDraftReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState("");
 
-  if (!override && !onOverride) return null;
+  function openEdit() {
+    setDraftCategory(resolved.effectiveCategory !== UNCLASSIFIED_CATEGORY ? resolved.effectiveCategory : "");
+    setDraftReason("");
+    setLocalError("");
+    setMode("edit");
+  }
 
-  async function submitOverride(event: FormEvent<HTMLFormElement>) {
+  function openReset() {
+    setDraftReason("");
+    setLocalError("");
+    setMode("reset");
+  }
+
+  function cancelInline() {
+    setMode("view");
+    setDraftReason("");
+    setLocalError("");
+  }
+
+  async function submitEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!onOverride || reason.trim().length < 3) return;
-    setSubmitting(true);
+    if (!draftCategory) { setLocalError("Select a failure category."); return; }
+    const trimmed = draftReason.trim();
+    if (trimmed.length < 3 || trimmed.length > 500) { setLocalError("Enter a brief reason (3–500 characters)."); return; }
+    setSaving(true);
+    setLocalError("");
     try {
-      await onOverride(nextStatus, reason.trim());
-    } finally {
-      setSubmitting(false);
+      await onClassify(draftCategory as FailureCategory, trimmed);
+      setMode("view");
+      setDraftReason("");
+    } catch (cause) {
+      setLocalError(cause instanceof Error ? cause.message : "Unable to update classification.");
+    } finally { setSaving(false); }
+  }
+
+  async function submitReset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = draftReason.trim();
+    if (trimmed.length < 3 || trimmed.length > 500) { setLocalError("Enter a brief reason (3–500 characters)."); return; }
+    setSaving(true);
+    setLocalError("");
+    try {
+      await onResetClassification(trimmed);
+      setMode("view");
+      setDraftReason("");
+    } catch (cause) {
+      setLocalError(cause instanceof Error ? cause.message : "Unable to reset classification.");
+    } finally { setSaving(false); }
+  }
+
+  return (
     }
   }
 
   return (
     <section
-      aria-label={`QA verdict override for ${caseKey}`}
-      className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 p-3.5 text-xs"
+      aria-label={`Failure classification for ${item.key}`}
+      className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="font-semibold uppercase tracking-wide text-[var(--text-primary)]">
-            QA Verdict Override
-          </h3>
-          {override ? (
-            <Badge variant="default" className="text-[11px]">
-              Original: {outcomeLabels[override.originalStatus]} → QA Override: {outcomeLabels[override.overrideStatus]}
-            </Badge>
-          ) : currentStatus === "NEEDS_REVIEW" ? (
-            <Badge variant="gold" className="text-[11px]">
-              Needs QA Decision
-            </Badge>
-          ) : null}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">Failure Classification</h3>
+          <Badge variant={resolved.effectiveCategory === UNCLASSIFIED_CATEGORY ? "muted" : "gold"} className="text-[11px]">{resolved.effectiveCategory}</Badge>
+          <Badge variant={classificationSourceBadgeMeta(resolved.source).variant} className="text-[11px]">{classificationSourceBadgeMeta(resolved.source).label}</Badge>
+          {resolved.isOverridden && resolved.originalCategory ? <Badge variant="muted" className="text-[11px]">Original: {resolved.originalCategory}</Badge> : null}
         </div>
-        {override && onClearOverride && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={submitting}
-            onClick={async () => {
-              setSubmitting(true);
-              try {
-                await onClearOverride();
-                setReason("");
-              } finally {
-                setSubmitting(false);
-              }
-            }}
-          >
-            Revert to Automated Verdict
-          </Button>
-        )}
+        {canClassify && mode === "view" ? (
+          <div className="flex gap-1.5">
+            <Button type="button" variant="outline" size="sm" disabled={certified || saving} onClick={openEdit}>Edit</Button>
+            {resolved.isOverridden && item.autoFailureClassification ? <Button type="button" variant="ghost" size="sm" disabled={certified || saving} onClick={openReset}>Reset</Button> : null}
+          </div>
+        ) : null}
       </div>
-
-      {override && (
-        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-2 text-xs">
-          <p className="text-[var(--text-primary)]">
-            <strong>Override reason:</strong> {formatCredentialsForDisplay(override.reason)}
-          </p>
-          <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-            Recorded by <strong>{override.actorName}</strong> on {formatReportTimestampUtc(override.updatedAt)}
-          </p>
-        </div>
-      )}
-
-      {onOverride && (
-        <form onSubmit={submitOverride} className="grid gap-2.5 sm:grid-cols-[150px_minmax(0,1fr)_auto] sm:items-end">
-          <div className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-              Override verdict
-            </span>
-            <SelectField
-              aria-label={`Override verdict for ${caseKey}`}
-              value={nextStatus}
-              onValueChange={(value) => setNextStatus(value as QaVerdictOverrideStatus)}
-              className="h-8 text-xs"
-              options={qaOverrideStatuses.map((status) => ({
-                value: status,
-                label: outcomeLabels[status],
-              }))}
-            />
-          </div>
-          <div className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-              Mandatory reason (audited &amp; reported)
-            </span>
-            <Input
-              aria-label={`Override reason for ${caseKey}`}
-              className="h-8 text-xs"
-              maxLength={1000}
-              required
-              minLength={3}
-              placeholder="Explain why QA is overriding the automated verdict..."
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-            />
-          </div>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={submitting || reason.trim().length < 3}
-            className="h-8"
-          >
-            {submitting ? "Saving…" : override ? "Update Override" : "Save Override"}
-          </Button>
-        </form>
-      )}
+      {(resolved.systemReason || resolved.overrideReason) && <div className="space-y-1 text-xs">
+        {resolved.systemReason ? <p className="break-words text-[var(--text-secondary)]"><strong>Reason:</strong> {formatCredentialsForDisplay(resolved.systemReason)}</p> : null}
+        {resolved.overrideReason ? <p className="break-words text-[var(--text-secondary)]"><strong>QA override reason:</strong> {formatCredentialsForDisplay(resolved.overrideReason)}{resolved.overrideActorEmail ? ` · ${resolved.overrideActorEmail}` : ""}</p> : null}
+      </div>}
+      {mode === "edit" && canClassify && !certified && <form onSubmit={submitEdit} className="space-y-2.5">
+        <SelectField aria-label={`Failure classification for ${item.key}`} value={draftCategory} onValueChange={setDraftCategory} placeholder="Select category" options={failureCategories.map(option => ({ value: option, label: option }))} />
+        <Input value={draftReason} onChange={event => setDraftReason(event.target.value)} minLength={3} maxLength={500} required placeholder="Why are you changing this category?" aria-label={`Classification override reason for ${item.key}`} />
+        {localError ? <p role="alert" className="text-xs text-[var(--status-fail-fg)]">{localError}</p> : null}
+        <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={cancelInline}>Cancel</Button>
+        <Button type="submit" size="sm" disabled={saving || !draftCategory || draftReason.trim().length < 3 || draftReason.trim().length > 500}>{saving ? "Saving…" : "Save"}</Button>
+      </form>}
+      {mode === "reset" && canClassify && !certified && <form onSubmit={submitReset} className="space-y-2.5">
+        <p className="text-xs text-[var(--text-secondary)]">Restore automatic category <strong>{resolved.originalCategory}</strong>.</p>
+        <Input value={draftReason} onChange={event => setDraftReason(event.target.value)} minLength={3} maxLength={500} required placeholder="Why are you restoring the automatic category?" aria-label={`Classification reset reason for ${item.key}`} />
+        {localError ? <p role="alert" className="text-xs text-[var(--status-fail-fg)]">{localError}</p> : null}
+        <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={cancelInline}>Cancel</Button>
+        <Button type="submit" variant="outline" size="sm" disabled={saving || draftReason.trim().length < 3 || draftReason.trim().length > 500}>{saving ? "Resetting…" : "Confirm Reset"}</Button>
+      </form>}
+      {(resolved.evidenceRefs.length > 0 || resolved.attemptClassifications.length > 1) && <details className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 py-1.5 text-xs">
+        <summary className="cursor-pointer select-none font-medium text-[var(--text-secondary)]">Evidence</summary>
+        <div className="mt-2 space-y-2">{resolved.evidenceRefs.map((ref, idx) => <Badge key={`${ref}-${idx}`} variant="muted" className="font-mono text-[10.5px]">{formatCredentialsForDisplay(ref)}</Badge>)}{resolved.attemptClassifications.map(entry => <p key={`attempt-cls-${entry.attempt}`}>Attempt {entry.attempt}: {entry.category} ({entry.source}){entry.reason ? ` — ${formatCredentialsForDisplay(entry.reason)}` : ""}</p>)}</div>
+      </details>}
+    </section>
+  );
+}
     </section>
   );
 }
@@ -1813,10 +1951,18 @@ function ResultCaseBody({
   runId,
   input,
   expected,
-  category,
-  override,
+  runId,
+  input,
+  expected,
+  manualCategory,
+  overrideRecord,
+  canClassify,
+  certified,
   editUrl,
   onClassify,
+  onResetClassification,
+  category,
+  override,
   onOverride,
   onClearOverride,
   borderedTop = false,
@@ -1825,10 +1971,18 @@ function ResultCaseBody({
   runId: string;
   input: string;
   expected: string;
+  runId: string;
+  input: string;
+  expected: string;
+  manualCategory?: string | undefined;
+  overrideRecord?: FailureClassificationOverrideRecord | undefined;
+  canClassify: boolean;
+  certified: boolean;
+  editUrl?: string | undefined;
+  onClassify: (category: FailureCategory, reason: string) => Promise<void>;
+  onResetClassification: (reason: string) => Promise<void>;
   category?: string | undefined;
   override?: QaVerdictOverride | undefined;
-  editUrl?: string | undefined;
-  onClassify?: ((value: string) => void) | undefined;
   onOverride?: ((overrideStatus: QaVerdictOverrideStatus, reason: string) => Promise<void>) | undefined;
   onClearOverride?: (() => Promise<void>) | undefined;
   borderedTop?: boolean;
@@ -1941,12 +2095,48 @@ function ResultCaseBody({
               Plain-language turn-by-turn validation results
             </span>
           </div>
-          {conversationAttempts.map((attempt) => (
+          {conversationAttempts.map((attempt) => {
+            const attemptCategories = summarizeAttemptValidationCategories(
+              attempt.turns ?? [],
+              attempt.conversationTrace,
+            );
+            return (
             <section key={attempt.attempt} className="space-y-2.5" aria-label={`Attempt ${attempt.attempt}`}>
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                Attempt {attempt.attempt}
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  Attempt {attempt.attempt}
+                </h4>
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  aria-label={`Attempt ${attempt.attempt} validation categories`}
+                >
+                  {attemptCategories.map((cat) => (
+                    <Badge
+                      key={cat.key}
+                      variant="muted"
+                      className={cn(
+                        "px-2 py-0.5 text-[10px]",
+                        validationStatusBadgeClass(cat.status),
+                      )}
+                      title={`${cat.label}: ${cat.status}`}
+                    >
+                      {cat.label}: {cat.status}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
               {attempt.turns?.map((turn) => {
+                const validation = buildTurnValidationSummary(
+                  turn,
+                  attempt.conversationTrace,
+                );
+                const categoryPills = [
+                  { key: "response", label: "Response", status: validation.response.status },
+                  { key: "intent", label: "NLU", status: validation.intent.status },
+                  { key: "context", label: "Context", status: validation.context.status },
+                  { key: "behavior", label: "Behavior", status: validation.behavior.status },
+                  { key: "flow", label: "Flow", status: validation.flow.status },
+                ] as const;
                 const turnTone =
                   turn.status === "PASS"
                     ? "border-l-[var(--status-pass-fg)] bg-[var(--surface-primary)]"
@@ -1973,7 +2163,7 @@ function ResultCaseBody({
                         </Badge>
                         {turn.score !== undefined && (
                           <Badge variant="muted" className="tabular-nums text-[11px]">
-                            Score: {turn.score}%
+                            Match: {turn.score}%
                           </Badge>
                         )}
                         {turn.appliedThresholds && (
@@ -1990,7 +2180,7 @@ function ResultCaseBody({
                                 : "muted"
                           }
                           className={cn(
-                            "text-[11px]",
+                            "text-[11px] font-semibold",
                             (turn.status === "FAIL" || turn.status === "ERROR") &&
                               "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]",
                           )}
@@ -1998,6 +2188,25 @@ function ResultCaseBody({
                           {conversationTurnLabels[turn.status]}
                         </Badge>
                       </div>
+                    </div>
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      aria-label={`Turn ${turn.number} validation categories`}
+                    >
+                      {categoryPills.map((pill) => (
+                        <Badge
+                          key={pill.key}
+                          variant="muted"
+                          className={cn(
+                            "px-2 py-0.5 text-[11px]",
+                            validationStatusBadgeClass(pill.status),
+                          )}
+                          title={`${pill.label}: ${pill.status}`}
+                        >
+                          <span>{pill.label}</span>
+                          <span className="opacity-75">· {pill.status}</span>
+                        </Badge>
+                      ))}
                     </div>
                     <p className="text-sm text-[var(--text-primary)]">
                       {formatCredentialsForDisplay(turn.explanation)}
@@ -2043,16 +2252,280 @@ function ResultCaseBody({
                           <div>{turn.method}</div>
                           <div className="text-[11px] text-[var(--text-secondary)]">
                             {conversationTurnLabels[turn.status]}
-                            {turn.score !== undefined ? ` · ${turn.score}%` : ""}
+                            {turn.score !== undefined ? ` · Match ${turn.score}%` : ""}
                           </div>
                         </dd>
                       </div>
                     </dl>
+                    <details className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/20 px-3 py-2 text-xs">
+                      <summary className="cursor-pointer select-none font-semibold text-[var(--text-primary)]">
+                        Validation details
+                      </summary>
+                      <div className="mt-2.5 space-y-3 border-t border-[var(--border-subtle)]/60 pt-2.5">
+                        {/* Separate Metrics Row: AIV-02 Match Score & AIV-03 Native NLU Confidence (opt-in Intent Score only when explicitly recorded) */}
+                        <dl
+                          className={cn(
+                            "grid gap-2",
+                            validation.intent.hasOptInIntentAlignment
+                              ? "sm:grid-cols-3"
+                              : "sm:grid-cols-2",
+                          )}
+                        >
+                          <div className="rounded border border-[var(--border-subtle)]/60 bg-[var(--surface-primary)]/70 px-2.5 py-1.5">
+                            <dt className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                              Match Score
+                            </dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
+                              {validation.response.matchScoreLabel}
+                            </dd>
+                          </div>
+                          <div className="rounded border border-[var(--border-subtle)]/60 bg-[var(--surface-primary)]/70 px-2.5 py-1.5">
+                            <dt className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                              Native NLU Confidence
+                            </dt>
+                            <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
+                              {validation.intent.nativeNluConfidenceLabel}
+                            </dd>
+                          </div>
+                          {validation.intent.hasOptInIntentAlignment && (
+                            <div className="rounded border border-[var(--border-subtle)]/60 bg-[var(--surface-primary)]/70 px-2.5 py-1.5">
+                              <dt className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                                Intent Score (Opt-in)
+                              </dt>
+                              <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
+                                {validation.intent.intentScoreLabel}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+
+                        {/* Optional Opt-in Intent Alignment (shown only when explicitly recorded) */}
+                        {validation.intent.hasOptInIntentAlignment && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                Intent alignment (opt-in):
+                              </span>
+                              <Badge
+                                variant="muted"
+                                className={cn(
+                                  "px-1.5 py-0 text-[10px]",
+                                  validationStatusBadgeClass(validation.intent.status),
+                                )}
+                              >
+                                {validation.intent.status}
+                              </Badge>
+                              {validation.intent.reusedSemantic && (
+                                <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                                  Reused semantic
+                                </Badge>
+                              )}
+                              {validation.intent.reportingOnly && (
+                                <span className="text-[11px] text-[var(--text-secondary)]">
+                                  Reporting only (calibration pending)
+                                </span>
+                              )}
+                            </div>
+                            {validation.intent.expectedIntent && (
+                              <p className="text-[var(--text-secondary)]">
+                                Expected intent:{" "}
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  {formatCredentialsForDisplay(validation.intent.expectedIntent)}
+                                </span>
+                                {validation.intent.decision ? ` · Decision: ${validation.intent.decision}` : ""}
+                              </p>
+                            )}
+                            {validation.intent.explanation && (
+                              <p className="whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+                                {formatCredentialsForDisplay(validation.intent.explanation)}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Native NLU Status & Entity Checks */}
+                        {(validation.intent.nluStatus !== "Not recorded" ||
+                          validation.intent.nluChecks.length > 0) && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                Native NLU:
+                              </span>
+                              <Badge
+                                variant="muted"
+                                className={cn(
+                                  "px-1.5 py-0 text-[10px]",
+                                  validationStatusBadgeClass(validation.intent.nluStatus),
+                                )}
+                              >
+                                {validation.intent.nluStatus}
+                              </Badge>
+                              {validation.intent.nluObservedIntent && (
+                                <span className="text-[var(--text-secondary)]">
+                                  Observed intent:{" "}
+                                  <span className="font-medium text-[var(--text-primary)]">
+                                    {formatCredentialsForDisplay(validation.intent.nluObservedIntent)}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                            {validation.intent.nluSummary && (
+                              <p className="text-[var(--text-secondary)]">
+                                {formatCredentialsForDisplay(validation.intent.nluSummary)}
+                              </p>
+                            )}
+                            {validation.intent.nluChecks.length > 0 && (
+                              <ul className="space-y-1 pl-3 text-[var(--text-secondary)]">
+                                {validation.intent.nluChecks.map((check, idx) => (
+                                  <li key={`${check.field}-${check.entityName ?? idx}`} className="break-words">
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      {check.field}
+                                      {check.entityName ? ` (${formatCredentialsForDisplay(check.entityName)})` : ""}:
+                                    </span>{" "}
+                                    {check.status} — {formatCredentialsForDisplay(check.reason)}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Context Recall Checks & Repeated-Question Findings */}
+                        {(validation.context.status !== "Not recorded" ||
+                          validation.context.recallChecks.length > 0 ||
+                          validation.context.findings.length > 0) && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                Context:
+                              </span>
+                              <Badge
+                                variant="muted"
+                                className={cn(
+                                  "px-1.5 py-0 text-[10px]",
+                                  validationStatusBadgeClass(validation.context.status),
+                                )}
+                              >
+                                {validation.context.status}
+                              </Badge>
+                              {validation.context.recallSummary && (
+                                <span className="text-[var(--text-secondary)]">
+                                  {validation.context.recallSummary}
+                                </span>
+                              )}
+                              {validation.context.repeatSummary && (
+                                <span className="text-[var(--text-secondary)]">
+                                  · {validation.context.repeatSummary}
+                                </span>
+                              )}
+                            </div>
+                            {validation.context.recallChecks.length > 0 && (
+                              <ul className="space-y-1 pl-3 text-[var(--text-secondary)]">
+                                {validation.context.recallChecks.map((check, idx) => (
+                                  <li key={`recall-${check.slot}-${idx}`} className="break-words">
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      Recall {formatCredentialsForDisplay(check.slot)}
+                                    </span>{" "}
+                                    ({check.status}): {formatCredentialsForDisplay(check.reason)}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {validation.context.findings.length > 0 && (
+                              <ul className="space-y-1 pl-3 text-[var(--text-secondary)]">
+                                {validation.context.findings.map((finding, idx) => (
+                                  <li key={`repeat-${finding.slot}-${idx}`} className="break-words">
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      Slot {formatCredentialsForDisplay(finding.slot)}
+                                    </span>{" "}
+                                    ({finding.classification}): {formatCredentialsForDisplay(finding.reason)}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Behavioral Checks (including initial greeting on Turn 1) */}
+                        {(validation.behavior.status !== "Not recorded" ||
+                          validation.behavior.checks.length > 0) && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                Behavior:
+                              </span>
+                              <Badge
+                                variant="muted"
+                                className={cn(
+                                  "px-1.5 py-0 text-[10px]",
+                                  validationStatusBadgeClass(validation.behavior.status),
+                                )}
+                              >
+                                {validation.behavior.status}
+                              </Badge>
+                              {validation.behavior.summary && (
+                                <span className="text-[var(--text-secondary)]">
+                                  {formatCredentialsForDisplay(validation.behavior.summary)}
+                                </span>
+                              )}
+                            </div>
+                            {validation.behavior.checks.length > 0 && (
+                              <ul className="space-y-1 pl-3 text-[var(--text-secondary)]">
+                                {validation.behavior.checks.map((check, idx) => (
+                                  <li key={`behavior-${check.id ?? check.type}-${idx}`} className="break-words">
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      {check.stage === "initial_greeting" ? "Initial greeting" : check.type}
+                                    </span>{" "}
+                                    ({check.status}): {formatCredentialsForDisplay(check.reason)}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Flow / Branching Decision */}
+                        {validation.flow.status !== "Not recorded" && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                Flow:
+                              </span>
+                              <Badge
+                                variant="muted"
+                                className={cn(
+                                  "px-1.5 py-0 text-[10px]",
+                                  validationStatusBadgeClass(validation.flow.status),
+                                )}
+                              >
+                                {validation.flow.status}
+                              </Badge>
+                              {validation.flow.matchedRuleId && (
+                                <span className="text-[var(--text-secondary)]">
+                                  Rule: {formatCredentialsForDisplay(validation.flow.matchedRuleId)}
+                                </span>
+                              )}
+                              {validation.flow.destinationTurnId && (
+                                <span className="text-[var(--text-secondary)]">
+                                  → {formatCredentialsForDisplay(validation.flow.destinationTurnId)}
+                                </span>
+                              )}
+                            </div>
+                            {validation.flow.reason && (
+                              <p className="text-[var(--text-secondary)]">
+                                {formatCredentialsForDisplay(validation.flow.reason)}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </details>
                   </article>
                 );
               })}
             </section>
-          ))}
+            );
+          })}
         </section>
       ) : <dl className="grid gap-3 md:grid-cols-3">
             <div className="rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-secondary)]/25 p-3">
@@ -2276,40 +2749,29 @@ function ResultCaseBody({
             </section>
           )}
 
-          <div className="flex flex-wrap items-center gap-4">
-            {editUrl && (
+          {editUrl && (
+            <div className="flex flex-wrap items-center gap-4">
               <Button variant="outline" size="sm" asChild>
                 <Link href={editUrl}>
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   Edit
                 </Link>
               </Button>
-            )}
-            {item.status !== "PASS" &&
-              item.status !== "SKIPPED" &&
-              (onClassify ? (
-                <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
-                  <span>Failure classification</span>
-                  <SelectField
-                    aria-label={`Failure classification for ${item.key}`}
-                    value={category ?? ""}
-                    onValueChange={onClassify}
-                    placeholder="Select category"
-                    className="h-8 w-44 text-xs"
-                    options={failureCategories.map((option) => ({
-                      value: option,
-                      label: option,
-                    }))}
-                  />
-                </div>
-              ) : (
-                category && (
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Failure classification: <strong className="text-[var(--text-primary)]">{category}</strong>
-                  </p>
-                )
-              ))}
-          </div>
+            </div>
+          )}
+
+          {isClassifiableFailureStatus(item.status) && (
+            <FailureClassificationPanel
+              key={item.caseId}
+              item={item}
+              manualCategory={manualCategory}
+              overrideRecord={overrideRecord}
+              canClassify={canClassify}
+              certified={certified}
+              onClassify={onClassify}
+              onResetClassification={onResetClassification}
+            />
+          )}
 
           {item.attempts.map((attempt) => {
             const attemptShots = screenshots.filter(

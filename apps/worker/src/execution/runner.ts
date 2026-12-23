@@ -65,6 +65,7 @@ import {
 import { writeWorkflowProgress } from "../workflow/progress.js";
 import { browserChatSetupRequired, type HandoverPlatformEvidence, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
 import { formatTurnBehaviorSummary } from "../qa/behavior-validation.ts";
+import { formatTurnIntentAlignmentSummary, type IntentAlignmentEvaluator } from "../qa/intent-alignment.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
 import { formatTurnNluSummary, planTurnResults, runBrowserConversation } from "./browser-conversation.ts";
 import { formatTurnBranchSummary } from "./conversation-branching.ts";
@@ -121,6 +122,7 @@ export interface RunnerOptions {
     retryDelayMs?: number;
     caseValidation?: ReadonlyMap<string, QaCaseContent>;
     semantic?: SemanticEvaluator;
+    intentAlignmentEvaluator?: IntentAlignmentEvaluator | undefined;
     nluCaptureSources?: readonly NluCaptureSourceConfig[] | undefined;
     now?: (() => Date) | undefined;
     handoverEvidence?: HandoverPlatformEvidence | undefined;
@@ -727,6 +729,7 @@ export async function executeAttempt(
                 sensitiveValues,
                 checkPage,
                 semantic: options.semantic,
+                ...(options.intentAlignmentEvaluator ? { intentAlignmentEvaluator: options.intentAlignmentEvaluator } : {}),
                 allowedOrigins: origins,
                 ...(options.nluCaptureSources ? { nluCaptureSources: options.nluCaptureSources } : {}),
                 ...(options.now ? { now: options.now } : {}),
@@ -816,6 +819,21 @@ export async function executeAttempt(
                         level,
                         "runner",
                         redactEvidenceValue(`Turn ${turn.number} ${formatTurnBehaviorSummary(turn.behaviorValidation)}`, sensitiveValues),
+                        turn.number - 1,
+                    );
+                }
+                if (turn.intentAlignment && turn.intentAlignment.decision !== "not_applicable") {
+                    const level = turn.intentAlignment.controlsVerdict && turn.intentAlignment.decision === "misaligned"
+                        ? "error"
+                        : turn.intentAlignment.decision === "misaligned"
+                            || turn.intentAlignment.decision === "uncertain"
+                            || turn.intentAlignment.decision === "unavailable"
+                            ? "warn"
+                            : "info";
+                    logCollector.push(
+                        level,
+                        "runner",
+                        redactEvidenceValue(`Turn ${turn.number} ${formatTurnIntentAlignmentSummary(turn.intentAlignment)}`, sensitiveValues),
                         turn.number - 1,
                     );
                 }

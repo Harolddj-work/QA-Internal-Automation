@@ -79,3 +79,80 @@ These 8 failures are pre-existing and out of scope for Packages 1A and 1B.
 | `npm.cmd run typecheck` | Pass (0 errors) | 0 |
 
 **Browser visual QA status:** Not executed in Package 4A (only Agent 04 — Frontend was authorized; no live Browser subagent or authenticated session run). Manual dark/light verification instructions are provided in the completion report.
+
+## Package 4A.1 Post-Implementation Verification
+
+| Command | Result | Exit Code |
+| --- | --- | --- |
+| `npx.cmd tsx --test src/modules/test-cases/__tests__/package4a-persistence-and-import.test.ts src/modules/test-cases/__tests__/aiv05-config-preservation.test.ts src/modules/test-cases/__tests__/aiv04-config-preservation.test.ts src/modules/test-cases/__tests__/aiv03-config-preservation.test.ts src/modules/test-cases/__tests__/qa-case-library.test.ts src/modules/test-cases/__tests__/qa-preparation.test.ts` | **45/45 pass** (7,228 ms) | 0 |
+| `npx.cmd eslint` (4 frontend files, Agent 04) | **0 errors** (0 warnings in `behavior-check-editor.tsx`, `conversation-builder-panel.tsx`, `case-details-drawer.tsx`; 6 pre-existing warnings in `qa-case-library.tsx`) | 0 |
+| `npx.cmd eslint` (`case-editor-state.ts` + `package4a-persistence-and-import.test.ts`) | **0 errors, 0 warnings** | 0 |
+| `npx.cmd tsc --noEmit -p apps/worker/tsconfig.json` | Pass (0 errors) | 0 |
+| `npm.cmd run typecheck` | Pass (0 errors) | 0 |
+| `npm.cmd run build` (`next build --webpack`) | Pass (**38/38** routes compiled; 0 errors) | 0 |
+
+**Browser verification (`Agent 05 — Verification`):** **BLOCKED** — Chrome remote debugging (`DevToolsActivePort`) was unavailable, so before/after screenshots and live responsive/theme browser checks could not be captured automatically.
+
+## AUTO-1A Post-Implementation Verification
+
+| Command | Result | Exit Code |
+| --- | --- | --- |
+| `npx.cmd tsx --test apps/worker/src/execution/tests/case-analyzer.test.ts apps/worker/src/execution/tests/nlu-validation.test.ts apps/worker/src/execution/tests/nlu-capture.test.ts apps/worker/src/execution/tests/conversation-multiturn.test.ts apps/worker/src/execution/tests/behavior-validation.test.ts apps/worker/src/execution/tests/behavior-execution-integration.test.ts` | **68/68 pass** (45,002 ms) | 0 |
+| `npx.cmd tsx --test src/modules/test-cases/__tests__/auto1a-preparation.test.ts src/modules/test-cases/__tests__/qa-preparation.test.ts src/modules/test-cases/__tests__/package4a-persistence-and-import.test.ts src/modules/test-cases/__tests__/aiv03-config-preservation.test.ts src/modules/test-cases/__tests__/aiv04-config-preservation.test.ts src/modules/test-cases/__tests__/aiv05-config-preservation.test.ts src/modules/test-cases/__tests__/qa-case-library.test.ts` | **48/48 pass** (10,872 ms) | 0 |
+| `npx.cmd tsc --noEmit -p apps/worker/tsconfig.json` | Pass (0 errors) | 0 |
+| `npm.cmd run typecheck` | Pass (0 errors) | 0 |
+| `npx.cmd eslint` (8 AUTO-1A modified/new files) | **0 errors** (2 pre-existing warnings in `qa-workflow.ts`) | 0 |
+| `npm.cmd run build` (`next build --webpack`) | Pass (**38/38** routes compiled; 0 errors; pre-existing warning in `src/app/api/system/status/route.ts`) | 0 |
+
+**Test-fixture alignment note (Option A — strict `status`/`readiness` alignment):**
+- `aiv03-config-preservation.test.ts` and `package4a-persistence-and-import.test.ts` previously prepared `metadataPolicy: "required"` NLU cases without an available NLU source and asserted `status: "READY"`. Under AUTO-1A, `prepareLibraryCases()` maps `readiness: "unsupported_or_unavailable"` to `status: "UNSUPPORTED"` so required unavailable evidence is never silently downgraded or reported as `READY`. Those two fixture calls now pass `{ projectPolicy: { availableNluSources: ["test-nlu-source"] } }` to exercise the available-NLU `READY` path cleanly.
+- Pre-existing `8/107` worker baseline failures (`browser.integration.test.ts`, `project-environment.test.ts`, `qa-workflow.test.ts`) remain untouched and were not re-run as a full suite.
+
+## Consolidated AUTO-1B / AUTO-1C / AUTO-1D Final Verification
+
+| Command | Result | Exit Code |
+| --- | --- | --- |
+| Consolidated root suite (`auto1a-preparation`, `auto1b-cache-and-snapshots`, `project-qa-policy`, `auto1d-exception-ux`, `qa-preparation`, `package4a-persistence-and-import`, `aiv03/04/05-config-preservation`, `qa-case-library`, `failure-classification`) | **81/81 pass** (11,902 ms) | 0 |
+| Full worker `npm.cmd run test:execution --workspace=apps/worker` (parallel w/ build) | **197 tests: 184 pass**, 4 contention timeouts (re-run standalone below), **9 pre-existing** | 1 |
+| Standalone re-run: `behavior-execution-integration.test.ts` + `nlu-execution-integration.test.ts` | **16/16 pass** (68,317 ms) | 0 |
+| Standalone re-run: `browser-conversation.test.ts` + `browser.integration.test.ts` | `browser-conversation`: **6/6 pass**; `browser.integration`: **5 pre-existing** `screenshots.ts` `__name` failures | 1 |
+| `npx.cmd tsc --noEmit -p apps/worker/tsconfig.json` | Pass (**0 errors**) | 0 |
+| `npm.cmd run typecheck` | Pass (**0 errors**) | 0 |
+| Consolidated `npx.cmd eslint` (20 touched files) | Pass (**0 errors**; 7 pre-existing + 2 minor unused-var warnings in `project-qa-policy.ts`) | 0 |
+| `npm.cmd run build` (`next build --webpack`) | Pass (**38/38** routes incl. `/api/projects/[projectId]/policies`; 0 errors) | 0 |
+
+### Reassessed Pre-Existing Baseline Failures (Verified With Evidence)
+- `browser.integration.test.ts` (**5** — `:24`, `:75`, `:117`, `:152`, `:196`): `ReferenceError: __name is not defined` inside `apps/worker/src/execution/screenshots.ts` lines 35/135/236 under `tsx`/esbuild, plus cascading missing-screenshot assertions (including `:196`, which executes all 9 v4 actions & 7 assertions and fails at line 260 on `Screenshot unavailable`).
+- `project-environment.test.ts` (**2** — `:108`, `:141`): sanitized setup error message vs. `/approved-origin policy/`.
+- `qa-workflow.test.ts` (**2** — `:64`, `:106`): screenshot withheld message + screenshot count `[]` vs `[3]`.
+- **0 regressions** introduced by AUTO-1A, AUTO-1B, AUTO-1C, or AUTO-1D.
+
+### Build Warning Note
+- Webpack emitted a non-fatal warning on the dynamic `import()` expression in `src/modules/test-cases/services/qa-preparation.ts` (alongside the pre-existing `module.createRequire` warning in `src/app/api/system/status/route.ts`).
+
+## Consolidated AUTO-1E / Package 4B / Package 4C Verification
+
+| Command | Result | Exit Code |
+| --- | --- | --- |
+| Consolidated worker suite (`auto1e-intent-alignment`, `auto1e-runtime-integration`, `package4c-excel-turn-log`, `update`, `screenshots`, `browser-conversation`, `case-analyzer`, `nlu-validation`, `behavior-validation`) | **61/61 pass** (33,328 ms) | 0 |
+| Consolidated root suite (`package4b-validation-view`, `run-report`, `failure-classification`, `auto1a-preparation`, `auto1b-cache-and-snapshots`, `project-qa-policy`, `auto1d-exception-ux`, `qa-preparation`, `package4a-persistence-and-import`, `aiv03/04/05-config-preservation`, `qa-case-library`) | **96/96 pass** (14,878 ms) | 0 |
+| `npx.cmd tsc --noEmit -p apps/worker/tsconfig.json` | Pass (**0 errors**) | 0 |
+| `npm.cmd run typecheck` | Pass (**0 errors**) | 0 |
+| Consolidated `npx.cmd eslint` (15 AUTO-1E/4B/4C files) | Pass (**0 errors**; 1 pre-existing warning in `runner.ts:1036`) | 0 |
+| `npm.cmd run build` (`next build --webpack`) | Pass (**38/38** routes compiled; 0 errors) | 0 |
+
+**Test-fixture alignment notes (Package 4C 19-column `Conversation Turn Log`):**
+- Updated `browser-conversation.test.ts:190` from legacy string `"93%"` to numeric `0.93` with `numFmt: "0%"`.
+- Updated `run-report.test.ts:326` from legacy 10-column row to 19-column `Match Score` / `Intent Score` / `Native NLU Confidence` / `"Not recorded"` historical schema.
+
+
+## Master Implementation — Stage 4 Consolidated Verification (2026-12-22)
+- **Worker full suite (`npm run test:execution --workspace=apps/worker`):** **237 / 240 PASS** (23 suites, 94.7s).
+  - Baseline failures reduced from **9 → 3**: all 5 `browser.integration.test.ts` tests and 1 `qa-workflow.test.ts` test now **PASS** after `apps/worker/src/execution/screenshots.ts` remediation.
+  - Remaining 3 pre-existing unrelated failures: `project-environment.test.ts:108`, `project-environment.test.ts:141` (sanitized error string / approved-origin mock mismatch), `qa-workflow.test.ts:64` (outdated remark wording regex `/ended on a verification challenge/` vs `'Attempt 1: Screenshot withheld for a verification challenge.'`).
+- **Root automation, test-cases & projects suites (`tsx --test`):** **71 / 71 PASS** (`31/31` automation + `40/40` test-cases/projects).
+- **TypeScript:** `npx tsc --noEmit -p apps/worker/tsconfig.json` (**0 errors**), `npm run typecheck` (**0 errors**).
+- **ESLint:** 21 modified/created Stage 1–3 files (**0 errors**, 2 pre-existing unused-var warnings in `qa-workflow.ts`).
+- **Production Build (`npm run build`):** **PASS** (38/38 routes compiled).
+- **Protected Boundaries:** `semantic.ts`, `matching.ts`, `apps/worker/src/conversion/`, `package.json`, `package-lock.json` confirmed 100% untouched.
+- **Browser Visual Verification:** Blocked by unavailable Chrome remote debugging (`DevToolsActivePort`); not claimed.

@@ -2,11 +2,26 @@ import type ExcelJS from "exceljs";
 import { outcomeLabels, type QaVerdictOverride } from "../../../../apps/worker/src/qa/contracts.ts";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
+  AI_VALIDATION_SHEET_NAME,
+  sanitizeExcelCellText,
+  writeConversationTurnLogSheet,
+  type ConversationTurnLogEntry,
+} from "../../../../apps/worker/src/excel-update/conversation-log.ts";
+import type { AttemptResult } from "../../../../apps/worker/src/execution/results.ts";
+import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
+import type {
+  AutoFailureClassification,
+  FailureClassificationOverrideRecord,
+} from "../../../../apps/worker/src/qa/contracts.ts";
+import {
+  buildEffectiveClassificationMap,
   isClassifiableFailureStatus,
   normalizeFailureCategory,
+  resolveCaseFailureClassification,
   summarizeFailureClassifications,
   UNCLASSIFIED_CATEGORY,
   type ClassifiableCaseLike,
+  type ResolvedFailureClassification,
 } from "./failure-classification.ts";
 import {
   formatMissingEvidenceField,
@@ -17,10 +32,15 @@ import {
 export interface ExportableRunCase extends ClassifiableCaseLike {
   key: string;
   failureEvidence?: FailureEvidence | undefined;
+  attempts?: readonly AttemptResult[] | undefined;
+  autoFailureClassification?: AutoFailureClassification | null | undefined;
+  overrideRecord?: FailureClassificationOverrideRecord | null | undefined;
 }
 
 const CLASSIFICATION_COLUMN_HEADER = "Failure Category";
-const SUMMARY_SHEET_NAME = "Failure Classification Summary";
+const LEGACY_TURN_LOG_SHEET_NAME = "Conversation Turn Log";
+export const FAILURE_CLASSIFICATION_SHEET_NAME = "Failure Classification";
+const LEGACY_SUMMARY_SHEET_NAME = "Failure Classification Summary";
 const EVIDENCE_SHEET_NAME = "Failure Evidence";
 const OVERRIDES_SHEET_NAME = "QA Verdict Overrides";
 const SKIPPED_WORKSHEET_NAMES = new Set([
@@ -53,6 +73,39 @@ const REMARKS_HEADERS = new Set([
   "qa remarks",
 ]);
 
+export const DETAILED_FAILURE_CLASSIFICATION_HEADERS = [
+  "Test Case ID",
+  "Attempt",
+  "Execution Verdict",
+  "Failed Step / Validation",
+  "Effective Category",
+  "Original Auto Category",
+  "Classification Source",
+  "System Reason",
+  "Supporting Evidence",
+  "QA Correction Reason",
+  "Override Actor & Timestamp",
+] as const;
+
+const HEADER_FILL: ExcelJS.FillPattern = {
+  type: "pattern",
+  pattern: "solid",
+  fgColor: { argb: "FF003D5B" },
+};
+
+const SECTION_FILL: ExcelJS.FillPattern = {
+  type: "pattern",
+  pattern: "solid",
+  fgColor: { argb: "FFE8F1F5" },
+};
+
+const CELL_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: "thin", color: { argb: "FFCBD5E1" } },
+  left: { style: "thin", color: { argb: "FFCBD5E1" } },
+  bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
+  right: { style: "thin", color: { argb: "FFCBD5E1" } },
+};
+
 function normalizeHeaderCell(value: ExcelJS.CellValue): string {
   if (typeof value === "string") return value.trim().toLowerCase();
   if (value && typeof value === "object" && "text" in value && typeof value.text === "string") {
@@ -74,11 +127,125 @@ function readCellText(value: ExcelJS.CellValue): string {
   return String(value).trim();
 }
 
+function styleHeaderRow(row: ExcelJS.Row): void {
+  row.height = 24;
+  row.eachCell({ includeEmpty: true }, (cell) => {
+    cell.fill = HEADER_FILL;
+    cell.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+    cell.alignment = { wrapText: true, vertical: "middle", horizontal: "left" };
+    cell.border = CELL_BORDER;
+  });
+}
+
+function styleDataRow(row: ExcelJS.Row, colWidths: readonly number[]): void {
+  let maxLines = 1;
+  row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    const value = cell.value;
+    const isNumeric = typeof value === "number";
+    cell.font = { name: "Calibri", size: 10, color: { argb: "FF0F172A" } };
+    cell.alignment = {
+      wrapText: true,
+      vertical: "top",
+      horizontal: isNumeric ? "right" : "left",
+    };
+    cell.border = CELL_BORDER;
+
+    if (typeof value === "string" && value) {
+      const width = Math.max(10, (colWidths[colNumber - 1] ?? 24) - 2);
+      let lines = 0;
+      for (const segment of value.split("\n")) {
+        lines += Math.max(1, Math.ceil(segment.length / width));
+      }
+      if (lines > maxLines) maxLines = lines;
+    }
+  });
+  row.height = Math.min(409, Math.max(20, maxLines * 15 + 8));
+}
+
+function formatClassificationSourceLabel(
+  source: ResolvedFailureClassification["source"],
+): string {
+  switch (source) {
+    case "auto_deterministic":
+      return "Auto";
+    case "auto_ai_assisted":
+      return "AI";
+    case "manual_override":
+      return "Overridden";
+    case "historical":
+      return "Historical";
+    case "unclassified":
+      return "Unclassified";
+  }
+}
+
+function resolveAttemptLabel(item: ExportableRunCase): string {
+  if (item.failureEvidence) {
+    return item.failureEvidence.attempt !== null
+      ? `Attempt ${item.failureEvidence.attempt}`
+      : "Preflight / Blocked";
+  }
+  const attempts = item.attempts ?? [];
+  if (attempts.length > 0) {
+    const failingAttempt =
+      [...attempts].reverse().find((attempt) => attempt.status !== "PASS") ??
+      attempts[attempts.length - 1];
+    if (failingAttempt) {
+      return `Attempt ${failingAttempt.attempt}`;
+    }
+  }
+  return "Not recorded";
+}
+
+function resolveFailedStepLabel(item: ExportableRunCase): string {
+  if (item.failureEvidence?.failedStep) {
+    const step = item.failureEvidence.failedStep;
+    const stepIndex = step.index !== null ? ` #${step.index + 1}` : "";
+    return sanitizeExcelCellText(`${step.phase}${stepIndex}: ${step.description}`);
+  }
+  const attempts = item.attempts ?? [];
+  const failingAttempt =
+    [...attempts].reverse().find((attempt) => attempt.status !== "PASS") ??
+    attempts[attempts.length - 1];
+  if (failingAttempt) {
+    const badTurn = failingAttempt.turns?.find(
+      (turn) => turn.status === "FAIL" || turn.status === "ERROR" || turn.status === "REVIEW",
+    );
+    if (badTurn) {
+      return sanitizeExcelCellText(`Turn ${badTurn.number} (${badTurn.method}): ${badTurn.explanation}`);
+    }
+    const badAssertion = failingAttempt.assertions?.find((a) => a.status !== "PASS");
+    if (badAssertion) {
+      return sanitizeExcelCellText(`Assertion #${badAssertion.index}: ${badAssertion.detail}`);
+    }
+    if (failingAttempt.failureReason) {
+      return sanitizeExcelCellText(failingAttempt.failureReason);
+    }
+    if (failingAttempt.errors?.length) {
+      return sanitizeExcelCellText(failingAttempt.errors[0]!);
+    }
+  }
+  return "Not recorded";
+}
+
+function formatOverrideActorAndTimestamp(
+  resolved: ResolvedFailureClassification,
+): string {
+  if (!resolved.isOverridden) return "Not applicable";
+  const actor = resolved.overrideActorEmail || resolved.overrideActorId || "Unknown actor";
+  if (resolved.overriddenAt) {
+    return sanitizeExcelCellText(`${actor} (${resolved.overriddenAt})`);
+  }
+  return sanitizeExcelCellText(actor);
+}
+
 /**
  * Enriches an existing execution results .xlsx workbook with:
- * 1. A "Failure Classification" column populated from current authorized classifications.
- * 2. A "Failure Classification Summary" sheet listing all 6 categories + Unclassified with counts & percentages.
- * Preserves all original worksheets, rows, columns, and execution results intact.
+ * 1. A "Failure Category" column on the primary Test Cases worksheet populated from effective classifications.
+ * 2. An "AI Validation" 19-column worksheet (only when conversational turns exist; removes empty/legacy sheets otherwise).
+ * 3. A "Failure Classification" worksheet containing both summary statistics and detailed per-case classification records.
+ * 4. A "Failure Evidence" worksheet preserving structured DEF-01 evidence.
+ * Enforces exact worksheet order: Test Cases -> AI Validation (if chat) -> Failure Classification -> Failure Evidence.
  */
 export async function enrichWorkbookWithClassifications(
   sourceBuffer: ArrayBuffer | Uint8Array | Buffer,
@@ -96,6 +263,11 @@ export async function enrichWorkbookWithClassifications(
     const override = overrides[item.caseId];
     return override ? { ...item, status: override.overrideStatus } : item;
   });
+  const effectiveClassifications = buildEffectiveClassificationMap(
+    cases,
+    classifications,
+    "caseId",
+  );
 
   const summary = summarizeFailureClassifications(effectiveCases, classifications, "caseId");
 
@@ -113,7 +285,7 @@ export async function enrichWorkbookWithClassifications(
       labelByCaseKey.set(keyLower, "");
       continue;
     }
-    const category = normalizeFailureCategory(classifications[item.caseId]);
+    const category = normalizeFailureCategory(effectiveClassifications[item.caseId]);
     labelByCaseKey.set(keyLower, category ?? UNCLASSIFIED_CATEGORY);
   }
 
@@ -230,43 +402,168 @@ export async function enrichWorkbookWithClassifications(
     }
   }
 
-  // Replace or create the Failure Classification Summary sheet.
-  const existingSummary = workbook.getWorksheet(SUMMARY_SHEET_NAME);
-  if (existingSummary) {
-    workbook.removeWorksheet(existingSummary.id);
+  // Rebuild "AI Validation" (19 columns) when conversational turns exist; remove stale/empty sheets otherwise.
+  const turnEntries: ConversationTurnLogEntry[] = [];
+  for (const item of cases) {
+    for (const attempt of item.attempts ?? []) {
+      for (const turn of attempt.turns ?? []) {
+        turnEntries.push({
+          testCaseId: item.key,
+          attempt: attempt.attempt,
+          turn,
+          trace: attempt.conversationTrace,
+        });
+      }
+    }
   }
-  const summarySheet = workbook.addWorksheet(SUMMARY_SHEET_NAME);
+
+  const existingLegacyTurnSheet = workbook.getWorksheet(LEGACY_TURN_LOG_SHEET_NAME);
+  const existingAiValidationSheet = workbook.getWorksheet(AI_VALIDATION_SHEET_NAME);
+
+  if (turnEntries.length > 0) {
+    if (existingLegacyTurnSheet) {
+      workbook.removeWorksheet(existingLegacyTurnSheet.id);
+    }
+    if (existingAiValidationSheet) {
+      workbook.removeWorksheet(existingAiValidationSheet.id);
+    }
+    writeConversationTurnLogSheet(workbook, AI_VALIDATION_SHEET_NAME, turnEntries);
+  } else {
+    const attemptsProvided = cases.some((item) => item.attempts !== undefined);
+    if (existingLegacyTurnSheet && (attemptsProvided || existingLegacyTurnSheet.rowCount <= 1)) {
+      workbook.removeWorksheet(existingLegacyTurnSheet.id);
+    }
+    if (existingAiValidationSheet && (attemptsProvided || existingAiValidationSheet.rowCount <= 1)) {
+      workbook.removeWorksheet(existingAiValidationSheet.id);
+    }
+  }
+
+  // Replace or create the "Failure Classification" sheet (removing any legacy "Failure Classification Summary").
+  const existingLegacySummary = workbook.getWorksheet(LEGACY_SUMMARY_SHEET_NAME);
+  if (existingLegacySummary) {
+    workbook.removeWorksheet(existingLegacySummary.id);
+  }
+  const existingClassification = workbook.getWorksheet(FAILURE_CLASSIFICATION_SHEET_NAME);
+  if (existingClassification) {
+    workbook.removeWorksheet(existingClassification.id);
+  }
+
+  const classificationSheet = workbook.addWorksheet(FAILURE_CLASSIFICATION_SHEET_NAME);
+  const classificationColWidths = [36, 16, 18, 34, 22, 24, 20, 40, 34, 34, 32];
+  classificationColWidths.forEach((width, idx) => {
+    classificationSheet.getColumn(idx + 1).width = width;
+  });
+
   const formatPct = (count: number) =>
     summary.totalFailures > 0
       ? `${Math.round((count / summary.totalFailures) * 100)}%`
       : "0%";
 
-  summarySheet.addRow(["Metric", "Value"]);
-  summarySheet.getRow(1).font = { bold: true };
-  summarySheet.addRow(["Total Classification-Eligible Failures", summary.totalFailures]);
-  summarySheet.addRow(["Total Classified", summary.classifiedCount]);
-  summarySheet.addRow(["Total Unclassified", summary.unclassifiedCount]);
-  summarySheet.addRow(["Classification Progress", `${summary.percentClassified}%`]);
-  summarySheet.addRow([]);
+  const metricHeaderRow = classificationSheet.addRow(["Metric", "Value"]);
+  styleHeaderRow(metricHeaderRow);
+  styleDataRow(
+    classificationSheet.addRow(["Total Classification-Eligible Failures", summary.totalFailures]),
+    classificationColWidths,
+  );
+  styleDataRow(
+    classificationSheet.addRow(["Total Classified", summary.classifiedCount]),
+    classificationColWidths,
+  );
+  styleDataRow(
+    classificationSheet.addRow(["Total Unclassified", summary.unclassifiedCount]),
+    classificationColWidths,
+  );
+  styleDataRow(
+    classificationSheet.addRow(["Classification Progress", `${summary.percentClassified}%`]),
+    classificationColWidths,
+  );
+  classificationSheet.addRow([]);
 
-  const tableHeaderRow = summarySheet.addRow(["Category", "Count", "Percentage"]);
-  tableHeaderRow.font = { bold: true };
+  const tableHeaderRow = classificationSheet.addRow(["Category", "Count", "Percentage"]);
+  styleHeaderRow(tableHeaderRow);
 
   for (const { category, count } of summary.categories) {
-    summarySheet.addRow([category, count, formatPct(count)]);
+    styleDataRow(
+      classificationSheet.addRow([category, count, formatPct(count)]),
+      classificationColWidths,
+    );
   }
-  summarySheet.addRow([
-    UNCLASSIFIED_CATEGORY,
-    summary.unclassifiedCount,
-    formatPct(summary.unclassifiedCount),
-  ]);
+  styleDataRow(
+    classificationSheet.addRow([
+      UNCLASSIFIED_CATEGORY,
+      summary.unclassifiedCount,
+      formatPct(summary.unclassifiedCount),
+    ]),
+    classificationColWidths,
+  );
 
-  summarySheet.views = [{ state: "frozen", ySplit: 1 }];
-  summarySheet.getColumn(1).width = 36;
-  summarySheet.getColumn(2).width = 14;
-  summarySheet.getColumn(3).width = 16;
+  // Detailed Failure Classifications table below the summary table
+  classificationSheet.addRow([]);
+  const detailSectionRow = classificationSheet.addRow(["Detailed Failure Classifications"]);
+  detailSectionRow.height = 22;
+  const sectionCell = detailSectionRow.getCell(1);
+  sectionCell.fill = SECTION_FILL;
+  sectionCell.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FF003D5B" } };
+  sectionCell.alignment = { vertical: "middle", horizontal: "left" };
 
-  // Replace or create the DEF-01B Failure Evidence worksheet (separate from A-N Test Cases & Classification Summary).
+  const detailHeaderRow = classificationSheet.addRow([...DETAILED_FAILURE_CLASSIFICATION_HEADERS]);
+  styleHeaderRow(detailHeaderRow);
+
+  const failureCases = cases.filter((item) => isClassifiableFailureStatus(item.status));
+  if (failureCases.length === 0) {
+    styleDataRow(
+      classificationSheet.addRow(["No eligible failures recorded in this run."]),
+      classificationColWidths,
+    );
+  } else {
+    for (const item of failureCases) {
+      const resolved = resolveCaseFailureClassification(
+        item,
+        classifications[item.caseId],
+        item.overrideRecord,
+      );
+      const originalAutoLabel =
+        resolved.originalCategory ??
+        (resolved.source === "historical"
+          ? "Not recorded (historical)"
+          : "Not recorded");
+      const systemReasonLabel = resolved.systemReason
+        ? sanitizeExcelCellText(resolved.systemReason)
+        : resolved.source === "historical"
+          ? "Not recorded (historical)"
+          : "Not recorded";
+      const evidenceLabel =
+        resolved.evidenceRefs.length > 0
+          ? sanitizeExcelCellText(resolved.evidenceRefs.join("; "))
+          : resolved.source === "historical"
+            ? "Not recorded (historical)"
+            : "Not recorded";
+      const qaCorrectionReasonLabel = resolved.isOverridden
+        ? resolved.overrideReason
+          ? sanitizeExcelCellText(resolved.overrideReason)
+          : "Not recorded"
+        : "Not applicable";
+
+      const detailRow = classificationSheet.addRow([
+        sanitizeExcelCellText(item.key),
+        resolveAttemptLabel(item),
+        item.status,
+        resolveFailedStepLabel(item),
+        resolved.effectiveCategory,
+        originalAutoLabel,
+        formatClassificationSourceLabel(resolved.source),
+        systemReasonLabel,
+        evidenceLabel,
+        qaCorrectionReasonLabel,
+        formatOverrideActorAndTimestamp(resolved),
+      ]);
+      styleDataRow(detailRow, classificationColWidths);
+    }
+  }
+
+  classificationSheet.views = [{ state: "frozen", ySplit: 1 }];
+
+  // Replace or create the DEF-01B Failure Evidence worksheet.
   const existingEvidence = workbook.getWorksheet(EVIDENCE_SHEET_NAME);
   if (existingEvidence) {
     workbook.removeWorksheet(existingEvidence.id);
@@ -401,6 +698,18 @@ export async function enrichWorkbookWithClassifications(
       overrideSheet.getColumn(idx + 1).width = width;
     });
   }
+  const primarySheets = workbook.worksheets.filter(
+    (ws) => ![AI_VALIDATION_SHEET_NAME, LEGACY_TURN_LOG_SHEET_NAME, FAILURE_CLASSIFICATION_SHEET_NAME, LEGACY_SUMMARY_SHEET_NAME, EVIDENCE_SHEET_NAME].includes(ws.name),
+  );
+  const orderedSheets: ExcelJS.Worksheet[] = [...primarySheets];
+  const aiValidationSheet = workbook.getWorksheet(AI_VALIDATION_SHEET_NAME);
+  if (aiValidationSheet) orderedSheets.push(aiValidationSheet);
+  orderedSheets.push(classificationSheet, evidenceSheet);
+  const overrideSheet = workbook.getWorksheet(OVERRIDES_SHEET_NAME);
+  if (overrideSheet) orderedSheets.push(overrideSheet);
+  orderedSheets.forEach((ws, index) => {
+    (ws as ExcelJS.Worksheet & { orderNo: number }).orderNo = index;
+  });
 
   const outBuffer = await workbook.xlsx.writeBuffer();
   return new Uint8Array(outBuffer);
