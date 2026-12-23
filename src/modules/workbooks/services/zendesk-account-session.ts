@@ -249,6 +249,7 @@ export async function startInteractiveZendeskBrowserLogin(
       email: string | null;
       role: string | null;
     } | null = null;
+    let verificationStatus: number | undefined;
 
     while (Date.now() < deadline) {
       if (closedByUser || !browser.isConnected()) {
@@ -264,6 +265,7 @@ export async function startInteractiveZendeskBrowserLogin(
           `https://${subdomain}.zendesk.com/api/v2/users/me.json`,
           { timeout: 6000 },
         );
+        verificationStatus = meResponse.status();
         if (meResponse.ok()) {
           const payload = (await meResponse.json().catch(() => null)) as {
             user?: {
@@ -297,11 +299,14 @@ export async function startInteractiveZendeskBrowserLogin(
     }
 
     if (!verifiedUser) {
+      const site = `${subdomain}.zendesk.com`;
+      const detail = verificationStatus === 403
+        ? `Zendesk denied the account check for ${site} (HTTP 403). Sign in with a test account that can access this site.`
+        : `Workbench could not verify a signed-in session for ${site}. Complete sign-in and any verification prompts in the window opened by Workbench.`;
       return {
         ok: false,
         status: 408,
-        error:
-          "Zendesk sign-in timed out after 3 minutes. Click 'Sign in to Zendesk' to try again.",
+        error: `${detail} The sign-in window timed out after 3 minutes.`,
       };
     }
 

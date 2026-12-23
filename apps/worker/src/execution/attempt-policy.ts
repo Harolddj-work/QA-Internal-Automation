@@ -61,7 +61,7 @@ export interface RetryDecisionInput {
 /**
  * EXE-03 retry policy: retries failed assertions and transient technical errors
  * up to MAX_ATTEMPTS while halting immediately on PASS, 2FA timeout/cancel,
- * manual review blocks, or non-transient configuration/policy errors.
+ * manual review blocks, an attempted email send, or non-transient errors.
  */
 export function shouldRetryAttempt(
     attempt: RetryDecisionInput,
@@ -69,7 +69,8 @@ export function shouldRetryAttempt(
 ): boolean {
     if (currentAttempt >= MAX_ATTEMPTS) return false;
     if (attempt.status === "PASS") return false;
-    if (attempt.runtime?.twoFactorFailed === true || attempt.runtime?.reviewRequired === true) {
+    if (attempt.runtime?.twoFactorFailed === true || attempt.runtime?.reviewRequired === true
+        || attempt.runtime?.emailSendAttempted === true) {
         return false;
     }
     if (attempt.status === "FAIL") return true;

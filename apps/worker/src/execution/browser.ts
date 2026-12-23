@@ -312,6 +312,12 @@ export async function observe(page: Page, assertion: PlannedAssertion, timeout: 
         return compare(page.url(), assertion.expected, assertion.match, "URL");
     if (!('locator' in assertion))
         throw new Error("Assertion requires an unavailable adapter.");
+    if (assertion.type === "visible" && assertion.anyMatch) {
+        const visibleCount = await resolveLocator(page, assertion.locator).filter({ visible: true }).count();
+        return observation(visibleCount > 0, visibleCount > 0
+            ? `At least one matching element is visible (${visibleCount} visible).`
+            : "No visible matching element observed.");
+    }
     // Only positive, exact, self-describing text assertions qualify. Action,
     // negative, CSS, role, URL and value semantics remain unchanged.
     const prose = assertion.locator.strategy === "text" && assertion.locator.exact === true &&

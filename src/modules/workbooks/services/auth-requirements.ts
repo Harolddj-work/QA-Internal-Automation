@@ -36,7 +36,7 @@ const ZENDESK_API_URL_PATTERN =
   /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/api\/(?!oauth\b)[^\s"'<>`)\]},;]+/i;
 
 const ZENDESK_AGENT_URL_PATTERN =
-  /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/agent(?:\/|\b)/i;
+  /https?:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.zendesk\.com\/(?:agent|admin|qa)(?=\/|[\s?#"')\],.;]|$)/i;
 
 const ZENDESK_EXPLICIT_LOGIN_STEP_PATTERN =
   /https?:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.zendesk\.com\/(?:access\/(?:normal|login|unauthenticated)|auth\/v2\/login|login|signin)\b|(?:enter|fill|type|input)\s+[\s\S]{1,160}?(?:into|in|with)\s+[\s\S]{0,80}?(?:"password"|#user_password|\bpassword\s+field\b)/i;
@@ -57,6 +57,7 @@ export interface WorkbookAuthRequirements {
   requiresZendeskAccountLogin: boolean;
   apiCallSignals: string[];
   zendeskApiSubdomain: string | null;
+  zendeskStaffSubdomain?: string | null;
   requiresStrictBrowserSession?: boolean;
   requiresStrictOAuthToken?: boolean;
 }
@@ -90,6 +91,7 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
   apiSignals: string[];
   zendeskSubdomain: string | null;
   zendeskApiSubdomain: string | null;
+  zendeskStaffSubdomain: string | null;
 } {
   const fields = [
     item.title ?? "",
@@ -114,7 +116,7 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
 
   const oauthUrlMatch = combined.match(ZENDESK_OAUTH_URL_PATTERN);
   const apiMatch = combined.match(ZENDESK_API_URL_PATTERN);
-  const agentMatch = combined.match(ZENDESK_AGENT_URL_PATTERN);
+  const agentMatch = `${steps}\n${testData}`.match(ZENDESK_AGENT_URL_PATTERN) ?? combined.match(ZENDESK_AGENT_URL_PATTERN);
   const primaryApiDataMatch = testData.match(ZENDESK_PRIMARY_API_DATA_PATTERN);
   const firstStepApiNavMatch = steps.match(ZENDESK_STEP_FIRST_API_NAV_PATTERN);
   const hasHelpCenterForm = ZENDESK_HELP_CENTER_URL_PATTERN.test(testData)
@@ -143,12 +145,13 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
   // Agent UI cases that perform their own login step (/access/normal + password)
   // must NOT also ask for a pre-run Zendesk Account Sign-In (prevents double login).
   const isAgentUiCase = Boolean(agentMatch) && !performsOwnUiLogin;
+  const zendeskStaffSubdomain = isAgentUiCase ? agentMatch?.[1]?.toLowerCase() ?? null : null;
   const apiSignals: string[] = [];
 
   const zendeskApiSubdomain =
     primaryApiDataMatch?.[1]?.toLowerCase()
     ?? firstStepApiNavMatch?.[1]?.toLowerCase()
-    ?? (isAgentUiCase ? agentMatch?.[1]?.toLowerCase() : undefined)
+    ?? zendeskStaffSubdomain
     ?? (isDirectApiCall ? apiMatch?.[1]?.toLowerCase() ?? null : null);
 
   if (isDirectApiCall) {
@@ -157,11 +160,12 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
         ? `Direct Zendesk API call (${zendeskApiSubdomain}.zendesk.com/api/...)`
         : "Direct Zendesk API call detected",
     );
-  } else if (isAgentUiCase) {
+  }
+  if (isAgentUiCase) {
     apiSignals.push(
-      zendeskApiSubdomain
-        ? `Zendesk Agent portal case (${zendeskApiSubdomain}.zendesk.com/agent/...)`
-        : "Zendesk Agent portal case detected",
+      zendeskStaffSubdomain
+        ? `Zendesk staff workspace case (${zendeskStaffSubdomain}.zendesk.com)`
+        : "Zendesk staff workspace case detected",
     );
   }
 
@@ -177,6 +181,7 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
     apiSignals,
     zendeskSubdomain,
     zendeskApiSubdomain,
+    zendeskStaffSubdomain,
   };
 }
 
@@ -192,6 +197,7 @@ export function detectCaseListAuthRequirements(
   const apiSignals = new Set<string>();
   let zendeskSubdomain: string | null = null;
   let zendeskApiSubdomain: string | null = null;
+  let zendeskStaffSubdomain: string | null = null;
   let requiresOAuth = false;
   let requiresAccountLogin = false;
   let requiresStrictBrowserSession = false;
@@ -205,6 +211,7 @@ export function detectCaseListAuthRequirements(
     if (!zendeskApiSubdomain && classified.zendeskApiSubdomain) {
       zendeskApiSubdomain = classified.zendeskApiSubdomain;
     }
+    zendeskStaffSubdomain ??= classified.zendeskStaffSubdomain;
     if (classified.usesOAuth) {
       requiresOAuth = true;
       for (const signal of classified.oauthSignals) oauthSignals.add(signal);
@@ -228,6 +235,7 @@ export function detectCaseListAuthRequirements(
     requiresZendeskAccountLogin: requiresAccountLogin,
     apiCallSignals: Array.from(apiSignals),
     zendeskApiSubdomain,
+    zendeskStaffSubdomain,
     requiresStrictBrowserSession,
     requiresStrictOAuthToken,
   };

@@ -48,7 +48,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
 ]);
 
 export const AssertionSchema = z.discriminatedUnion("type", [
-  BaseAssertion.extend({ type: z.literal("visible"), locator: LocatorSchema }).strict(),
+  BaseAssertion.extend({ type: z.literal("visible"), locator: LocatorSchema, anyMatch: z.literal(true).optional() }).strict(),
   BaseAssertion.extend({ type: z.literal("hidden"), locator: LocatorSchema }).strict(),
   BaseAssertion.extend({ type: z.literal("text"), locator: LocatorSchema, expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),
   BaseAssertion.extend({ type: z.literal("url"), expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),

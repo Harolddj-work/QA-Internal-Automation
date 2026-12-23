@@ -1,6 +1,5 @@
 "use client";
 
-import * as React from "react";
 import { Globe, ShieldCheck } from "lucide-react";
 import { Button } from "@/shared/components/ui/button";
 import {
@@ -21,6 +20,8 @@ export interface ZendeskAccountModalProps {
   detectedSubdomain: string | null;
   accountSession: SignedInZendeskAccount | null;
   apiCallSignals: string[];
+  checking?: boolean;
+  error?: string;
   onSessionChange: (session: SignedInZendeskAccount | null) => void;
   onCancel: () => void;
   onConfirm: () => void;
@@ -31,12 +32,15 @@ export function ZendeskAccountModal({
   detectedSubdomain,
   accountSession,
   apiCallSignals,
+  checking = false,
+  error,
   onSessionChange,
   onCancel,
   onConfirm,
 }: ZendeskAccountModalProps) {
+  const sessionMatches = Boolean(accountSession && (!detectedSubdomain || accountSession.subdomain === detectedSubdomain));
   return (
-    <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onCancel(); }}>
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen && !checking) onCancel(); }}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -44,8 +48,7 @@ export function ZendeskAccountModal({
             Sign in to Your Zendesk Account
           </DialogTitle>
           <DialogDescription>
-            This test calls a Zendesk API directly, so it does not use OAuth. Sign in to your
-            Zendesk account once so the browser can access the API during this test run.
+            The selected cases need a Zendesk browser session. Sign in with the test account for the site and role listed in your test case.
           </DialogDescription>
         </DialogHeader>
 
@@ -61,12 +64,25 @@ export function ZendeskAccountModal({
             </div>
           ) : null}
 
+          {accountSession && detectedSubdomain && !sessionMatches ? (
+            <p role="alert" className="text-sm text-[var(--status-fail-fg)]">
+              Your saved session is for {accountSession.subdomain}.zendesk.com. Sign in to {detectedSubdomain}.zendesk.com to continue this run.
+            </p>
+          ) : !accountSession && (
+            <p className="text-sm text-[var(--text-secondary)]">
+              Workbench needs a saved browser session. If you already have Zendesk open, use the sign-in button here to connect the account to this run.
+            </p>
+          )}
           <ZendeskAccountConnector
+            key={detectedSubdomain ?? "zendesk"}
             idPrefix="zendesk-account-modal"
             detectedSubdomain={detectedSubdomain}
-            accountSession={accountSession}
+            accountSession={sessionMatches ? accountSession : null}
+            lockSite={Boolean(detectedSubdomain)}
+            disabled={checking}
             onSessionChange={onSessionChange}
           />
+          {error && <p role="alert" className="text-sm text-[var(--status-fail-fg)]">{error}</p>}
 
           <div className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 p-2.5 text-xs text-[var(--text-secondary)]">
             <ShieldCheck
@@ -80,11 +96,11 @@ export function ZendeskAccountModal({
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onCancel}>
+            <Button type="button" variant="outline" disabled={checking} onClick={onCancel}>
               Cancel
             </Button>
-            <Button type="button" disabled={!accountSession} onClick={onConfirm}>
-              Continue &amp; Run Tests
+            <Button type="button" disabled={!sessionMatches || checking} onClick={onConfirm}>
+              {checking ? "Checking sign-in…" : "Continue"}
             </Button>
           </DialogFooter>
         </div>

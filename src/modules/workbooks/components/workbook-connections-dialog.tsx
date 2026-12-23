@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Camera,
   CheckCircle2,
@@ -177,10 +177,6 @@ export function WorkbookConnectionsDialog({
   const [prefs, setPrefs] = useState<StoredConnectionPrefs>(() => readPrefs(projectId));
   const [pendingAdd, setPendingAdd] = useState<string>("");
   const [removingId, setRemovingId] = useState<WorkbookConnectionId | null>(null);
-
-  useEffect(() => {
-    setPrefs(readPrefs(projectId));
-  }, [projectId]);
 
   const updatePrefs = useCallback(
     (updater: (prev: StoredConnectionPrefs) => StoredConnectionPrefs) => {
@@ -483,7 +479,7 @@ export function WorkbookConnectionsDialog({
                       provider={id}
                       disabled={disabled}
                       embedded
-                      onStatusChange={(signedIn) => onBrowserAccountStatusChange(id, signedIn)}
+                      onStatusChange={onBrowserAccountStatusChange}
                     />
                   )}
                 </section>

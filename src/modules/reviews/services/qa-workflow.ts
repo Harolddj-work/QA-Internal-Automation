@@ -146,6 +146,7 @@ export interface CasePreparation {
   assertions?: string[];
   readiness?: AutomationReadinessStatus;
   analysis?: CaseAnalysisSummary;
+  browserQuestions?: import("../../../../apps/worker/src/conversion/utils/browser-authoring.js").BrowserAuthoringQuestion[];
 }
 export const preparationLabels: Record<PreparationStatus, string> = {
   READY: "Instructions ready", NEEDS_CLARIFICATION: "Needs clarification", CREDENTIAL_REVIEW: "Credential review",

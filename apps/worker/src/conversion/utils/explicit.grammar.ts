@@ -811,11 +811,22 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   const expected = testCase.expectedOutput?.trim() ?? "";
   if (!expected) return { status: "UNKNOWN", assertions: [], questions: [], notes: [] };
   const expectedLines = expected.split(/\r?\n/);
-  const submittedTicketAssertions: JsonRecord[] = [];
+  const explicitLineAssertions: JsonRecord[] = [];
   const remainingExpected = expectedLines.filter(line => {
+    const anyVisible = line.trim().match(/^At least one element matching (.+) is visible$/i);
+    const locator = anyVisible?.[1] ? parseSelector(anyVisible[1]) : null;
+    if (locator && !findPlaceholder(locator.value)) {
+      explicitLineAssertions.push({
+        type: "visible",
+        locator: locatorFrom(locator),
+        anyMatch: true,
+        description: "Verify at least one matching element is visible.",
+      });
+      return false;
+    }
     const assertion = submittedTicketField(line.trim());
     if (!assertion) return true;
-    submittedTicketAssertions.push(assertion);
+    explicitLineAssertions.push(assertion);
     return false;
   }).join("\n");
 
@@ -823,7 +834,7 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   // Strip explicit URLs and XPath expressions so a Zendesk hostname or JSON
   // XPath check (e.g. https://*.zendesk.com or //pre[contains(.,'"ticket"')])
   // does not falsely bail out of deterministic browser assertions.
-  const proseWithoutUrlsOrXpath = expected
+  const proseWithoutUrlsOrXpath = remainingExpected
     .replace(/^zendesk\s+submitted\s+ticket\s+field\s+["“'][^"”']+["”']\s+(?:equals|contains)\s+["“'][^"”']*["”']$/gim, " ")
     .replace(/^(?:the\s+)?email\s+reply\s+(?:contains|equals|displays)\s+["“][^"”]+["”]$/gim, " ")
     .replace(/(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+(?:is|equals|contains|should be|becomes)\s+["“']?\S+["”']?/gi, " ")
@@ -835,7 +846,7 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
 
   const entries = selectorEntries(testCase.testData);
   const navigateUrls = findNavigateUrls(testCase.testSteps);
-  const assertions: JsonRecord[] = [...submittedTicketAssertions];
+  const assertions: JsonRecord[] = [...explicitLineAssertions];
   const questions: string[] = [];
   const notes: string[] = [];
   const contexts: Array<{ note: string; question: string }> = [];

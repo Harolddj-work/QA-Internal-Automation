@@ -5,6 +5,7 @@ import { LocatorSchema, PlannerResultSchema, type MappingSource, type PlannerRes
 const SYSTEM_PROMPT = `You are a senior QA automation architect. Convert one supplied test case into a deterministic, source-traceable execution plan for a separate QA worker. Return one JSON object only.
 
 Return exactly these keys: actions, assertions, verificationRequirements, unmappableSteps, clarificationQuestions, notes. Always return arrays, including empty arrays. Every action and assertion MUST include a concise, non-empty description. Every action mapped to a supplied Test Step MUST include sourceStep containing the exact relevant source step text. sourceStep is traceability metadata, not a replacement for description. The supplied Test Steps may be a subset of the original case; do not infer or recreate omitted steps.
+When planningScope is "expectedOutputOnly", the source steps were already mapped. Return no actions or unmappable steps. Do not request the original steps or report them missing. Review only Expected Output.
 
 ACTION TYPES:
 - Browser: navigate, click, fill, select, check, uncheck, press, hover, waitFor.
@@ -53,6 +54,7 @@ type PlannerInput = {
   testData: string | null;
   testSteps: string;
   expectedOutput: string | null;
+  planningScope?: "expectedOutputOnly";
 };
 
 type JsonRecord = Record<string, unknown>;

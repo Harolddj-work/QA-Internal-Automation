@@ -1,5 +1,6 @@
 import { matchingMethods, maxApprovedAnswers, maxConversationTurns, type BrowserConversation, type ConversationTurn, type MatchingMethod, type QaCaseContent } from "./contracts.ts";
 import { hasNluExpectation } from "./nlu-validation.ts";
+import { resolvePlainWidgetAuthoring } from "../conversion/utils/browser-authoring.js";
 
 export function hasStructuredTurnNlu(turns: readonly ConversationTurn[] | undefined): boolean {
     return Boolean(turns?.some(turn => hasNluExpectation(turn.nlu)));
@@ -315,10 +316,22 @@ function sharedSelectors(url: string, setting: string | undefined): ChatSelector
 }
 
 export function resolveBrowserConversation(
-    content: Pick<QaCaseContent, keyof ChatFields | "method" | "assertionMethods" | "conversation">,
+    content: Pick<QaCaseContent, keyof ChatFields | "channel" | "method" | "assertionMethods" | "conversation">,
     sharedSetting?: string,
 ): BrowserConversation | undefined {
-    if (!hasChatTurnFields(content)) return content.conversation;
+    if (!hasChatTurnFields(content)) {
+        if (content.conversation) return content.conversation;
+        const widget = resolvePlainWidgetAuthoring({ channel: content.channel, testSteps: content.steps, testData: content.testData, expectedOutput: content.expected });
+        if (!widget) return undefined;
+        if (widget.questions.length) throw new Error(widget.questions.map(question => question.prompt).join(" "));
+        const retained = lines(content.testData).filter(line => !/^chat url:/i.test(line));
+        return resolveBrowserConversation({
+            ...content,
+            testData: [...retained, `Chat URL: ${widget.url}`].join("\n"),
+            steps: `Send chat message: ${widget.message}`,
+            expected: `Chat reply 1 [contains]: ${widget.reply}`,
+        }, sharedSetting);
+    }
 
     const testData = lines(content.testData);
     const getData = (label: string) => {

@@ -17,7 +17,7 @@ import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJEC
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
-    browserAccountProviders, browserAccountStateVariable, isBrowserAccountSignInUrl,
+    browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
     requiresBrowserAccountSignIn, type BrowserAccountProvider,
 } from "./browser-account-session.js";
 import {
@@ -292,6 +292,7 @@ export function errorKind(error: unknown): string {
         || error instanceof SubmittedTicketLookupError
         || error instanceof ZendeskOAuthAccessError
         || error instanceof BrowserAccountSignInRequiredError
+        || error instanceof MessengerThreadMismatchError
     ) {
         return error.message;
     }
@@ -316,10 +317,19 @@ class BrowserAccountSignInRequiredError extends Error {
         super(`${label} needs sign-in or verification. Reconnect ${label} in Connections and retry.`);
     }
 }
+class MessengerThreadMismatchError extends Error {
+    constructor() { super("Messenger did not open the requested conversation. Check the direct conversation URL and the saved Facebook account."); }
+}
 const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext>();
 
+function needsBrowserPage(item: InstructionCase, options: RunnerOptions): boolean {
+    return Boolean(options.caseValidation?.get(item.testCaseId)?.conversation)
+        || item.actions.some(action => action.type !== "sendEmail" && action.type !== "waitForEmailReply")
+        || item.assertions.some(assertion => assertion.type !== "emailReply");
+}
+
 export async function executeAttempt(
-    browser: Browser,
+    browser: Browser | undefined,
     item: InstructionCase,
     attempt: AttemptNumber,
     options: RunnerOptions,
@@ -336,6 +346,7 @@ export async function executeAttempt(
     let blockedNavigation: { origin: string | null; signInRedirect: boolean } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
+    const requiresBrowser = needsBrowserPage(item, options);
     const ticketNavigation = submittedTicketNavigation(item);
     const subjectFill = ticketSubjectFill(item);
     const submittedSubject = subjectFill ? subjectFill.value.replaceAll(TICKET_RUN_ID, `QA-${randomUUID()}`) : extra?.submission?.subject;
@@ -424,6 +435,7 @@ export async function executeAttempt(
         throw new Error("Unauthorized navigation."); if (context!.pages().length !== 1)
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
     const openBrowserPage = async (storageState?: RunnerOptions["storageState"]) => {
+        if (!browser) throw new Error("Chromium is required for this case.");
         const nextContext = await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
         await nextContext.route("**/*", async (route) => {
             const request = route.request();
@@ -550,14 +562,12 @@ export async function executeAttempt(
             result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
         }
         if (ticketNavigation && !submittedSubject) throw new SubmittedTicketLookupError("Run the linked submission case in the same run before confirming its Zendesk ticket.");
-        const hasBrowserActions = item.actions.some(a => a.type !== "sendEmail" && a.type !== "waitForEmailReply");
-        const hasBrowserAssertions = item.assertions.some(a => a.type !== "emailReply" && a.type !== "external");
-        const needsBrowserPage = hasBrowserActions || hasBrowserAssertions || Boolean(validation?.conversation);
-        if (needsBrowserPage) {
+        if (requiresBrowser) {
             ({ context, page } = await openBrowserPage(browserAccountProvider ? browserAccountStorageState : subjectFill ? undefined : effectiveStorageState));
         }
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
+        let messengerThread: string | undefined;
         let lastSentEmail: SentEmailRecord | undefined;
         let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
@@ -572,7 +582,8 @@ export async function executeAttempt(
                         to: action.to,
                         subject: action.subject,
                         body: action.body,
-                        allowedRecipientsCsv: options.allowedEmailRecipients,
+                        ...(options.allowedEmailRecipients !== undefined ? { allowedRecipientsCsv: options.allowedEmailRecipients } : {}),
+                        onSendAttempt: () => { result.runtime.emailSendAttempted = true; },
                     });
                     result.actions.push({
                         index,
@@ -588,9 +599,9 @@ export async function executeAttempt(
                     lastEmailReply = await waitForEmailReplyViaImap(options.emailConfig, {
                         subject: matchSubject,
                         sentAfterMs,
-                        timeoutMs: action.timeoutMs,
-                        signal: options.signal,
-                        progress,
+                        ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}),
+                        ...(options.signal ? { signal: options.signal } : {}),
+                        ...(progress ? { progress } : {}),
                     });
                     result.actions.push({
                         index,
@@ -600,6 +611,9 @@ export async function executeAttempt(
                     continue;
                 }
                 if (!page || !context) throw new Error("Browser page closed or crashed.");
+                if (messengerThread && action.type !== "navigate" && facebookMessengerThreadId(page.url()) !== messengerThread) {
+                    throw new MessengerThreadMismatchError();
+                }
                 if (action === ticketNavigation && submittedSubject) {
                     if (subjectFill) {
                         await context.close();
@@ -726,6 +740,12 @@ export async function executeAttempt(
                     isBrowserAccountSignInUrl(browserAccountProvider, page.url()) ||
                     (browserAccountProviderForUrl(page.url()) === browserAccountProvider && await page.locator('input[type="password"]').first().isVisible())
                 )) throw new BrowserAccountSignInRequiredError(browserAccountProvider);
+                if (action.type === "navigate") {
+                    messengerThread = facebookMessengerThreadId(action.url);
+                    if (messengerThread && facebookMessengerThreadId(page.url()) !== messengerThread) {
+                        throw new MessengerThreadMismatchError();
+                    }
+                }
                 if (action.type === "navigate" && isZendeskApiUrl(action.url)) {
                     const preText = await page.locator("pre").first().textContent({ timeout: 2000 }).catch(() => null);
                     if (preText) {
@@ -1079,7 +1099,7 @@ export async function executeAttempt(
             if (origin) result.pageOrigin = origin;
         }
         const isSubmissionOnly = Boolean(subjectFill && !ticketNavigation);
-        if (options.screenshotDirectory && (!isSubmissionOnly || result.status === "PASS") && (!ticketNavigation || openedSubmittedTicket)) {
+        if (options.screenshotDirectory && requiresBrowser && (!isSubmissionOnly || result.status === "PASS") && (!ticketNavigation || openedSubmittedTicket)) {
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
@@ -1317,7 +1337,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     }
                     initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
-                if (!(await ensureBrowser())) {
+                const requiresBrowser = needsBrowserPage(runnableItem, options);
+                if (requiresBrowser && !(await ensureBrowser())) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
@@ -1326,9 +1347,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 const maxAttempts = MAX_ATTEMPTS;
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
-                    const activeBrowser = await ensureBrowser();
+                    const activeBrowser = requiresBrowser ? await ensureBrowser() : undefined;
                     options.signal?.throwIfAborted();
-                    if (!activeBrowser) {
+                    if (requiresBrowser && !activeBrowser) {
                         const launchError = "Chromium failed to relaunch for retry attempt.";
                         attempts.push({
                             ...identity(item),

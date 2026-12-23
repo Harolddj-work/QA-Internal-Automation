@@ -11,6 +11,29 @@ import {
 } from "../services/auth-requirements.ts";
 
 describe("Workbook Auth Requirements & Key Masking", () => {
+  it("keeps the staff browser sign-in site separate from an API site in the same run", () => {
+    const requirements = detectCaseListAuthRequirements([
+      { steps: "Navigate to https://api-sandbox.zendesk.com/api/v2/tickets.json" },
+      {
+        precondition: "See https://docs-sandbox.zendesk.com/agent for reference.",
+        steps: "Navigate to https://support-sandbox.zendesk.com/agent/tickets/42",
+      },
+    ]);
+    assert.equal(requirements.zendeskApiSubdomain, "api-sandbox");
+    assert.equal(requirements.zendeskStaffSubdomain, "support-sandbox");
+  });
+
+  it("requires a browser session for Zendesk Admin Center and QA pages, even with OAuth connected", () => {
+    for (const pathname of ["/admin/ai", "/qa/conversations"]) {
+      const requirements = detectCaseListAuthRequirements([{ steps: `Navigate to https://demo.zendesk.com${pathname}` }]);
+      assert.equal(requirements.zendeskApiSubdomain, "demo");
+      assert.equal(requirements.requiresStrictBrowserSession, true);
+      assert.deepEqual(resolveMissingAuthPrompts(requirements, { hasOAuthConnection: true, hasAccountSession: false }), {
+        needsAccountLogin: true, needsOAuth: false,
+      });
+    }
+  });
+
   it("keeps only the first 5 characters visible when masking keys", () => {
     assert.equal(maskSecretKeepPrefix(""), "");
     assert.equal(maskSecretKeepPrefix("abc"), "abc");
