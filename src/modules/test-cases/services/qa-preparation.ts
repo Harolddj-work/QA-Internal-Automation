@@ -3,7 +3,22 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
-import { browserChatSetupRequired, conversationBranchEndTarget } from "../../../../apps/worker/src/qa/contracts.ts";
+import {
+  analyzeConversationCase,
+  DETERMINISTIC_ANALYZER_VERSION,
+  resolveAvailableNluSourcesForUrl,
+  type AnalyzeConversationCaseInput,
+} from "../../../../apps/worker/src/qa/case-analyzer.ts";
+import {
+  browserChatSetupRequired,
+  conversationBranchEndTarget,
+  type AutomationReadinessStatus,
+  type BrowserConversation,
+  type CaseAnalysisSummary,
+  type ProjectQaPolicy,
+  type QaCaseContent,
+} from "../../../../apps/worker/src/qa/contracts.ts";
+import { getOrComputeCaseAnalysis } from "./case-analysis-cache.ts";
 import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { hasNluExpectation } from "../../../../apps/worker/src/qa/nlu-validation.ts";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
@@ -26,6 +41,54 @@ async function loadWorkerEnvDefaults(): Promise<Record<string, string>> {
   }
 }
 
+export interface PrepareLibraryCasesOptions {
+  projectPolicy?: ProjectQaPolicy | undefined;
+  policyVersion?: string | undefined;
+  policyHash?: string | undefined;
+  environmentId?: string | undefined;
+  enableAiAnalysis?: boolean | undefined;
+}
+
+interface AiAnalyzerModule {
+  AI_ANALYZER_PROMPT_VERSION?: string | undefined;
+  shouldInvokeAiAnalysis?: ((
+    summary: CaseAnalysisSummary,
+    content: Pick<QaCaseContent, "title" | "precondition" | "steps" | "expected">,
+  ) => boolean) | undefined;
+  analyzeConversationCaseWithAi?: ((
+    input: AnalyzeConversationCaseInput & {
+      deterministicSummary?: CaseAnalysisSummary | undefined;
+      env?: NodeJS.ProcessEnv | undefined;
+    },
+  ) => Promise<CaseAnalysisSummary>) | undefined;
+}
+
+async function loadOptionalAiAnalyzer(): Promise<AiAnalyzerModule | null> {
+  try {
+    const modulePath = "../../../../apps/worker/src/qa/case-analyzer-ai.ts";
+    return (await import(modulePath)) as AiAnalyzerModule;
+  } catch {
+    return null;
+  }
+}
+
+function mapPreparationStatusToReadiness(status: CasePreparation["status"]): AutomationReadinessStatus | undefined {
+  switch (status) {
+    case "READY":
+      return "auto_ready";
+    case "NEEDS_CLARIFICATION":
+      return "needs_human_input";
+    case "UNSUPPORTED":
+      return "unsupported_or_unavailable";
+    case "CREDENTIAL_REVIEW":
+    case "INVALID":
+    case "CONVERSION_ERROR":
+      return "invalid";
+    case "SKIPPED":
+      return undefined;
+  }
+}
+
 /**
  * Prepares library test cases using the exact same conversion and validation
  * pipeline as Workbook Preview (`convertPipelineData` with worker `.env`
@@ -36,11 +99,28 @@ export async function prepareLibraryCases(
   cases: readonly LibraryCase[],
   projectId?: string,
   environment?: RunEnvironment,
+  options?: PrepareLibraryCasesOptions,
 ): Promise<CasePreparation[]> {
   const results = new Map<string, CasePreparation>();
   const rowToCase = new Map<number, LibraryCase>();
   const workerEnv = await loadWorkerEnvDefaults();
   const chatSelectors = process.env.QA_CHAT_SELECTORS_BY_ORIGIN ?? workerEnv.QA_CHAT_SELECTORS_BY_ORIGIN;
+  const nluCaptureSourcesEnv = process.env.QA_NLU_CAPTURE_SOURCES ?? workerEnv.QA_NLU_CAPTURE_SOURCES;
+  const aiMode = (process.env.CONVERSION_AI_MODE ?? workerEnv.CONVERSION_AI_MODE ?? "").trim().toLowerCase();
+  const aiApiKey = process.env.OPENAI_API_KEY ?? (options?.enableAiAnalysis === true ? workerEnv.OPENAI_API_KEY : undefined);
+  const aiModel = process.env.OPENAI_MODEL ?? (options?.enableAiAnalysis === true ? workerEnv.OPENAI_MODEL : undefined);
+  const aiEnabled =
+    options?.enableAiAnalysis !== false
+    && aiMode !== "off"
+    && Boolean(aiApiKey?.trim() && aiModel?.trim());
+  const aiModule = aiEnabled ? await loadOptionalAiAnalyzer() : null;
+  const effectiveAiEnabled = Boolean(aiEnabled && aiModule?.analyzeConversationCaseWithAi);
+
+  const chatTasks: Array<{
+    item: LibraryCase;
+    content: QaCaseContent;
+    conversation: BrowserConversation;
+  }> = [];
 
   const candidateCases = cases.flatMap((item, index) => {
     const { id, current_version: version } = item;
@@ -50,7 +130,7 @@ export async function prepareLibraryCases(
         content = applyProjectEnvironment(content, environment);
       } catch (error) {
         if (!(error instanceof ProjectEnvironmentError)) throw error;
-        results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: [error.message] });
+        results.set(id, { id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: [error.message] });
         return [];
       }
     }
@@ -61,6 +141,7 @@ export async function prepareLibraryCases(
         id,
         version,
         status: "CREDENTIAL_REVIEW",
+        readiness: "invalid",
         reasons: [
           "Edit the marked fields to use the configured test session or a supported runtime placeholder. Save the case and prepare it again.",
         ],
@@ -77,7 +158,7 @@ export async function prepareLibraryCases(
       ["Expected result", expected],
     ].flatMap(([label, value]) => (value?.trim() ? [] : [`${label} is missing.`]));
     if (missing.length) {
-      results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: missing });
+      results.set(id, { id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: missing });
       return [];
     }
     let conversation;
@@ -85,11 +166,11 @@ export async function prepareLibraryCases(
       conversation = resolveBrowserConversation(content, chatSelectors);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: [error.message] });
+      results.set(id, { id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: [error.message] });
       return [];
     }
     if (conversation) {
-      const { url, turns } = conversation;
+      const { turns } = conversation;
       const turnIds = new Set(turns.flatMap((turn) => (turn.id ? [turn.id] : [])));
       const branchErrors: string[] = [];
       if (conversation.startTurnId && !turnIds.has(conversation.startTurnId)) {
@@ -106,37 +187,10 @@ export async function prepareLibraryCases(
         }
       }
       if (branchErrors.length > 0) {
-        results.set(id, { id, version, status: "NEEDS_CLARIFICATION", reasons: branchErrors });
+        results.set(id, { id, version, status: "NEEDS_CLARIFICATION", readiness: "invalid", reasons: branchErrors });
         return [];
       }
-      const requiresEnvironment = url.startsWith("{{BASE_URL}}");
-      const convDetectsRepeats = conversation.contextValidation?.detectRepeatedRequests === true;
-      const convHasTurnBehaviorChecks = Boolean(
-        conversation.behaviorChecks?.some((check) => check.stage !== "initial_greeting"),
-      );
-      results.set(id, {
-        id,
-        version,
-        status: requiresEnvironment ? "NEEDS_CLARIFICATION" : "READY",
-        reasons: requiresEnvironment ? ["Select a project environment to resolve the chat page URL."]
-          : item.content.draft ? ["Save the case as ready before running it."] : [],
-        actions: ["Open the chat page", ...turns.map((_, index) => `Send the message for turn ${index + 1}`)],
-        assertions: turns.map((turn, index) => {
-          const base = turn.setupTurn
-            ? `Verify turn ${index + 1} receives a bot reply (setup turn)`
-            : `Check turn ${index + 1} using ${turn.method} matching`;
-          const tags: string[] = [];
-          if (hasNluExpectation(turn.nlu)) tags.push("NLU validation");
-          if (turn.branches?.length || turn.defaultNextTurnId) tags.push("branching");
-          if (turn.contextValidation?.detectRepeatedRequests === true || (turn.contextValidation?.detectRepeatedRequests !== false && convDetectsRepeats)) {
-            tags.push("context check");
-          }
-          if (turn.behaviorChecks?.length || convHasTurnBehaviorChecks) {
-            tags.push("behavior check");
-          }
-          return tags.length > 0 ? `${base} (+ ${tags.join(", ")})` : base;
-        }),
-      });
+      chatTasks.push({ item, content, conversation });
       return [];
     }
     if (!environment && caseUsesEnvironmentVariables(content)) {
@@ -144,6 +198,7 @@ export async function prepareLibraryCases(
         id,
         version,
         status: "NEEDS_CLARIFICATION",
+        readiness: "needs_human_input",
         reasons: ["Select a project environment to resolve environment variables (such as {{BASE_URL}})."],
       });
       return [];
@@ -166,6 +221,170 @@ export async function prepareLibraryCases(
       },
     ];
   });
+
+  if (chatTasks.length > 0) {
+    const policyVersion = options?.policyVersion ?? options?.projectPolicy?.policyVersion;
+    const policyHash = options?.policyHash;
+    const environmentId = options?.environmentId ?? environment?.id;
+    const cacheProjectId = projectId ?? "__default__";
+
+    await Promise.all(
+      chatTasks.map(async ({ item, content, conversation }) => {
+        const { id, current_version: version } = item;
+        const { url } = conversation;
+        const requiresEnvironment = url.startsWith("{{BASE_URL}}");
+        const availableNluSources = resolveAvailableNluSourcesForUrl(
+          url,
+          nluCaptureSourcesEnv,
+          options?.projectPolicy,
+        );
+        const analysis = await getOrComputeCaseAnalysis({
+          projectId: cacheProjectId,
+          caseId: id,
+          caseVersion: version,
+          content,
+          policyVersion,
+          policyHash,
+          analyzerVersion: DETERMINISTIC_ANALYZER_VERSION,
+          aiEnabled: effectiveAiEnabled,
+          aiModel: effectiveAiEnabled ? aiModel : undefined,
+          promptVersion: effectiveAiEnabled ? aiModule?.AI_ANALYZER_PROMPT_VERSION : undefined,
+          environmentId,
+          availableNluSources,
+          handoverEvidenceAvailable: options?.projectPolicy?.handoverEvidenceAvailable,
+          compute: async () => {
+            const deterministic = analyzeConversationCase({
+              content,
+              conversation,
+              projectPolicy: options?.projectPolicy,
+              availableNluSources,
+            });
+            const shouldInvokeAi =
+              effectiveAiEnabled
+              && Boolean(aiModule?.analyzeConversationCaseWithAi)
+              && (aiModule?.shouldInvokeAiAnalysis
+                ? aiModule.shouldInvokeAiAnalysis(deterministic, content)
+                : deterministic.readiness === "needs_human_input"
+                  || deterministic.readiness === "auto_ready_with_warnings");
+            if (!shouldInvokeAi || !aiModule?.analyzeConversationCaseWithAi) {
+              return {
+                ...deterministic,
+                ...(policyVersion ? { policyVersion } : {}),
+                ...(policyHash ? { policyHash } : {}),
+              };
+            }
+
+            const restoreEnv: Array<[string, string | undefined]> = [];
+            const setEnvTemp = (key: string, value: string | undefined) => {
+              if (value === undefined) return;
+              restoreEnv.push([key, process.env[key]]);
+              process.env[key] = value;
+            };
+            if (projectId) {
+              setEnvTemp("QA_USAGE_PROJECT_ID", projectId);
+            }
+            setEnvTemp("QA_USAGE_ACTIVITY", "Workbook preparation");
+            if (aiApiKey) setEnvTemp("OPENAI_API_KEY", aiApiKey);
+            if (aiModel) setEnvTemp("OPENAI_MODEL", aiModel);
+            try {
+              const hybrid = await aiModule.analyzeConversationCaseWithAi({
+                content,
+                conversation,
+                projectPolicy: options?.projectPolicy,
+                availableNluSources,
+                deterministicSummary: deterministic,
+                env: process.env,
+              });
+              return {
+                ...hybrid,
+                ...(policyVersion ? { policyVersion } : {}),
+                ...(policyHash ? { policyHash } : {}),
+              };
+            } catch (error) {
+              return {
+                ...deterministic,
+                aiFallbackReason:
+                  error instanceof Error && error.message
+                    ? error.message
+                    : "AI analysis unavailable; used deterministic result.",
+                ...(policyVersion ? { policyVersion } : {}),
+                ...(policyHash ? { policyHash } : {}),
+              };
+            } finally {
+              for (const [key, prev] of restoreEnv.reverse()) {
+                if (prev === undefined) delete process.env[key];
+                else process.env[key] = prev;
+              }
+            }
+          },
+        });
+
+        const effectiveConversation = analysis.effectiveConversation ?? conversation;
+        const effectiveTurns = effectiveConversation.turns;
+        const convDetectsRepeats = effectiveConversation.contextValidation?.detectRepeatedRequests === true;
+        const convHasTurnBehaviorChecks = Boolean(
+          effectiveConversation.behaviorChecks?.some((check) => check.stage !== "initial_greeting"),
+        );
+        const blockingReasons = analysis.missingRequirements
+          .filter((req) => req.severity === "blocking")
+          .map((req) => req.message);
+        const status: CasePreparation["status"] = requiresEnvironment
+          ? "NEEDS_CLARIFICATION"
+          : analysis.readiness === "invalid"
+            ? "INVALID"
+            : analysis.readiness === "unsupported_or_unavailable"
+              ? "UNSUPPORTED"
+              : analysis.readiness === "needs_human_input"
+                ? "NEEDS_CLARIFICATION"
+                : "READY";
+        const readiness: AutomationReadinessStatus = requiresEnvironment
+          ? "needs_human_input"
+          : analysis.readiness;
+        const reasons = requiresEnvironment
+          ? ["Select a project environment to resolve the chat page URL."]
+          : status !== "READY"
+            ? blockingReasons
+            : item.content.draft
+              ? ["Save the case as ready before running it."]
+              : [];
+        results.set(id, {
+          id,
+          version,
+          status,
+          readiness,
+          analysis,
+          reasons,
+          actions: ["Open the chat page", ...effectiveTurns.map((_, idx) => `Send the message for turn ${idx + 1}`)],
+          assertions: effectiveTurns.map((turn, idx) => {
+            const base = turn.setupTurn
+              ? `Verify turn ${idx + 1} receives a bot reply (setup turn)`
+              : `Check turn ${idx + 1} using ${turn.method} matching`;
+            const tags: string[] = [];
+            if (hasNluExpectation(turn.nlu)) tags.push("NLU validation");
+            if (turn.branches?.length || turn.defaultNextTurnId) tags.push("branching");
+            if (turn.contextValidation?.detectRepeatedRequests === true || (turn.contextValidation?.detectRepeatedRequests !== false && convDetectsRepeats)) {
+              tags.push("context check");
+            }
+            if (turn.behaviorChecks?.length || convHasTurnBehaviorChecks) {
+              const origTurn = conversation.turns[idx];
+              const hasConfiguredOrNonSafeguardBehavior =
+                Boolean(origTurn?.behaviorChecks?.length)
+                || Boolean(conversation.behaviorChecks?.some((check) => check.stage !== "initial_greeting"))
+                || Boolean(turn.behaviorChecks?.some((check) => check.type !== "empty_response"))
+                || convHasTurnBehaviorChecks;
+              if (hasConfiguredOrNonSafeguardBehavior) {
+                tags.push("behavior check");
+              }
+            }
+            if (analysis.derivedRecallAssertions.some((assertion) => assertion.targetTurnIndex === idx)) {
+              tags.push("recall check");
+            }
+            return tags.length > 0 ? `${base} (+ ${tags.join(", ")})` : base;
+          }),
+        });
+      }),
+    );
+  }
 
   if (candidateCases.length) {
     const restoreKeys: Array<[string, string | undefined]> = [];
@@ -224,10 +443,12 @@ export async function prepareLibraryCases(
             why.push("The instructions passed review. Save the case as ready before running it.");
           }
         }
+        const mappedReadiness = mapPreparationStatusToReadiness(status);
         results.set(item.id, {
           id: item.id,
           version: item.current_version,
           status,
+          ...(mappedReadiness ? { readiness: mappedReadiness } : {}),
           reasons: [...new Set(why.length ? why : status === "READY" ? [] : instruction.notes)],
           actions: instruction.actions.map((action) => action.description),
           assertions: instruction.assertions.map((assertion) => assertion.description),

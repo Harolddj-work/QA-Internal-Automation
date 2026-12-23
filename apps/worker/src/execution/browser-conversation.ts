@@ -6,6 +6,7 @@ import {
     type ConversationContextValidationConfig,
     type ConversationTurn,
     type HandoverPlatformEvidence,
+    type IntentAlignmentResult,
     type NluCaptureSourceConfig,
     type NluValidationResult,
     type PlatformNluSnapshot,
@@ -15,6 +16,12 @@ import {
     hasBehaviorConfiguration,
     validateTurnBehaviors,
 } from "../qa/behavior-validation.ts";
+import {
+    createIntentAlignmentEvaluator,
+    formatTurnIntentAlignmentSummary,
+    type IntentAlignmentEvaluator,
+    type IntentAlignmentSemanticEvidence,
+} from "../qa/intent-alignment.ts";
 import { evaluateMatchDetailed, type SemanticEvaluator } from "../qa/matching.ts";
 import { hasNluExpectation, mapNluOutcomeToExecutionVerdict, validateTurnNlu } from "../qa/nlu-validation.ts";
 import {
@@ -27,6 +34,7 @@ import {
 import {
     collectSensitiveContextValues,
     ConversationContextLedger,
+    evaluateContextRecall,
     evaluateRepeatedDataRequests,
     formatTurnContextSummary,
     hasContextConfiguration,
@@ -35,6 +43,7 @@ import { redactEvidenceValue } from "./evidence.ts";
 import { createTurnNluCaptureSession } from "./nlu-capture.ts";
 import type {
     BehaviorValidationResult,
+    ConversationContextValidationResult,
     ConversationExecutionTrace,
     ConversationTurnResult,
 } from "./results.ts";
@@ -185,6 +194,7 @@ export async function runBrowserConversation(
         sensitiveValues: readonly string[];
         checkPage: () => void;
         semantic?: SemanticEvaluator | undefined;
+        intentAlignmentEvaluator?: IntentAlignmentEvaluator | undefined;
         allowedOrigins?: ReadonlySet<string> | undefined;
         nluCaptureSources?: readonly NluCaptureSourceConfig[] | undefined;
         now?: (() => Date) | undefined;
@@ -239,6 +249,15 @@ export async function runBrowserConversation(
 
     const ledger = new ConversationContextLedger(conversation.contextSlots, options.sensitiveValues);
     const semanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
+    const intentCache = new Map<string, IntentAlignmentResult>();
+    let defaultIntentEvaluator: IntentAlignmentEvaluator | undefined;
+    const getIntentEvaluator = (): IntentAlignmentEvaluator => {
+        if (options.intentAlignmentEvaluator) return options.intentAlignmentEvaluator;
+        if (!defaultIntentEvaluator) {
+            defaultIntentEvaluator = createIntentAlignmentEvaluator({ env: process.env });
+        }
+        return defaultIntentEvaluator;
+    };
     const initialGreetingChecks: BehaviorCheckConfig[] = (conversation.behaviorChecks ?? []).filter(
         (check) => check.stage === "initial_greeting",
     );
@@ -468,6 +487,7 @@ export async function runBrowserConversation(
             let replyStatus: ConversationTurnResult["status"];
             let replyExplanation: string;
             let replyNeedsReviewBand = false;
+            let semanticEvidence: IntentAlignmentSemanticEvidence | undefined;
 
             if (turn.setupTurn) {
                 const hasReply = observed.trim().length > 0;
@@ -485,6 +505,15 @@ export async function runBrowserConversation(
                     const verdict = options.semantic && safeObserved.length <= 8000
                         ? await options.semantic(result.expected, safeObserved)
                         : undefined;
+                    if (verdict) {
+                        semanticEvidence = {
+                            passed: verdict.passed,
+                            reviewRequired: verdict.reviewRequired,
+                            explanation: verdict.explanation,
+                            ...(verdict.score !== undefined ? { score: verdict.score } : {}),
+                            ...(verdict.matchedAnswer !== undefined ? { matchedAnswer: verdict.matchedAnswer } : {}),
+                        };
+                    }
                     replyStatus = !verdict || verdict.reviewRequired ? "REVIEW" : verdict.passed ? "PASS" : "FAIL";
                     replyNeedsReviewBand = verdict?.needsReview === true;
                     replyExplanation = verdict?.explanation ?? "Semantic validation could not check this reply. Review it manually.";
@@ -529,7 +558,7 @@ export async function runBrowserConversation(
                 conversation.contextValidation,
                 turn.contextValidation,
             );
-            const contextResult = effectiveContextConfig?.detectRepeatedRequests === true
+            const repeatedContextResult = effectiveContextConfig?.detectRepeatedRequests === true
                 ? await evaluateRepeatedDataRequests({
                     observedReply: observed,
                     currentTurnNumber: currentTurnIndex + 1,
@@ -539,6 +568,62 @@ export async function runBrowserConversation(
                     semantic: options.semantic,
                 })
                 : null;
+            const recallChecks = turn.recallExpectations?.length
+                ? evaluateContextRecall({
+                    observedReply: observed,
+                    turnNumber: currentTurnIndex + 1,
+                    recallExpectations: turn.recallExpectations,
+                    ledger,
+                    sensitiveValues: effectiveSensitiveValues,
+                })
+                : [];
+
+            let contextResult: ConversationContextValidationResult | null = repeatedContextResult;
+            if (recallChecks.length > 0) {
+                const hasRequiredRecallFail = recallChecks.some(
+                    (check) => check.status === "FAIL" && check.policy !== "optional",
+                );
+                const hasRequiredRecallReview = recallChecks.some(
+                    (check) => check.status === "REVIEW" && check.policy !== "optional",
+                );
+                const hardFailure = (repeatedContextResult?.hardFailure ?? false) || hasRequiredRecallFail;
+                const requiresReview = !hardFailure
+                    && ((repeatedContextResult?.requiresReview ?? false) || hasRequiredRecallReview);
+                const status: ConversationContextValidationResult["status"] =
+                    hardFailure || repeatedContextResult?.status === "FAIL"
+                        ? "FAIL"
+                        : requiresReview || repeatedContextResult?.status === "REVIEW"
+                            ? "REVIEW"
+                            : "PASS";
+                const policy: ConversationContextValidationResult["policy"] =
+                    repeatedContextResult?.policy
+                    ?? (recallChecks.some((check) => check.policy !== "optional") ? "required" : "optional");
+
+                const failedRecallSlots = recallChecks
+                    .filter((check) => check.status === "FAIL")
+                    .map((check) => `"${check.slot}"`);
+                const reviewRecallSlots = recallChecks
+                    .filter((check) => check.status === "REVIEW")
+                    .map((check) => `"${check.slot}"`);
+                const recallSummary = failedRecallSlots.length > 0
+                    ? `Context recall failed for ${failedRecallSlots.join(", ")}.`
+                    : reviewRecallSlots.length > 0
+                        ? `Context recall requires review for ${reviewRecallSlots.join(", ")}.`
+                        : `Context recall passed for ${recallChecks.length} slot(s).`;
+
+                contextResult = {
+                    status,
+                    policy,
+                    hardFailure,
+                    requiresReview,
+                    activeSlots: repeatedContextResult?.activeSlots ?? ledger.getActiveSlots(),
+                    findings: repeatedContextResult?.findings ?? [],
+                    recallChecks,
+                    summary: repeatedContextResult?.summary
+                        ? `${repeatedContextResult.summary} ${recallSummary}`
+                        : recallSummary,
+                };
+            }
             if (contextResult) {
                 result.contextValidation = contextResult;
             }
@@ -579,13 +664,32 @@ export async function runBrowserConversation(
                 terminatedReason = branchEval.terminatedReason;
             }
 
+            let intentResult: IntentAlignmentResult | null = null;
+            if (turn.intentAlignment && replyStatus !== "ERROR") {
+                const evaluator = getIntentEvaluator();
+                intentResult = await evaluator({
+                    config: turn.intentAlignment,
+                    turn,
+                    observedReply: observed,
+                    responseObserved: !isEmptyResponse,
+                    ...(semanticEvidence ? { semanticEvidence } : {}),
+                    sensitiveValues: effectiveSensitiveValues,
+                    cache: intentCache,
+                });
+                result.intentAlignment = intentResult;
+            }
+
+            const intentFailsTurn = intentResult !== null && intentResult.controlsVerdict === true && intentResult.decision === "misaligned";
+            const intentReviewsTurn = intentResult !== null && intentResult.controlsVerdict === true && intentResult.decision === "uncertain";
+
             if (replyStatus === "ERROR") {
                 result.status = "ERROR";
             } else if (
                 nluMapping.failsTurn ||
                 contextResult?.hardFailure === true ||
                 branchEval.statusOverride === "FAIL" ||
-                behaviorResult?.hardFailure === true
+                behaviorResult?.hardFailure === true ||
+                intentFailsTurn
             ) {
                 result.status = "FAIL";
             } else if (replyStatus === "FAIL") {
@@ -595,7 +699,8 @@ export async function runBrowserConversation(
                 nluMapping.blocksTurn ||
                 contextResult?.requiresReview === true ||
                 branchEval.statusOverride === "REVIEW" ||
-                behaviorResult?.requiresReview === true
+                behaviorResult?.requiresReview === true ||
+                intentReviewsTurn
             ) {
                 result.status = "REVIEW";
                 if (
@@ -623,6 +728,9 @@ export async function runBrowserConversation(
             }
             if (branchEval.decision) {
                 explanationParts.push(formatTurnBranchSummary(branchEval.decision));
+            }
+            if (intentResult && intentResult.decision !== "not_applicable") {
+                explanationParts.push(formatTurnIntentAlignmentSummary(intentResult));
             }
             result.explanation = redactEvidenceValue(explanationParts.join(" "), effectiveSensitiveValues);
 

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { cellText, extractWorksheetCases, findHeaderMap, flagWorksheetDuplicates, type HeaderMap } from "../pipeline/normalize.js";
 import type { NormalizedTestCase } from "../pipeline/types.js";
 import { indexBySource, sourceKey, type CaseResult, type CaseStatus } from "../execution/results.js";
-import { conversationTurnLabels } from "../qa/contracts.ts";
+import { AI_VALIDATION_SHEET_NAME, writeConversationTurnLogSheet, type ConversationTurnLogEntry } from "./conversation-log.ts";
 type Workbook = ExcelJS.Workbook;
 type OutputColumns = {
     actualResult: number;
@@ -128,39 +128,22 @@ export function applyResults(prepared: PreparedWorkbook, results: readonly Workb
         const previous = original.remarks ? `Previous remarks: ${original.remarks}` : "";
         put(cols.remarks, [result.remarks ? `QA automation: ${result.remarks}` : "", previous].filter(Boolean).join("\n"));
     }
-    const turnRows: Array<[string, number, number, string, string, string, string, string, string, string]> = [];
+    const turnEntries: ConversationTurnLogEntry[] = [];
     for (const original of prepared.cases) {
         const result = bySource.get(sourceKey(original))!;
         for (const attempt of result.attempts ?? []) {
             for (const turn of attempt.turns ?? []) {
-                turnRows.push([
-                    original.testCaseId,
-                    attempt.attempt,
-                    turn.number,
-                    safeCellText(turn.input),
-                    safeCellText(turn.expected.join("\n")),
-                    safeCellText(turn.actual ?? "No reply captured"),
-                    turn.method,
-                    turn.score !== undefined ? `${turn.score}%` : "—",
-                    conversationTurnLabels[turn.status],
-                    safeCellText(turn.explanation),
-                ]);
+                turnEntries.push({
+                    testCaseId: original.testCaseId,
+                    attempt: attempt.attempt,
+                    turn,
+                    trace: attempt.conversationTrace,
+                });
             }
         }
     }
-    if (turnRows.length > 0 && !prepared.workbook.getWorksheet("Conversation Turn Log")) {
-        const logSheet = prepared.workbook.addWorksheet("Conversation Turn Log");
-        const widths = [18, 10, 8, 32, 38, 38, 14, 10, 22, 52];
-        logSheet.columns = widths.map(width => ({ width }));
-        logSheet.views = [{ state: "frozen", ySplit: 1 }];
-        const header = logSheet.addRow(["Test Case ID", "Attempt", "Turn", "Input", "Expected", "Actual", "Method", "Score", "Check result", "Explanation"]);
-        header.font = { bold: true };
-        for (const values of turnRows) {
-            const added = logSheet.addRow(values);
-            added.eachCell(cell => {
-                cell.alignment = { wrapText: true, vertical: "top" };
-            });
-        }
+    if (turnEntries.length > 0 && !prepared.workbook.getWorksheet(AI_VALIDATION_SHEET_NAME)) {
+        writeConversationTurnLogSheet(prepared.workbook, AI_VALIDATION_SHEET_NAME, turnEntries);
     }
 }
 export function workbookEvidenceSecrets(prepared: PreparedWorkbook): string[] {

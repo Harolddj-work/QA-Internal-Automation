@@ -18,6 +18,7 @@ import {
   type ApiValidationFieldKey,
   type ApiValidationFieldRule,
   type ApiValidationResult,
+  type AutomationReadinessStatus,
   type BehaviorCheckConfig,
   type BehaviorCheckPolicy,
   type BehaviorCheckType,
@@ -28,13 +29,17 @@ import {
   type BrowserConversation,
   type BusinessHoursScheduleConfig,
   type BusinessHoursWindow,
+  type CaseAnalysisSummary,
   type ContextValidationPolicy,
   type ConversationBranchCondition,
   type ConversationBranchRule,
   type ConversationContextSlotDefinition,
   type ConversationContextSupply,
   type ConversationContextValidationConfig,
+  type ConversationRecallExpectation,
+  type FailureClassificationOverrideRecord,
   type HandoverExpectationMode,
+  type IntentAlignmentConfig,
   type MatchingMethod,
   type NluEntityExpectationValue,
   type NluExpectation,
@@ -56,7 +61,11 @@ export {
   apiValidationFieldKeys,
   apiValidationFieldLabels,
   DEFAULT_QA_THRESHOLDS,
+  automationReadinessStatuses,
+  configProvenanceSources,
   failureCategories,
+  failureClassificationSources,
+  intentAlignmentDecisions,
   matchingMethods,
   maxApprovedAnswers,
   maxConversationTurns,
@@ -72,6 +81,9 @@ export type {
   ApiValidationFieldRule,
   ApiValidationResult,
   ApiValidationStatus,
+  AttemptFailureClassification,
+  AutoFailureClassification,
+  AutomationReadinessStatus,
   BehaviorCheckConfig,
   BehaviorCheckPolicy,
   BehaviorCheckType,
@@ -82,17 +94,34 @@ export type {
   BrowserConversation,
   BusinessHoursScheduleConfig,
   BusinessHoursWindow,
+  CaseAnalysisRequirement,
+  CaseAnalysisSummary,
+  ConfigFieldOrigin,
+  ConfigProvenanceSource,
   ContextValidationPolicy,
   ConversationBranchCondition,
   ConversationBranchRule,
   ConversationContextSlotDefinition,
   ConversationContextSupply,
   ConversationContextValidationConfig,
+  ConversationRecallExpectation,
+  DerivedRecallAssertion,
+  EffectiveRunConfigSnapshot,
+  ExtractedCustomerDetail,
+  FailureCategory,
+  FailureClassificationOverrideRecord,
+  FailureClassificationSource,
   HandoverExpectationMode,
+  IntentAlignmentConfig,
+  IntentAlignmentDecision,
+  IntentAlignmentResult,
+  IntentAlignmentThresholdPolicy,
+  IntentAlignmentThresholds,
   NluCaptureSourceConfig,
   NluCheckOutcome,
   NluExpectation,
   NluValidationResult,
+  ProjectQaPolicy,
   QaCaseApiValidationConfig,
   QaCaseContent,
   QaRole,
@@ -108,7 +137,16 @@ export const reviewStatusLabels: Record<string, string> = {
 };
 export interface LibraryCase { id: string; case_key: string; current_version: number; retired: boolean; content: QaCaseContent }
 export type PreparationStatus = "READY" | "NEEDS_CLARIFICATION" | "CREDENTIAL_REVIEW" | "SKIPPED" | "UNSUPPORTED" | "INVALID" | "CONVERSION_ERROR";
-export interface CasePreparation { id: string; version: number; status: PreparationStatus; reasons: string[]; actions?: string[]; assertions?: string[] }
+export interface CasePreparation {
+  id: string;
+  version: number;
+  status: PreparationStatus;
+  reasons: string[];
+  actions?: string[];
+  assertions?: string[];
+  readiness?: AutomationReadinessStatus;
+  analysis?: CaseAnalysisSummary;
+}
 export const preparationLabels: Record<PreparationStatus, string> = {
   READY: "Instructions ready", NEEDS_CLARIFICATION: "Needs clarification", CREDENTIAL_REVIEW: "Credential review",
   SKIPPED: "Skip configured", UNSUPPORTED: "Unsupported instructions", INVALID: "Invalid instructions", CONVERSION_ERROR: "Preparation error",
@@ -152,6 +190,9 @@ export interface QaRun {
     evidenceCoverage?: EvidenceCoverageSummary;
   } | null;
   classifications: Record<string, string>;
+  effectiveClassifications?: Record<string, string>;
+  classificationOverrides?: Record<string, FailureClassificationOverrideRecord>;
+  classificationHistory?: Record<string, FailureClassificationOverrideRecord[]>;
   overrides?: Record<string, QaVerdictOverride>;
   suite: Array<Omit<QaReviewCase, "status" | "runId"> & {
     status: OutcomeStatus;
@@ -940,6 +981,81 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
     }
     const suppliesContext = parseSuppliesContext(turn.suppliesContext, label);
     const contextValidation = parseContextValidationConfig(turn.contextValidation, label);
+    let recallExpectations: ConversationRecallExpectation[] | undefined;
+    if (turn.recallExpectations !== undefined && turn.recallExpectations !== null) {
+      if (!Array.isArray(turn.recallExpectations) || turn.recallExpectations.length > 20) {
+        throw new Error(`${label} recallExpectations must be an array of up to 20 items.`);
+      }
+      recallExpectations = turn.recallExpectations.map((raw, rIdx) => {
+        if (!isRecord(raw) || typeof raw.slot !== "string" || !raw.slot.trim()) {
+          throw new Error(`${label} recallExpectations[${rIdx}] requires a non-empty slot name.`);
+        }
+        if (typeof raw.sourceTurnIndex !== "number" || !Number.isSafeInteger(raw.sourceTurnIndex) || raw.sourceTurnIndex < 0) {
+          throw new Error(`${label} recallExpectations[${rIdx}] requires a valid sourceTurnIndex.`);
+        }
+        const policy = raw.policy !== undefined
+          ? (isContextValidationPolicy(raw.policy) ? raw.policy : (() => { throw new Error(`${label} recallExpectations[${rIdx}] has an invalid policy.`); })())
+          : undefined;
+        return {
+          slot: raw.slot.trim(),
+          sourceTurnIndex: raw.sourceTurnIndex,
+          ...(policy ? { policy } : {}),
+          ...(raw.sensitive === true ? { sensitive: true } : {}),
+          ...(typeof raw.reason === "string" && raw.reason.trim() ? { reason: raw.reason.trim().slice(0, 300) } : {}),
+        };
+      });
+      if (recallExpectations.length === 0) recallExpectations = undefined;
+    }
+    let intentAlignment: IntentAlignmentConfig | undefined;
+    if (turn.intentAlignment !== undefined && turn.intentAlignment !== null) {
+      if (!isRecord(turn.intentAlignment)) {
+        throw new Error(`${label} intentAlignment must be an object.`);
+      }
+      const rawIntent = turn.intentAlignment;
+      const expectedIntent = typeof rawIntent.expectedIntent === "string" && rawIntent.expectedIntent.trim()
+        ? rawIntent.expectedIntent.trim().slice(0, 240)
+        : undefined;
+      const thresholdPolicy =
+        rawIntent.thresholdPolicy === "reporting_only_pending_aiv06_calibration"
+        || rawIntent.thresholdPolicy === "approved_thresholds_enforced"
+          ? rawIntent.thresholdPolicy
+          : undefined;
+      let approvedThresholds: IntentAlignmentConfig["approvedThresholds"];
+      if (rawIntent.approvedThresholds !== undefined && rawIntent.approvedThresholds !== null) {
+        if (!isRecord(rawIntent.approvedThresholds)) {
+          throw new Error(`${label} intentAlignment.approvedThresholds must be an object.`);
+        }
+        const alignedMin = rawIntent.approvedThresholds.alignedMin;
+        const misalignedMax = rawIntent.approvedThresholds.misalignedMax;
+        if (
+          typeof alignedMin !== "number"
+          || typeof misalignedMax !== "number"
+          || !Number.isFinite(alignedMin)
+          || !Number.isFinite(misalignedMax)
+          || alignedMin < 0
+          || alignedMin > 100
+          || misalignedMax < 0
+          || misalignedMax > 100
+          || misalignedMax >= alignedMin
+        ) {
+          throw new Error(`${label} intentAlignment.approvedThresholds must have 0 <= misalignedMax < alignedMin <= 100.`);
+        }
+        approvedThresholds = { alignedMin, misalignedMax };
+      }
+      intentAlignment = {
+        ...(typeof rawIntent.enabled === "boolean" ? { enabled: rawIntent.enabled } : {}),
+        ...(expectedIntent ? { expectedIntent } : {}),
+        ...(rawIntent.intentSource === "explicit_config" || rawIntent.intentSource === "auto_derived"
+          ? { intentSource: rawIntent.intentSource }
+          : {}),
+        ...(typeof rawIntent.applicable === "boolean" ? { applicable: rawIntent.applicable } : {}),
+        ...(typeof rawIntent.notApplicableReason === "string" && rawIntent.notApplicableReason.trim()
+          ? { notApplicableReason: rawIntent.notApplicableReason.trim().slice(0, 240) }
+          : {}),
+        ...(thresholdPolicy ? { thresholdPolicy } : {}),
+        ...(approvedThresholds ? { approvedThresholds } : {}),
+      };
+    }
     const behaviorChecks = parseBehaviorChecks(turn.behaviorChecks, label);
     return {
       ...(id ? { id } : {}),
@@ -953,6 +1069,8 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
       ...(branchAmbiguityPolicy ? { branchAmbiguityPolicy } : {}),
       ...(suppliesContext ? { suppliesContext } : {}),
       ...(contextValidation ? { contextValidation } : {}),
+      ...(recallExpectations ? { recallExpectations } : {}),
+      ...(intentAlignment ? { intentAlignment } : {}),
       ...(behaviorChecks ? { behaviorChecks } : {}),
     };
   });
@@ -994,6 +1112,25 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
   const contextSlots = parseContextSlots(value.contextSlots);
   const contextValidation = parseContextValidationConfig(value.contextValidation, "Conversation");
   const behaviorChecks = parseBehaviorChecks(value.behaviorChecks, "Conversation");
+  let disabledAutoBehaviorChecks: BehaviorCheckType[] | undefined;
+  if (value.disabledAutoBehaviorChecks !== undefined && value.disabledAutoBehaviorChecks !== null) {
+    if (!Array.isArray(value.disabledAutoBehaviorChecks)) {
+      throw new Error("disabledAutoBehaviorChecks must be an array.");
+    }
+    const parsedDisabled: BehaviorCheckType[] = [];
+    for (const entry of value.disabledAutoBehaviorChecks) {
+      if (typeof entry !== "string" || !behaviorCheckTypes.includes(entry as BehaviorCheckType)) {
+        throw new Error(`Invalid behavior check type "${String(entry)}" in disabledAutoBehaviorChecks.`);
+      }
+      if (entry === "empty_response") {
+        throw new Error("The mandatory empty_response safeguard cannot be disabled.");
+      }
+      if (!parsedDisabled.includes(entry as BehaviorCheckType)) {
+        parsedDisabled.push(entry as BehaviorCheckType);
+      }
+    }
+    if (parsedDisabled.length > 0) disabledAutoBehaviorChecks = parsedDisabled;
+  }
 
   // Validate branch destinations and guaranteed self-loops.
   for (const [index, turn] of turns.entries()) {
@@ -1030,6 +1167,7 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
     ...(contextValidation ? { contextValidation } : {}),
     ...(multiBubbleSettleMs !== undefined ? { multiBubbleSettleMs } : {}),
     ...(behaviorChecks ? { behaviorChecks } : {}),
+    ...(disabledAutoBehaviorChecks ? { disabledAutoBehaviorChecks } : {}),
   };
 }
 

@@ -184,10 +184,12 @@ test("a mixed run uses the conversation runner only for cases with chat turns", 
 
         const evidenceWorkbook = new ExcelJS.Workbook();
         await evidenceWorkbook.xlsx.readFile(workflow.outputWorkbook);
-        const turnLogSheet = evidenceWorkbook.getWorksheet("Conversation Turn Log");
-        assert.ok(turnLogSheet, "Evidence workbook should include Conversation Turn Log sheet");
+        const turnLogSheet = evidenceWorkbook.getWorksheet("AI Validation");
+        assert.ok(turnLogSheet, "Evidence workbook should include AI Validation sheet");
+        assert.equal(turnLogSheet.columnCount, 19);
         assert.equal(turnLogSheet.getCell("G6").value, "semantic");
-        assert.equal(turnLogSheet.getCell("H6").value, "93%");
+        assert.equal(turnLogSheet.getCell("H6").value, 0.93);
+        assert.equal(turnLogSheet.getCell("H6").numFmt, "0%");
         assert.equal(turnLogSheet.getCell("I6").value, "Passed");
     } finally {
         server.close();

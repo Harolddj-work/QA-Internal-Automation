@@ -1,8 +1,9 @@
 import type { ScreenshotEvidence } from "./screenshots.js";
 import { MAX_ATTEMPTS, type AttemptNumber } from "./attempt-policy.ts";
 import type { AssertionEvidence } from "../qa/matching.ts";
-import type { ApiValidationResult } from "../qa/contracts.ts";
 import type {
+    ApiValidationResult,
+    AutoFailureClassification,
     BehaviorCheckPolicy,
     BehaviorCheckStatus,
     BehaviorCheckType,
@@ -10,6 +11,7 @@ import type {
     ContextCheckStatus,
     ContextValidationPolicy,
     conversationTurnLabels,
+    IntentAlignmentResult,
     MatchingMethod,
     NluValidationResult,
     QaThresholdBand,
@@ -67,6 +69,15 @@ export interface RepeatedRequestFinding {
     matchedCue?: string | undefined;
     reason: string;
 }
+export interface RecallCheckOutcome {
+    slot: string;
+    sourceTurnIndex: number;
+    status: "PASS" | "FAIL" | "REVIEW";
+    policy: ContextValidationPolicy;
+    sensitive: boolean;
+    expectedDisplay: string;
+    reason: string;
+}
 export interface ConversationContextValidationResult {
     status: Exclude<ContextCheckStatus, "NOT_CONFIGURED">;
     policy: ContextValidationPolicy;
@@ -74,6 +85,7 @@ export interface ConversationContextValidationResult {
     requiresReview: boolean;
     activeSlots: ConversationContextSlotSnapshot[];
     findings: RepeatedRequestFinding[];
+    recallChecks?: RecallCheckOutcome[] | undefined;
     summary: string;
 }
 export interface BehaviorCheckOutcome {
@@ -130,6 +142,8 @@ export interface ConversationTurnResult {
     modelVersion?: string | undefined;
     /** Optional AIV-03 deterministic NLU validation outcome for this turn. */
     nluValidation?: NluValidationResult | undefined;
+    /** Optional AUTO-1E independent AI-assessed customer intent alignment result. */
+    intentAlignment?: IntentAlignmentResult | undefined;
     /** Optional AIV-04 branch transition outcome for this turn. */
     branchDecision?: ConversationBranchOutcome | undefined;
     /** Optional AIV-04 repeated-data-request context validation outcome for this turn. */
@@ -231,10 +245,29 @@ export function scrubTurnForPersistence(
                 ...(finding.matchedCue !== undefined ? { matchedCue: scrub(finding.matchedCue) } : {}),
                 reason: scrub(finding.reason),
             })),
+            ...(turn.contextValidation.recallChecks
+                ? {
+                    recallChecks: turn.contextValidation.recallChecks.map((check) => ({
+                        ...check,
+                        slot: scrub(check.slot),
+                        expectedDisplay: check.sensitive ? "[redacted]" : scrub(check.expectedDisplay),
+                        reason: scrub(check.reason),
+                    })),
+                }
+                : {}),
         }
         : undefined;
     const behaviorValidation = turn.behaviorValidation
         ? scrubBehaviorValidationForPersistence(turn.behaviorValidation, scrub)
+        : undefined;
+    const intentAlignment = turn.intentAlignment
+        ? {
+            ...turn.intentAlignment,
+            expectedIntent: turn.intentAlignment.expectedIntent === null
+                ? null
+                : scrub(turn.intentAlignment.expectedIntent),
+            explanation: scrub(turn.intentAlignment.explanation),
+        }
         : undefined;
     return {
         ...turn,
@@ -245,6 +278,7 @@ export function scrubTurnForPersistence(
         explanation: scrub(turn.explanation),
         ...(turn.matchedAnswer !== undefined ? { matchedAnswer: scrub(turn.matchedAnswer) } : {}),
         ...(nluValidation !== undefined ? { nluValidation } : {}),
+        ...(intentAlignment !== undefined ? { intentAlignment } : {}),
         ...(branchDecision !== undefined ? { branchDecision } : {}),
         ...(contextValidation !== undefined ? { contextValidation } : {}),
         ...(behaviorValidation !== undefined ? { behaviorValidation } : {}),
@@ -278,6 +312,7 @@ export interface CaseResult extends SourceIdentity {
     screenshots?: ScreenshotEvidence[] | undefined;
     screenshotWarnings?: string[] | undefined;
     failureEvidence?: FailureEvidence | undefined;
+    autoFailureClassification?: AutoFailureClassification | undefined;
     apiValidation?: ApiValidationResult | undefined;
     actualResult: string;
     remarks: string;

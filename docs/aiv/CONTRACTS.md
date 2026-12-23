@@ -91,3 +91,77 @@
 - `BehaviorCheckOutcome`, `BehaviorValidationResult`, `scrubBehaviorValidationForPersistence`
 - Additive `ConversationTurnResult.behaviorValidation?: BehaviorValidationResult | undefined`
 - Additive `ConversationExecutionTrace.initialGreetingValidation?: BehaviorValidationResult | undefined`
+
+---
+
+## Locked AUTO-1A Contracts (Implemented)
+
+### `apps/worker/src/qa/contracts.ts`
+- `automationReadinessStatuses = ["auto_ready", "auto_ready_with_warnings", "needs_human_input", "unsupported_or_unavailable", "invalid"]` -> `AutomationReadinessStatus`
+- `configProvenanceSources = ["system_safeguard", "manual_override", "explicit_workbook", "project_policy", "auto_derived"]` -> `ConfigProvenanceSource`
+- `ConfigFieldOrigin`, `CaseAnalysisRequirement`, `ExtractedCustomerDetail`, `DerivedRecallAssertion`, `ProjectQaPolicy`, `CaseAnalysisSummary`
+- Additive `BrowserConversation.disabledAutoBehaviorChecks?: BehaviorCheckType[] | undefined` (cannot disable `empty_response`)
+
+### `apps/worker/src/qa/case-analyzer.ts`
+- `DETERMINISTIC_ANALYZER_VERSION = "auto-1a.v1"`
+- `AnalyzeConversationCaseInput`, `analyzeConversationCase`, `resolveAvailableNluSourcesForUrl`
+
+### `src/modules/reviews/services/qa-workflow.ts` & `src/modules/test-cases/services/qa-preparation.ts`
+- Re-exported AUTO-1A constants/types; additive `CasePreparation.readiness?` and `CasePreparation.analysis?`
+- Optional 4th parameter `options?: PrepareLibraryCasesOptions` (`{ projectPolicy?: ProjectQaPolicy }`)
+
+---
+
+## Proposed AUTO-1E Contracts — Automatic Intent Alignment Evaluation (NOT IMPLEMENTED YET)
+
+> **Status:** Proposed only. Do not modify teammate-owned AIV-01/02/06 (`semantic.ts`, `matching.ts`, `conversion/`) without coordination and approval.
+
+### Three Independent Scores (Never Combined)
+1. `analysisConfidence` (0..100, AUTO-1B): confidence in interpreting test case requirements.
+2. `nativeNluConfidence` (0..1, AIV-03): actual confidence reported by the chatbot platform.
+3. `intentAlignmentScore` (0..100, AUTO-1E): AI-assisted evaluation of whether the chatbot reply addresses the expected customer intent (NOT a native NLU score or calibrated probability).
+
+### Proposed Types
+```ts
+export type IntentAlignmentDecision = "aligned" | "misaligned" | "uncertain";
+
+export interface IntentAlignmentExpectation {
+  expectedIntentSummary: string;
+  source: "explicit_workbook" | "auto_derived" | "manual_override";
+  alignedThreshold: number; // default proposed aligned w/ AIV-06 review
+  misalignedThreshold: number;
+  required?: boolean | undefined;
+}
+
+export interface IntentAlignmentResult {
+  decision: IntentAlignmentDecision;
+  intentAlignmentScore?: number | undefined; // 0..100, never labeled native NLU
+  reason: string;
+  evaluatorModel?: string | undefined;
+  reusedSemanticEvaluation: boolean;
+  requiresReview: boolean;
+  hardFailure: boolean;
+}
+```
+
+### Reuse & Integration Points
+- Reuse existing `SemanticEvaluator` (`apps/worker/src/qa/matching.ts` / `apps/worker/src/qa/semantic.ts`) where feasible — do **not** run a duplicate OpenAI call when AIV-02 already evaluates equivalent intent/expected-reply criteria.
+- Log runtime calls under existing `"Automation planning"` AI usage category.
+- Coordinate thresholds, uncertainty bands, repeatability, and override policies with **AIV-06** and QA Technical Requirements before implementation.
+- Must **never** bypass or substitute for required AIV-03 native NLU validation.
+
+### Proposed Acceptance Criteria (AUTO-1E)
+- Distinguishes `analysisConfidence`, `nativeNluConfidence`, and `intentAlignmentScore` in all payloads, logs, and UI.
+- Reuses AIV-02 semantic result when equivalent (0 duplicate AI calls).
+- Routes uncertain band scores to `REVIEW` (`Needs Review`) and clear mismatches to `FAIL` with plain-language reasons.
+- Never bypasses required native NLU checks or weakens explicit workbook assertions.
+- Verified repeatability across repeated fixture runs and tracked against AIV-06 thresholds.
+
+
+## DEF-02 Auto Failure Classification & Stage 2–3 Contracts (2026-12-22)
+- `apps/worker/src/qa/contracts.ts`: `FailureCategory`, `failureClassificationSources`, `FailureClassificationSource`, `AttemptFailureClassification`, `AutoFailureClassification`, `FailureClassificationOverrideRecord`.
+- `apps/worker/src/execution/results.ts`: `CaseResult.autoFailureClassification?: AutoFailureClassification | undefined`.
+- `src/modules/automation/services/failure-classification.ts`: `ResolvedFailureClassification`, `resolveCaseFailureClassification`, `buildEffectiveClassificationMap`.
+- `apps/worker/src/excel-update/conversation-log.ts`: `AI_VALIDATION_SHEET_NAME = "AI Validation"` with 19 approved columns (`A1:S1`).
+- `src/modules/automation/services/qa-workbook-export.ts`: `ExportableRunCase` extended additively with `attempts?`, `autoFailureClassification?`, `overrideRecord?`; enforces 4-sheet conversational / 3-sheet non-chat order and `"Failure Classification"` sheet naming.
+- `supabase/migrations/20261222000002_auto_failure_classification_metadata.sql`: Additive migration proposal (not applied remotely).
