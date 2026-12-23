@@ -125,7 +125,36 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
     { syntax: 'Scroll to SELECTOR', pattern: /^Scroll(?:\s+down)?\s+to\s+(.+)$/i, parse: m => locAction('scroll', css(m[1]!)) },
   ] },
   press: { method: 'locator.press', rules: [{ syntax: 'Press KEY in SELECTOR', pattern: /^Press (Enter|Tab|Escape|Space|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End) in (.+)$/, parse: m => locAction('press', css(m[2]!), { key: m[1] }) }] },
+  send: { method: 'smtp.sendMail', rules: [
+    {
+      syntax: 'Send email using Test Data',
+      pattern: /^Send email(?: using| from| with)? Test Data$/i,
+      parse: (_, d) => {
+        const to = d.get('to')?.trim() || d.get('recipient')?.trim() || d.get('email_to')?.trim();
+        if (!to || hasUnresolvedPlaceholder(to)) fail('Provide a concrete TO or RECIPIENT email address in Test Data.');
+        const subject = dataValue(d, 'SUBJECT');
+        const body = d.get('body')?.trim() || d.get('message')?.trim() || subject;
+        if (hasUnresolvedPlaceholder(body)) fail('Provide a concrete BODY in Test Data.');
+        return { type: 'sendEmail', to, subject, body };
+      },
+    },
+    {
+      syntax: 'Send email to "TO" with subject "SUBJECT" and body "BODY"',
+      pattern: new RegExp(`^Send email to (${quoted}) with subject (${quoted}) and body (${quoted})$`, 'i'),
+      parse: m => ({ type: 'sendEmail', to: literal(m[1]!), subject: literal(m[2]!), body: literal(m[3]!) }),
+    },
+  ] },
   wait: { method: 'locator.waitFor', rules: [
+    {
+      syntax: 'Wait for email reply',
+      pattern: /^Wait for (?:the )?email reply$/i,
+      parse: (_, d) => ({ type: 'waitForEmailReply', subject: dataValue(d, 'SUBJECT') }),
+    },
+    {
+      syntax: 'Wait for email reply with subject "SUBJECT"',
+      pattern: new RegExp(`^Wait for (?:the )?email reply(?: with subject| matching) (${quoted})$`, 'i'),
+      parse: m => ({ type: 'waitForEmailReply', subject: literal(m[1]!) }),
+    },
     { syntax: 'Wait for heading "NAME" to be visible', pattern: new RegExp(`^Wait for heading (${quoted}) to be visible$`, 'i'), parse: m => locAction('waitFor', role('heading', m[1]!), { state: 'visible' }) },
     { syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) },
   ] },
@@ -146,6 +175,15 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
         expected: literal(m[3]!),
       };
     },
+  },
+  {
+    syntax: 'Email reply contains|equals "TEXT"',
+    pattern: new RegExp(`^(?:The )?Email reply (contains|equals|displays) (${quoted})$`, 'i'),
+    parse: m => ({
+      type: 'emailReply',
+      expected: literal(m[2]!),
+      match: m[1]!.toLowerCase() === 'equals' ? 'exact' : 'contains',
+    }),
   },
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },
   { syntax: 'URL contains URL', pattern: /^URL contains (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'contains' }) },
@@ -179,7 +217,7 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
     } catch (e) { recordError(sourceStep, (e as Error).message); }
   }
   if (!sourceSteps.length) clarificationQuestions.push('Provide at least one numbered Test Step.');
-  if (actions[0]?.type !== 'navigate') clarificationQuestions.push('Strict browser cases must begin with Navigate (fresh browser context).');
+  if (actions[0]?.type !== 'navigate' && actions[0]?.type !== 'sendEmail') clarificationQuestions.push('Strict browser cases must begin with Navigate or Send email.');
   // Narrow compatibility with the original Golden Input's sorting case. Both
   // named selectors must be explicitly present; no heuristic subject matching.
   const sortPattern = /^The first product displayed is ([A-Za-z0-9][A-Za-z0-9 -]*) and its price is (\$\d+\.\d{2})\.$/;

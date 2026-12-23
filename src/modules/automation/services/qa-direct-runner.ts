@@ -16,6 +16,7 @@ import {
   getZendeskAccountSessionStatus,
   materializeZendeskStorageStateFile,
 } from "@/modules/workbooks/services/zendesk-account-session";
+import { getUserEmailConnection } from "@/modules/workbooks/services/email-connection-store";
 import {
   registerAutomationInteraction,
   unregisterAutomationInteraction,
@@ -331,6 +332,10 @@ export async function executeQaRunDirectly(input: {
     );
     const browserAccountEnv = await materializeBrowserAccountSessions(input.userId, tempDir);
     const accountStatus = await getZendeskAccountSessionStatus(input.userId);
+    const emailConnection = getUserEmailConnection(input.userId);
+    if (emailConnection?.config.password) {
+      secretValues.push(emailConnection.config.password);
+    }
     const resolvedZendeskSubdomain =
       input.zendeskSubdomain?.trim()
       || (accountStatus.signedIn ? accountStatus.subdomain : "");
@@ -348,6 +353,18 @@ export async function executeQaRunDirectly(input: {
       ...(input.zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: input.zendeskOAuthKey } : {}),
       ...(resolvedZendeskSubdomain ? { QA_ZENDESK_SUBDOMAIN: resolvedZendeskSubdomain } : {}),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
+      ...(emailConnection
+        ? {
+            QA_EMAIL_USER: emailConnection.config.email,
+            QA_EMAIL_PASS: emailConnection.config.password,
+            QA_SMTP_HOST: emailConnection.config.smtpHost,
+            QA_SMTP_PORT: String(emailConnection.config.smtpPort),
+            QA_SMTP_SECURE: String(emailConnection.config.smtpSecure),
+            QA_IMAP_HOST: emailConnection.config.imapHost,
+            QA_IMAP_PORT: String(emailConnection.config.imapPort),
+            QA_IMAP_SECURE: String(emailConnection.config.imapSecure),
+          }
+        : {}),
       ...browserAccountEnv,
     };
     const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;

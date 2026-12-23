@@ -111,6 +111,8 @@ function actionDescription(action: JsonRecord): string {
     case "press": return "Press the specified key on the targeted element.";
     case "hover": return "Hover over the specified interface element.";
     case "scroll": return "Scroll until the specified interface element or text is visible.";
+    case "sendEmail": return "Send email via configured SMTP mailbox.";
+    case "waitForEmailReply": return "Wait for email reply via configured IMAP inbox.";
     case "waitFor": return "Wait for the specified element to reach the requested state.";
     case "sendMessage": return "Send the specified message through the selected conversation transport.";
     case "expectResponse": return "Check for the specified conversation response.";
@@ -151,7 +153,7 @@ function normalizeActions(
   if (!Array.isArray(value)) throw new PlannerOutputError("Planner output must include an actions array.");
   const inferredTransport = getTransport(channel);
   const browserActions = new Set(["click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
-  const knownActions = new Set(["navigate", ...browserActions, "sendMessage", "expectResponse", "unsupported"]);
+  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "waitForEmailReply", "sendMessage", "expectResponse", "unsupported"]);
 
   return value.flatMap((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
@@ -172,6 +174,14 @@ function normalizeActions(
     if (["fill", "select"].includes(type) && typeof action.value !== "string") missing.push("a value from the source test data or step");
     if (type === "press" && (typeof action.key !== "string" || !action.key.trim())) missing.push("a key to press");
     if (type === "waitFor" && !["visible", "hidden", "attached", "detached"].includes(String(action.state))) missing.push("a valid wait state");
+    if (type === "sendEmail") {
+      if (typeof action.to !== "string" || !action.to.trim()) missing.push("a recipient email address");
+      if (typeof action.subject !== "string" || !action.subject.trim()) missing.push("an email subject");
+      if (typeof action.body !== "string") action.body = typeof action.subject === "string" ? action.subject : "";
+    }
+    if (type === "waitForEmailReply" && (typeof action.subject !== "string" || !action.subject.trim())) {
+      missing.push("an email subject to match");
+    }
     if (type === "sendMessage" && (typeof action.message !== "string" || !action.message.trim())) missing.push("the message content");
     if (type === "expectResponse" && (typeof action.expectedText !== "string" || !action.expectedText.trim())) missing.push("the literal expected response");
     if (type === "unsupported" && (typeof action.reason !== "string" || !action.reason.trim())) missing.push("a reason explaining the unsupported capability");
@@ -276,7 +286,7 @@ function normalizeAssertions(
 ): unknown[] {
   if (!Array.isArray(value)) throw new PlannerOutputError("Planner output must include an assertions array.");
   const locatorTypes = new Set(["visible", "hidden", "text", "enabled", "disabled", "value"]);
-  const knownTypes = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "conversationResponse", "conversationBehavior", "external"]);
+  const knownTypes = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply", "conversationResponse", "conversationBehavior", "external"]);
 
   return value.flatMap((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
@@ -305,7 +315,7 @@ function normalizeAssertions(
       delete assertion.operator;
     }
 
-    if (["text", "url", "conversationResponse"].includes(type) && typeof assertion.match === "string") {
+    if (["text", "url", "emailReply", "conversationResponse"].includes(type) && typeof assertion.match === "string") {
       const m = assertion.match.trim().toLowerCase();
       if (m === "equals" || m === "is" || m === "eq") assertion.match = "exact";
       else if (m === "includes") assertion.match = "contains";
@@ -323,7 +333,7 @@ function normalizeAssertions(
 
     const missing: string[] = [];
     if (locatorTypes.has(type) && !LocatorSchema.safeParse(assertion.locator).success) missing.push("a complete locator");
-    if (["text", "url", "value"].includes(type) && typeof assertion.expected !== "string") missing.push("the expected value");
+    if (["text", "url", "value", "emailReply"].includes(type) && typeof assertion.expected !== "string") missing.push("the expected value");
     if (type === "conversationResponse" && (typeof assertion.expectedText !== "string" || !assertion.expectedText.trim())) missing.push("the literal expected response");
     if (type === "conversationBehavior") {
       if (typeof assertion.expectedBehavior !== "string" || !assertion.expectedBehavior.trim()) missing.push("the expected behavior");

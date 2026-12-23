@@ -8,7 +8,7 @@ export interface ValidationResult {
   requiredAdapters: AdapterName[];
 }
 
-const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
+const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor"]);
 const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value"]);
 const ADAPTER_ORDER: AdapterName[] = ["playwright", "conversation", "semantic_evaluator", "zendesk_api", "cognigy_api"];
 

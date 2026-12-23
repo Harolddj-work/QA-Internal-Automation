@@ -151,6 +151,10 @@ function actionDetails(action: PlannedAction): string {
       return `${locatorLabel(action.locator)} → ${action.key}`;
     case "waitFor":
       return `Wait for ${action.state}: ${locatorLabel(action.locator)}`;
+    case "sendEmail":
+      return `To ${action.to} · Subject: ${action.subject}`;
+    case "waitForEmailReply":
+      return `Wait for IMAP reply matching: ${action.subject}`;
     case "sendMessage":
       return `${action.transport}: ${action.message}`;
     case "expectResponse":
