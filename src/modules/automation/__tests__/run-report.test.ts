@@ -323,10 +323,16 @@ describe("RPT-01 Run Report Model & Excel Export", () => {
       /All 1 conversation turn passed\./,
     );
     const workbook = XLSX.read(await buildRunReportExcelBuffer(report), { type: "buffer" });
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[RUN_REPORT_SHEET_NAMES.turns]!, { header: 1 });
-    assert.deepEqual(rows[1], [
-      item.key, 1, 1, "What is the return period?", "14 days\nTwo weeks", "30 days", "semantic", "28%", "Failed", "The reply gave the wrong return period.",
+    assert.equal(RUN_REPORT_SHEET_NAMES.turns, "AI Validation");
+    const rows = XLSX.utils.sheet_to_json<Array<string | number>>(workbook.Sheets[RUN_REPORT_SHEET_NAMES.turns]!, { header: 1 });
+    assert.equal(rows[0]?.length, 10);
+    assert.equal(rows[0]?.[7], "Match Score");
+    assert.equal(rows[0]?.[8], "Check result");
+    assert.equal(rows[0]?.[9], "Details");
+    assert.deepEqual(rows[1]?.slice(0, 9), [
+      item.key, 1, 1, "What is the return period?", "14 days\nTwo weeks", "30 days", "semantic", 0.28, "Failed",
     ]);
+    assert.match(String(rows[1]?.[9]), /The reply gave the wrong return period\./);
   });
 
   it("reports AIV-06 QA verdict overrides in summary totals, Test Results, and the QA Verdict Overrides Excel sheet", async () => {

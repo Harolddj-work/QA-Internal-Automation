@@ -467,11 +467,8 @@ export function CaseDetailsDrawer({
                           <div className="flex flex-wrap gap-1.5">
                             <Badge variant="default">
                               {summary.turnCount}{" "}
-                              {summary.turnCount === 1 ? "turn" : "turns"}
+                              {summary.turnCount === 1 ? "message" : "messages"}
                             </Badge>
-                            {summary.hasStableIds && (
-                              <Badge variant="muted">Stable IDs</Badge>
-                            )}
                             {summary.intentTurnCount > 0 && (
                               <Badge variant="gold">
                                 Intent ({summary.intentTurnCount})
@@ -479,17 +476,18 @@ export function CaseDetailsDrawer({
                             )}
                             {summary.branchTurnCount > 0 && (
                               <Badge variant="emerald">
-                                Branching ({summary.branchTurnCount})
+                                Flow ({summary.branchTurnCount})
                               </Badge>
                             )}
                             {summary.contextSlotCount > 0 && (
                               <Badge variant="default">
-                                Context ({summary.contextSlotCount}{" "}
-                                {summary.contextSlotCount === 1 ? "slot" : "slots"})
+                                Customer details ({summary.contextSlotCount})
                               </Badge>
                             )}
                             {summary.hasRepeatedRequestCheck && (
-                              <Badge variant="default">Repeated-request</Badge>
+                              <Badge variant="default">
+                                Prevent repeated questions
+                              </Badge>
                             )}
                             {summary.hasInitialGreeting && (
                               <Badge variant="default">Initial greeting</Badge>

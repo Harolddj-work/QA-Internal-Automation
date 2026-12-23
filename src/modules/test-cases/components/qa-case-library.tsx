@@ -99,6 +99,9 @@ import {
   buildMaskedEditorState,
   buildOutgoingCaseContent,
   createDefaultConversationFromContent,
+  getProvenanceLabel,
+  partitionSelectionForExecution,
+  READINESS_DISPLAY_LABELS,
   validateConversationDraft,
   type EditableTextFieldName,
   type EditorTokenMaps,
@@ -125,6 +128,7 @@ import {
   outcomeStatuses,
   preparationLabels,
   qaRequest,
+  type CaseAnalysisRequirement,
   type CasePreparation,
   type LibraryCase,
   type QaCaseApiValidationConfig,
@@ -322,6 +326,33 @@ function safeCaseScenarioPreview(rawTitle: string): { text: string; muted: boole
   };
 }
 
+function formatReadinessTooltip(
+  baseTitle: string,
+  preparation: CasePreparation,
+): string {
+  const analysis = preparation.analysis;
+  if (!analysis) return baseTitle;
+  const parts: string[] = [baseTitle];
+  if (analysis.derivedBehaviorCheckTypes.length > 0) {
+    parts.push(`Auto checks: ${analysis.derivedBehaviorCheckTypes.join(", ")}`);
+  }
+  if (analysis.provenance.length > 0) {
+    const counts = new Map<string, number>();
+    for (const origin of analysis.provenance) {
+      const label = getProvenanceLabel(origin);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    const sourceSummary = [...counts.entries()]
+      .map(([label, count]) => `${count} ${label}`)
+      .join(", ");
+    parts.push(`Sources: ${sourceSummary}`);
+  }
+  if (analysis.warnings.length > 0) {
+    parts.push(analysis.warnings[0]!);
+  }
+  return parts.join(" · ");
+}
+
 function compactPrepBadge(
   item: LibraryCase,
   preparation: CasePreparation | undefined,
@@ -330,11 +361,31 @@ function compactPrepBadge(
     return { label: "Retired", title: "Case is retired from active runs.", variant: "muted" };
   }
   if (preparation) {
-    if (preparation.status === "READY") {
-      return { label: "Ready", title: preparationLabels.READY, variant: "emerald" };
-    }
     if (preparation.status === "SKIPPED") {
       return { label: "Skipped", title: preparationLabels.SKIPPED, variant: "muted" };
+    }
+    if (preparation.readiness) {
+      const label = READINESS_DISPLAY_LABELS[preparation.readiness];
+      const variant: "emerald" | "gold" | "muted" =
+        preparation.readiness === "auto_ready"
+          ? "emerald"
+          : preparation.readiness === "unsupported_or_unavailable"
+            ? "muted"
+            : "gold";
+      const baseTitle =
+        preparation.reasons[0] || preparationLabels[preparation.status] || label;
+      return {
+        label,
+        title: formatReadinessTooltip(baseTitle, preparation),
+        variant,
+      };
+    }
+    if (preparation.status === "READY") {
+      return {
+        label: "Ready",
+        title: formatReadinessTooltip(preparationLabels.READY, preparation),
+        variant: "emerald",
+      };
     }
     if (
       preparation.status === "NEEDS_CLARIFICATION" ||
@@ -342,13 +393,20 @@ function compactPrepBadge(
     ) {
       return {
         label: "Review",
-        title: preparationLabels[preparation.status],
+        title: formatReadinessTooltip(preparationLabels[preparation.status], preparation),
         variant: "gold",
       };
     }
+    if (preparation.status === "UNSUPPORTED") {
+      return {
+        label: "Unsupported",
+        title: formatReadinessTooltip(preparationLabels.UNSUPPORTED, preparation),
+        variant: "muted",
+      };
+    }
     return {
-      label: "Failed",
-      title: preparationLabels[preparation.status],
+      label: "Invalid",
+      title: formatReadinessTooltip(preparationLabels[preparation.status], preparation),
       variant: "gold",
     };
   }
@@ -424,6 +482,9 @@ export function QaCaseLibrary({
   const [editor, setEditor] = useState<LibraryCase | "new" | null>(() =>
     canEdit ? cases.find((item) => item.id === initialCaseId && !item.retired) ?? null : null,
   );
+  const [initialFocusRequirement, setInitialFocusRequirement] = useState<
+    CaseAnalysisRequirement | undefined
+  >(undefined);
   const [selected, setSelected] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
   const [fileFilter, setFileFilter] = useState("all");
@@ -748,16 +809,18 @@ export function QaCaseLibrary({
     () => selected.filter((id) => active.some((item) => item.id === id)),
     [selected, active],
   );
-  const ready = useMemo(
-    () =>
-      active.filter((item) => {
-        const preparation = prepFor(item);
-        return (
-          !item.content.draft
-          && (!preparation || preparation.status === "READY" || preparation.status === "SKIPPED")
-        );
-      }),
-    [active, prepFor],
+  const activePartition = useMemo(
+    () => partitionSelectionForExecution(active, prepared),
+    [active, prepared],
+  );
+  const ready = activePartition.runnable;
+  const selectedCases = useMemo(
+    () => active.filter((item) => selectedActive.includes(item.id)),
+    [active, selectedActive],
+  );
+  const selectedPartition = useMemo(
+    () => partitionSelectionForExecution(selectedCases, prepared),
+    [selectedCases, prepared],
   );
   const failedActiveIds = useMemo(
     () =>
@@ -770,11 +833,18 @@ export function QaCaseLibrary({
     [active, outcomes],
   );
   const selectedReady = useMemo(
-    () => selected.filter((id) => ready.some((item) => item.id === id)),
-    [selected, ready],
+    () => selectedPartition.runnable.map((item) => item.id),
+    [selectedPartition.runnable],
   );
-  const hasSelection = selectedActive.length > 0;
-  const bulkRunIds = hasSelection ? selectedReady : ready.map((item) => item.id);
+  const hasRunSelection = selectedActive.length > 0;
+  const bulkRunIds = hasRunSelection ? selectedReady : ready.map((item) => item.id);
+  const excludedExecutionCases = useMemo(
+    () =>
+      hasRunSelection
+        ? selectedPartition.excluded
+        : activePartition.excluded.filter((entry) => Boolean(prepFor(entry.item))),
+    [hasRunSelection, selectedPartition.excluded, activePartition.excluded, prepFor],
+  );
   const isBulkRunning = isRunning && (runInitiator === "all" || runInitiator === "selected");
   const allPageSelected =
     pagedVisibleActive.length > 0 && pagedVisibleActive.every((item) => selected.includes(item.id));
@@ -949,6 +1019,7 @@ export function QaCaseLibrary({
             : "";
         setMessage(`${notice}${savedVaultNotice}`);
         setEditor(null);
+        setInitialFocusRequirement(undefined);
         setRetirement(null);
         router.refresh();
       } catch (cause) {
@@ -1771,14 +1842,14 @@ export function QaCaseLibrary({
                   type="button"
                   size="sm"
                   disabled={isBusy || !bulkRunIds.length}
-                  title={hasSelection && !bulkRunIds.length
+                  title={hasRunSelection && !bulkRunIds.length
                     ? "No selected cases are ready to run."
                     : undefined}
                   onClick={() =>
                     startRun({
                       selected: bulkRunIds,
-                      label: `${hasSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
-                      initiator: hasSelection ? "selected" : "all",
+                      label: `${hasRunSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
+                      initiator: hasRunSelection ? "selected" : "all",
                     })
                   }
                 >
@@ -1789,7 +1860,7 @@ export function QaCaseLibrary({
                   )}
                   {isBulkRunning
                     ? "Running…"
-                    : `Run ${hasSelection ? "selected" : "all"} (${bulkRunIds.length})`}
+                    : `Run ${hasRunSelection ? "selected" : "all"} (${bulkRunIds.length})`}
                 </Button>
               </div>
             </div>
@@ -2101,6 +2172,65 @@ export function QaCaseLibrary({
         </div>
       )}
 
+      {/* Transparent Execution Exclusion Notice (Ready/Warning cases run independently) */}
+      {canEdit && excludedExecutionCases.length > 0 && (
+        <Alert variant="warning" role="status" className="py-3">
+          <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+          <AlertTitle className="text-xs font-semibold">
+            {excludedExecutionCases.length}{" "}
+            {hasRunSelection ? "selected " : ""}
+            case{excludedExecutionCases.length === 1 ? "" : "s"} excluded from execution
+            {bulkRunIds.length > 0
+              ? ` (${bulkRunIds.length} ready case${bulkRunIds.length === 1 ? "" : "s"} can still run)`
+              : ""}
+          </AlertTitle>
+          <AlertDescription className="mt-2 space-y-1.5 text-xs">
+            <ul className="space-y-1.5">
+              {excludedExecutionCases.map((entry) => (
+                <li
+                  key={entry.item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 py-1.5"
+                >
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                      {entry.item.case_key}
+                    </span>
+                    <Badge
+                      variant={
+                        entry.kind === "platform_limitation" || entry.kind === "skipped"
+                          ? "muted"
+                          : "gold"
+                      }
+                      className="px-1.5 py-0 text-[10px]"
+                    >
+                      {entry.readinessLabel}
+                    </Badge>
+                    <span className="text-[var(--text-secondary)]">
+                      {entry.reason}
+                    </span>
+                  </div>
+                  {entry.kind === "qa_actionable" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 shrink-0 px-2.5 text-xs"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setInitialFocusRequirement(entry.requirement);
+                        setEditor(entry.item);
+                      }}
+                    >
+                      Resolve
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Minimalist 7-Column Test Case Table */}
       <TableContainer className="rounded-xl bg-[var(--surface-elevated)]">
         <Table className="w-full min-w-[860px] table-fixed" aria-label="Test case library">
@@ -2224,7 +2354,7 @@ export function QaCaseLibrary({
                         disabled: isBusy,
                         onSelect: () => {
                           setError("");
-                          setRetirement(hasSelection
+                          setRetirement(hasRunSelection
                             ? { ids: selectedActive, scope: "selected" }
                             : { ids: [item.id], scope: "single", caseKey: item.case_key });
                         },
@@ -2643,7 +2773,10 @@ export function QaCaseLibrary({
       <Dialog
         open={editor !== null}
         onOpenChange={(open) => {
-          if (!open && !isBusy) setEditor(null);
+          if (!open && !isBusy) {
+            setEditor(null);
+            setInitialFocusRequirement(undefined);
+          }
         }}
       >
         <DialogContent
@@ -2660,10 +2793,14 @@ export function QaCaseLibrary({
               busy={isBusy}
               error={error}
               preparation={editor === "new" ? undefined : prepFor(editor)}
+              initialFocusRequirement={editor === "new" ? undefined : initialFocusRequirement}
               decryptedByToken={decryptedByToken}
               isRevealing={revealingKey === (editor === "new" ? "editor" : editor.id)}
               onRevealTokens={revealVaultTokens}
-              onCancel={() => setEditor(null)}
+              onCancel={() => {
+                setEditor(null);
+                setInitialFocusRequirement(undefined);
+              }}
               onSave={(key, content, templateId) =>
                 void submit(
                   {
@@ -3481,6 +3618,7 @@ function CaseEditor({
   onCancel,
   onSave,
   preparation,
+  initialFocusRequirement,
   decryptedByToken,
   isRevealing,
   onRevealTokens,
@@ -3493,6 +3631,7 @@ function CaseEditor({
   onCancel: () => void;
   onSave: (key: string, content: QaCaseContent, templateId?: string) => void;
   preparation?: CasePreparation | undefined;
+  initialFocusRequirement?: CaseAnalysisRequirement | undefined;
   decryptedByToken: Readonly<Record<string, string>>;
   isRevealing: boolean;
   onRevealTokens: (tokens: string[], caseId?: string) => Promise<Record<string, string>>;
@@ -3792,12 +3931,12 @@ function CaseEditor({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  {hasConversation ? "Structured Chat Conversation" : "Test Case Definition"}
+                  {hasConversation ? "Chat Conversation" : "Test Case Definition"}
                 </h3>
                 {hasConversation && content.conversation && (
                   <Badge variant="default">
                     {content.conversation.turns.length}{" "}
-                    {content.conversation.turns.length === 1 ? "turn" : "turns"}
+                    {content.conversation.turns.length === 1 ? "message" : "messages"}
                   </Badge>
                 )}
               </div>
@@ -3843,6 +3982,9 @@ function CaseEditor({
                 />
                 <ConversationBuilderPanel
                   conversation={content.conversation}
+                  caseContent={content}
+                  analysis={preparation?.analysis}
+                  initialFocusRequirement={initialFocusRequirement}
                   environmentVariables={environmentVariables}
                   disabled={busy || isRevealing}
                   onChange={(nextConv) =>

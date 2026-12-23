@@ -10,6 +10,7 @@ import {
   findTurnBranchReferences,
   generateNextTurnId,
   reorderConversationTurns,
+  reviewConversationConfiguration,
   summarizeConversationValidations,
   validateConversationDraft,
 } from "../services/case-editor-state.ts";
@@ -134,6 +135,7 @@ test("regression: buildMaskedEditorState + buildOutgoingCaseContent preserve str
     [{ id: "c1", case_key: "CHAT-001", current_version: 2, retired: false, content: retrieved } as LibraryCase],
     undefined,
     envFixture,
+    { projectPolicy: { availableNluSources: ["test-nlu-source"] } },
   );
   assert.equal(prep?.status, "READY");
   assert.match(prep?.assertions?.[0] ?? "", /NLU validation/);
@@ -175,9 +177,9 @@ test("turn add, reorder, branch reference guard, validation, and summary helpers
   assert.deepEqual(reordered[0]?.behaviorChecks, conv.turns[1]?.behaviorChecks);
 
   const startRefs = findTurnBranchReferences(conv, "turn_1");
-  assert.ok(startRefs.some((r) => r.includes("Start turn")));
+  assert.ok(startRefs.some((r) => r.includes("Starting message")));
   const branchRefs = findTurnBranchReferences(conv, "turn_2");
-  assert.ok(branchRefs.some((r) => r.includes("Branch 1")));
+  assert.ok(branchRefs.some((r) => r.includes("Flow rule 1")));
 
   assert.deepEqual(validateConversationDraft(conv), []);
 
@@ -306,4 +308,40 @@ test("legacy AIV-01/02 text cases and non-conversation browser/API cases stay un
   assert.equal(outgoingBrowser.conversation, undefined);
   assert.deepEqual(outgoingBrowser.apiValidation, browserApiCase.apiValidation);
   assert.equal(outgoingBrowser.steps, "Open ticket form");
+});
+
+test("reviewConversationConfiguration separates blocking errors from informational warnings and detects unreachable messages", () => {
+  const conv = makeStructuredCaseContent().conversation!;
+  const review = reviewConversationConfiguration(conv);
+  assert.equal(review.blockingErrors.length, 0);
+  assert.equal(review.messageCount, 2);
+  assert.equal(review.responseCheckCount, 2);
+  assert.equal(review.intentCheckCount, 1);
+  assert.equal(review.flowRuleCount, 1);
+  assert.equal(review.memoryCheckEnabled, true);
+  assert.ok(review.trackedDetails.includes("order_id"));
+  assert.ok(review.trackedDetails.includes("otp"));
+  assert.ok(review.warnings.some((w) => /NLU metadata/i.test(w)));
+  assert.ok(review.warnings.some((w) => /BASE_URL/.test(w)));
+  assert.equal(review.flowSummary.length, 2);
+
+  // Add an unreachable third message and a confirmed_transfer + semantic check
+  const withExtras = {
+    ...conv,
+    turns: [
+      ...conv.turns,
+      {
+        id: "turn_3",
+        input: "Orphan message",
+        method: "semantic" as const,
+        answers: ["Orphan reply"],
+        behaviorChecks: [{ type: "handover" as const, handoverMode: "confirmed_transfer" as const }],
+      },
+    ],
+  };
+  const extraReview = reviewConversationConfiguration(withExtras);
+  assert.equal(extraReview.blockingErrors.length, 0);
+  assert.ok(extraReview.warnings.some((w) => /Unreachable.*Message 3/i.test(w)));
+  assert.ok(extraReview.warnings.some((w) => /Confirmed agent transfer/i.test(w)));
+  assert.ok(extraReview.warnings.some((w) => /AI-based meaning/i.test(w)));
 });

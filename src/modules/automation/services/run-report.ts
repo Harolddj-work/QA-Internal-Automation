@@ -19,7 +19,7 @@ export const RUN_REPORT_SHEET_NAMES = {
   summary: "Run Summary",
   results: "Test Results",
   details: "Execution Details",
-  turns: "Conversation Turn Log",
+  turns: "AI Validation",
   overrides: "QA Verdict Overrides",
   comparison: "Run Comparison",
 } as const;

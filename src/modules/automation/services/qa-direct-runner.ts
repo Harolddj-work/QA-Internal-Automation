@@ -8,6 +8,7 @@ import { parseEnv } from "node:util";
 import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-core";
 import { getSupabaseServerConfig } from "@/config/env";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
+import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { isExecutionRunCancelled, watchRunCancellation } from "./run-cancellation";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
 import {
@@ -22,13 +23,26 @@ import {
   DEFAULT_QA_THRESHOLDS,
   outcomeStatuses,
   qaOutcome,
+  type AutoFailureClassification,
+  type EffectiveRunConfigSnapshot,
   type OutcomeStatus,
   type QaCaseSnapshot,
   type QaThresholdConfig,
 } from "../../../../apps/worker/src/qa/contracts.ts";
+import { classifyCaseFailureDeterministically } from "../../../../apps/worker/src/qa/failure-classifier.ts";
+import {
+  analyzeConversationCase,
+  buildEffectiveRunConfigSnapshot,
+  rehydrateRuntimeSnapshotConversation,
+  resolveAvailableNluSourcesForUrl,
+} from "../../../../apps/worker/src/qa/case-analyzer.ts";
+import { createIntentAlignmentEvaluator } from "../../../../apps/worker/src/qa/intent-alignment.ts";
 import { createSemanticEvaluator } from "../../../../apps/worker/src/qa/semantic.ts";
 import { safeParseQaThresholdConfig } from "../../../../apps/worker/src/qa/thresholds.ts";
-import { hasChatTurnFields } from "../../../../apps/worker/src/qa/conversation-fields.ts";
+import {
+  hasChatTurnFields,
+  resolveBrowserConversation,
+} from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { writeQaWorkbook } from "../../../../apps/worker/src/qa/workbook.ts";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
 import {
@@ -47,6 +61,33 @@ const IS_VERCEL = process.env.VERCEL === "1";
 const QA_RESULTS_BUCKET = "qa-workbench-results";
 const EXCEL_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const CLASSIFIABLE_OUTCOMES = new Set<OutcomeStatus>(["FAIL", "ERROR", "FLAKY", "BLOCKED"]);
+
+function scrubAutoFailureClassification(
+  classification: AutoFailureClassification,
+  scrub: (text: string) => string,
+): AutoFailureClassification {
+  return {
+    ...classification,
+    reason: scrub(classification.reason),
+    evidenceRefs: classification.evidenceRefs.map((ref) => scrub(ref)),
+    ...(classification.aiFallbackReason !== undefined
+      ? { aiFallbackReason: scrub(classification.aiFallbackReason) }
+      : {}),
+    ...(classification.selectionRule !== undefined
+      ? { selectionRule: scrub(classification.selectionRule) }
+      : {}),
+    ...(classification.attemptClassifications !== undefined
+      ? {
+          attemptClassifications: classification.attemptClassifications.map((entry) => ({
+            ...entry,
+            reason: scrub(entry.reason),
+            evidenceRefs: entry.evidenceRefs.map((ref) => scrub(ref)),
+          })),
+        }
+      : {}),
+  };
+}
 
 export interface DirectQaRunResult {
   runId: string;
@@ -308,6 +349,95 @@ export async function executeQaRunDirectly(input: {
     };
     const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;
 
+    // Load optional project-level QA policy (gracefully returns empty if migration pending).
+    // Never overrides frozen snapshots on retry runs.
+    const policyState = await getProjectQaPolicy(admin, input.projectId);
+    const projectPolicy =
+      Object.keys(policyState.policy).length > 0
+        ? {
+            ...policyState.policy,
+            ...(policyState.policyVersion ? { policyVersion: policyState.policyVersion } : {}),
+          }
+        : undefined;
+
+    // Build or preserve immutable AUTO-1B effective run config snapshots for chat cases.
+    // Persisted snapshots in qa_jobs.selection are always sanitized (never storing plaintext secrets),
+    // while runtimeCaseSnapshots carries hydrated URLs/inputs for in-memory Playwright execution.
+    const updatedSelection: QaCaseSnapshot[] = [...selection];
+    const runtimeCaseSnapshots = new Map<string, EffectiveRunConfigSnapshot>();
+    let selectionNeedsPersist = false;
+    for (let i = 0; i < selection.length; i += 1) {
+      const item = selection[i];
+      const hydratedItem = hydratedSelection[i];
+      if (!item || !hydratedItem || hydratedItem.content.skipReason?.trim()) continue;
+
+      if (item.effectiveConfigSnapshot) {
+        const existingSnapshot = item.effectiveConfigSnapshot;
+        if (existingSnapshot.effectiveConversation) {
+          const rehydratedConversation = rehydrateRuntimeSnapshotConversation(
+            existingSnapshot.effectiveConversation,
+            hydratedItem.content,
+            runtimeEnv.QA_CHAT_SELECTORS_BY_ORIGIN,
+          );
+          runtimeCaseSnapshots.set(hydratedItem.key, {
+            ...existingSnapshot,
+            effectiveConversation: rehydratedConversation,
+          });
+          continue;
+        }
+        runtimeCaseSnapshots.set(hydratedItem.key, existingSnapshot);
+        continue;
+      }
+
+      try {
+        const hydratedConversation = resolveBrowserConversation(
+          hydratedItem.content,
+          runtimeEnv.QA_CHAT_SELECTORS_BY_ORIGIN,
+        );
+        if (!hydratedConversation) continue;
+
+        const availableNluSources = resolveAvailableNluSourcesForUrl(
+          hydratedConversation.url,
+          runtimeEnv.QA_NLU_CAPTURE_SOURCES,
+          projectPolicy,
+        );
+        const analysis = analyzeConversationCase({
+          content: hydratedItem.content,
+          conversation: hydratedConversation,
+          ...(projectPolicy ? { projectPolicy } : {}),
+          availableNluSources,
+        });
+        const persistedSnapshot = buildEffectiveRunConfigSnapshot({
+          caseVersion: item.version,
+          analysis,
+          ...(policyState.policyVersion ? { policyVersion: policyState.policyVersion } : {}),
+          ...(policyState.policyHash ? { policyHash: policyState.policyHash } : {}),
+          sensitiveValues: secretValues,
+        });
+        updatedSelection[i] = {
+          ...item,
+          effectiveConfigSnapshot: persistedSnapshot,
+        };
+        selectionNeedsPersist = true;
+        runtimeCaseSnapshots.set(hydratedItem.key, {
+          ...persistedSnapshot,
+          ...(analysis.effectiveConversation
+            ? { effectiveConversation: analysis.effectiveConversation }
+            : {}),
+        });
+      } catch {
+        // Leave malformed chat cases for workflow.ts to classify as NEEDS_CLARIFICATION
+      }
+    }
+
+    if (selectionNeedsPersist) {
+      await admin
+        .from("qa_jobs")
+        .update({ selection: updatedSelection })
+        .eq("run_id", input.runId)
+        .then(() => undefined, () => undefined);
+    }
+
     // Temporarily expose worker env vars for conversion/AI helpers that read process.env directly
     const restoreKeys: Array<[string, string | undefined]> = [];
     for (const key of [
@@ -341,6 +471,7 @@ export async function executeQaRunDirectly(input: {
         // Fall back to default thresholds if AIV-06 migration has not been applied yet.
       }
       const semantic = createSemanticEvaluator(runtimeEnv, thresholds);
+      const intentAlignmentEvaluator = createIntentAlignmentEvaluator({ env: runtimeEnv });
       stage = "execute the selected test cases";
       output = await runWorkflow({
         original: sourceWorkbookPath,
@@ -351,11 +482,14 @@ export async function executeQaRunDirectly(input: {
         signal: cancellation.signal,
         validation: {
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
+          ...(runtimeCaseSnapshots.size > 0 ? { caseSnapshots: runtimeCaseSnapshots } : {}),
+          ...(projectPolicy ? { projectPolicy } : {}),
           conversationOrigins: new Set(normalizeOrigins(environment ? runtimeEnv.QA_ALLOWED_ORIGINS ?? ""
             : process.env.QA_ALLOWED_ORIGINS ?? workerEnvDefaults.QA_ALLOWED_ORIGINS ?? "")),
           ...(environment ? { managedEnvironment: true } : {}),
           ...(credentials.login ? { environmentLogin: credentials.login } : {}),
           ...(semantic ? { semantic } : {}),
+          intentAlignmentEvaluator,
         },
       });
     } finally {
@@ -380,6 +514,22 @@ export async function executeQaRunDirectly(input: {
       if (!item) {
         throw new Error(`Execution result case "${row.testCaseId}" did not match the selected cases.`);
       }
+      const outcome = qaOutcome(row);
+      let rawAutoClassification: AutoFailureClassification | null =
+        row.autoFailureClassification ?? null;
+      if (!rawAutoClassification && CLASSIFIABLE_OUTCOMES.has(outcome)) {
+        try {
+          rawAutoClassification =
+            classifyCaseFailureDeterministically(row, {
+              sensitiveValues: secretValues,
+            }) ?? null;
+        } catch {
+          rawAutoClassification = null;
+        }
+      }
+      const autoFailureClassification = rawAutoClassification
+        ? scrubAutoFailureClassification(rawAutoClassification, scrub)
+        : undefined;
       return {
         ...row,
         actualResult: scrub(row.actualResult),
@@ -404,7 +554,8 @@ export async function executeQaRunDirectly(input: {
               }
             : {}),
         })),
-        status: qaOutcome(row),
+        status: outcome,
+        ...(autoFailureClassification ? { autoFailureClassification } : {}),
         ...(row.apiValidation
           ? {
               apiValidation: {
