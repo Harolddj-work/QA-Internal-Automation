@@ -122,6 +122,8 @@ import {
   type SignedInZendeskAccount,
 } from "@/modules/workbooks/components/zendesk-account-connector";
 import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
+import { BrowserAccountConnector } from "@/modules/workbooks/components/browser-account-connector";
+import { browserAccountProviderIds } from "../../../../apps/worker/src/execution/browser-account-session";
 import {
   matchingMethods,
   outcomeLabels,
@@ -2709,8 +2711,7 @@ export function QaCaseLibrary({
             <DialogHeader className="min-w-0">
               <DialogTitle>Connections</DialogTitle>
               <DialogDescription>
-                Manage direct Zendesk Account Sign-In (API test cases) and Zendesk
-                OAuth connections for this project.
+                Manage Zendesk connections and browser sign-ins for test accounts.
               </DialogDescription>
             </DialogHeader>
 
@@ -2728,6 +2729,9 @@ export function QaCaseLibrary({
                 <p className="text-xs text-[var(--text-secondary)]">Used for direct Zendesk API calls (does not use OAuth).</p>
                 <ZendeskAccountConnector idPrefix="zendesk-account-inline" detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain} accountSession={zendeskAccountSession} disabled={isRunning} onSessionChange={setZendeskAccountSession} />
               </section>
+              {connectionsOpen && browserAccountProviderIds.map(provider => (
+                <BrowserAccountConnector key={provider} provider={provider} disabled={isRunning} />
+              ))}
               {!requiresEnvironment ? (
                 <section aria-label="Zendesk OAuth" className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">

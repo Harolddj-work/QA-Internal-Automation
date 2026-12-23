@@ -16,6 +16,11 @@ import type { InstructionCaseSchema } from "../conversion/schemas/instruction.sc
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
+    browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
+    browserAccountProviders, browserAccountStateVariable, isBrowserAccountSignInUrl,
+    requiresBrowserAccountSignIn, type BrowserAccountProvider,
+} from "./browser-account-session.js";
+import {
     hasOAuthPlaceholder,
     isDirectZendeskApiCase,
     isExplicitLoginUrl,
@@ -108,6 +113,7 @@ export interface RunnerOptions {
     assertionTimeout: number;
     headless: boolean;
     storageState?: string;
+    browserAccountStorageStates?: Partial<Record<BrowserAccountProvider, string>>;
     captureText: boolean;
     allowRepeat: boolean;
     screenshotDirectory?: string;
@@ -160,6 +166,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000),
         headless: env.QA_HEADLESS !== "false",
         ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}),
+        browserAccountStorageStates: Object.fromEntries(browserAccountProviderIds.map(provider => [provider, env[browserAccountStateVariable(provider)]])),
         captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
@@ -238,6 +245,10 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     catch {
         return "Invalid or unapproved navigation URL.";
     }
+    const accountProvider = browserAccountProviderForCase(item.actions);
+    if (accountProvider && !options.browserAccountStorageStates?.[accountProvider] && requiresBrowserAccountSignIn(accountProvider, item.actions)) {
+        return `Sign in to ${browserAccountProviders[accountProvider].label} in Connections before running this case.`;
+    }
     for (const assertion of item.assertions) {
         if (isZendeskExternalAssertion(assertion)) {
             if (ticketNavigation && assertion.resource === SUBMITTED_TICKET_RESOURCE) continue;
@@ -258,6 +269,7 @@ export function errorKind(error: unknown): string {
         || error instanceof ZendeskApiAuthError
         || error instanceof SubmittedTicketLookupError
         || error instanceof ZendeskOAuthAccessError
+        || error instanceof BrowserAccountSignInRequiredError
     ) {
         return error.message;
     }
@@ -276,6 +288,12 @@ export function errorKind(error: unknown): string {
         return "Browser network/navigation error.";
     return "Browser operation or setup failed; inspect locally in a secured development environment.";
 }
+class BrowserAccountSignInRequiredError extends Error {
+    constructor(provider: BrowserAccountProvider) {
+        const label = browserAccountProviders[provider].label;
+        super(`${label} needs sign-in or verification. Reconnect ${label} in Connections and retry.`);
+    }
+}
 const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext>();
 
 export async function executeAttempt(
@@ -293,7 +311,7 @@ export async function executeAttempt(
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
     let page: Page | undefined;
-    let blockedNavigation: { origin: string | null } | undefined;
+    let blockedNavigation: { origin: string | null; signInRedirect: boolean } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
     const ticketNavigation = submittedTicketNavigation(item);
@@ -321,6 +339,8 @@ export async function executeAttempt(
     // session when available, or seamlessly fall back to a connected OAuth token without
     // forcing a second login. When both exist, use one cleanly to avoid header conflicts.
     const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const browserAccountProvider = browserAccountProviderForCase(item.actions);
+    const browserAccountStorageState = browserAccountProvider ? options.browserAccountStorageStates?.[browserAccountProvider] : undefined;
     const effectiveOAuthToken = isDirectApiCase
         ? (effectiveStorageState ? undefined : options.zendeskOAuthToken)
         : options.zendeskOAuthToken;
@@ -355,7 +375,10 @@ export async function executeAttempt(
     const recordBlockedNavigation = (url: string | undefined) => {
         if (blockedNavigation) return;
         const origin = sanitizeOrigin(url);
-        blockedNavigation = { origin: origin ? redactEvidenceValue(origin, sensitiveValues) : null };
+        blockedNavigation = {
+            origin: origin ? redactEvidenceValue(origin, sensitiveValues) : null,
+            signInRedirect: Boolean(browserAccountProvider && url && isBrowserAccountSignInUrl(browserAccountProvider, url)),
+        };
     };
     const isZendeskBackgroundFrame = (request: Request): boolean => {
         if (!page) return false;
@@ -501,7 +524,7 @@ export async function executeAttempt(
             result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
         }
         if (ticketNavigation && !submittedSubject) throw new SubmittedTicketLookupError("Run the linked submission case in the same run before confirming its Zendesk ticket.");
-        ({ context, page } = await openBrowserPage(subjectFill ? undefined : effectiveStorageState));
+        ({ context, page } = await openBrowserPage(browserAccountProvider ? browserAccountStorageState : subjectFill ? undefined : effectiveStorageState));
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
@@ -631,6 +654,10 @@ export async function executeAttempt(
                     }
                 }
                 checkPage();
+                if (browserAccountProvider && browserAccountStorageState && (
+                    isBrowserAccountSignInUrl(browserAccountProvider, page.url()) ||
+                    (browserAccountProviderForUrl(page.url()) === browserAccountProvider && await page.locator('input[type="password"]').first().isVisible())
+                )) throw new BrowserAccountSignInRequiredError(browserAccountProvider);
                 if (action.type === "navigate" && isZendeskApiUrl(action.url)) {
                     const preText = await page.locator("pre").first().textContent({ timeout: 2000 }).catch(() => null);
                     if (preText) {
@@ -688,7 +715,9 @@ export async function executeAttempt(
                     result.actions.push({ index, status: "FAIL", detail: `Action ${index + 1} (${action.type}): ${error.message}` });
                     throw error;
                 }
-                let kind = errorKind(error);
+                let kind = browserAccountProvider && blockedNavigation?.signInRedirect
+                    ? errorKind(new BrowserAccountSignInRequiredError(browserAccountProvider))
+                    : errorKind(error);
                 if (checksZendeskView && (action.type === "click" || action.type === "waitFor") &&
                     error instanceof Error && error.name === "TimeoutError" && !page.isClosed()) {
                     const currentUrl = page.url();
