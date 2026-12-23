@@ -486,12 +486,14 @@ test("enrichWorkbookWithClassifications enforces 4-sheet conversational order, 3
     ["Test Cases", "AI Validation", "Failure Classification", "Failure Evidence"],
   );
 
-  // AI Validation rebuilt with all 19 columns (including "Not recorded" for historical turns)
+  // AI Validation rebuilt dynamically: only active pillars included (Intent on chat-1 -> 13 columns, no empty NLU/Context/Behavior/Flow)
   const aiSheet = parsedChat.getWorksheet("AI Validation")!;
-  assert.equal(aiSheet.columnCount, 19);
+  assert.equal(aiSheet.columnCount, 13);
+  assert.equal(aiSheet.autoFilter, "A1:M1");
   assert.equal(aiSheet.getRow(1).getCell(10).value, "Expected Intent");
   assert.equal(aiSheet.getRow(1).getCell(11).value, "Intent Score");
   assert.equal(aiSheet.getRow(1).getCell(12).value, "Intent Result");
+  assert.equal(aiSheet.getRow(1).getCell(13).value, "Details");
   assert.equal(aiSheet.getRow(2).getCell(10).value, "support_hours");
   assert.equal(aiSheet.getRow(2).getCell(11).value, 0.97);
   assert.equal(aiSheet.getRow(3).getCell(10).value, "Not recorded");

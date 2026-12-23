@@ -390,17 +390,17 @@ test("escapeExcelFormula prefixes dangerous leading characters after trimStart a
     assert.equal(escapeExcelFormula(""), "");
 });
 
-test("writes 19-column approved AI Validation sheet covering all scenarios and saves sample workbook", async () => {
+test("writes dynamic AI Validation sheet covering all active pillars (18 columns when all pillars present) and saves sample workbook", async () => {
     const entries = buildScenarioEntries();
     const workbook = new ExcelJS.Workbook();
     const sheet = writeConversationTurnLogSheet(workbook, AI_VALIDATION_SHEET_NAME, entries);
 
-    // Header & sheet structure verification (19 approved columns)
+    // Header & sheet structure verification (all 5 dynamic pillars present -> 18 columns with unified Details)
     assert.equal(sheet.name, "AI Validation");
-    assert.equal(sheet.columnCount, 19);
+    assert.equal(sheet.columnCount, 18);
     const headerValues = CONVERSATION_TURN_LOG_HEADERS.map((_, idx) => sheet.getRow(1).getCell(idx + 1).value);
     assert.deepEqual(headerValues, [...CONVERSATION_TURN_LOG_HEADERS]);
-    assert.equal(sheet.autoFilter, "A1:S1");
+    assert.equal(sheet.autoFilter, "A1:R1");
     assert.deepEqual(sheet.views, [{ state: "frozen", ySplit: 1 }]);
     const headerFill = sheet.getRow(1).getCell(1).fill as ExcelJS.FillPattern;
     assert.equal(headerFill.fgColor?.argb, "FF003D5B");
@@ -453,7 +453,7 @@ test("writes 19-column approved AI Validation sheet covering all scenarios and s
         assert.equal(sem.getCell(11).value, 0.95);
         assert.equal(sem.getCell(11).numFmt, "0%");
         assert.equal(sem.getCell(12).value, "Passed");
-        assert.match(String(sem.getCell(19).value), /reused semantic evaluation/i);
+        assert.match(String(sem.getCell(18).value), /reused semantic evaluation/i);
 
         // 3. Independent intent alignment score & reporting-only disclosure
         const intent = rowByCaseId.get("TC-INTENT-03")!;
@@ -462,7 +462,7 @@ test("writes 19-column approved AI Validation sheet covering all scenarios and s
         assert.equal(intent.getCell(11).value, 0.91);
         assert.equal(intent.getCell(11).numFmt, "0%");
         assert.equal(intent.getCell(12).value, "Passed");
-        assert.match(String(intent.getCell(19).value), /reporting-only; does not override verdict/i);
+        assert.match(String(intent.getCell(18).value), /reporting-only; does not override verdict/i);
 
         // 4. Setup turn — NEVER 100% for Intent Score; Native NLU not recorded
         const setup = rowByCaseId.get("TC-SETUP-04")!;
@@ -480,15 +480,15 @@ test("writes 19-column approved AI Validation sheet covering all scenarios and s
         assert.equal(nluMissing.getCell(14).value, "Unavailable");
         assert.notEqual(nluMissing.getCell(14).value, "Passed");
         assert.equal((nluMissing.getCell(14).fill as ExcelJS.FillPattern).fgColor?.argb, "FFF1F5F9");
-        assert.match(String(nluMissing.getCell(19).value), /metadata unavailable/i);
+        assert.match(String(nluMissing.getCell(18).value), /metadata unavailable/i);
 
         // 6. Failed context recall
         const ctxFail = rowByCaseId.get("TC-CTX-06")!;
         assert.equal(ctxFail.getCell(9).value, "Failed");
         assert.equal(ctxFail.getCell(15).value, "Failed");
         assert.equal((ctxFail.getCell(15).fill as ExcelJS.FillPattern).fgColor?.argb, "FFFEE2E2");
-        assert.match(String(ctxFail.getCell(19).value), /Recall \[city from Turn 1\]: FAIL/);
-        assert.match(String(ctxFail.getCell(19).value), /PROHIBITED_REPEAT/);
+        assert.match(String(ctxFail.getCell(18).value), /Recall \[city from Turn 1\]: FAIL/);
+        assert.match(String(ctxFail.getCell(18).value), /PROHIBITED_REPEAT/);
 
         // 7. Failed greeting despite 100% Match Score
         const greetFail = rowByCaseId.get("TC-GREET-07")!;
@@ -496,8 +496,8 @@ test("writes 19-column approved AI Validation sheet covering all scenarios and s
         assert.equal(greetFail.getCell(8).numFmt, "0%");
         assert.equal(greetFail.getCell(16).value, "Failed");
         assert.equal(greetFail.getCell(9).value, "Failed");
-        assert.match(String(greetFail.getCell(19).value), /Initial greeting: Failed/);
-        assert.match(String(greetFail.getCell(19).value), /hard validation failures take precedence/i);
+        assert.match(String(greetFail.getCell(18).value), /Initial greeting: Failed/);
+        assert.match(String(greetFail.getCell(18).value), /hard validation failures take precedence/i);
 
         // 8. Failed behavior despite 100% Match Score and 95% Intent Score
         const behFail = rowByCaseId.get("TC-BEH-08")!;
@@ -508,7 +508,7 @@ test("writes 19-column approved AI Validation sheet covering all scenarios and s
         assert.equal(behFail.getCell(12).value, "Passed");
         assert.equal(behFail.getCell(16).value, "Failed");
         assert.equal(behFail.getCell(9).value, "Failed");
-        assert.match(String(behFail.getCell(19).value), /\[handover\] FAIL/);
+        assert.match(String(behFail.getCell(18).value), /\[handover\] FAIL/);
 
         // 9. Historical run without newer evidence ("Not recorded", never 0% or 100%)
         const hist = rowByCaseId.get("TC-HIST-09")!;
@@ -528,16 +528,15 @@ test("writes 19-column approved AI Validation sheet covering all scenarios and s
         const expectedCell = String(sec.getCell(5).value);
         const actualCell = String(sec.getCell(6).value);
         const expectedIntentCell = String(sec.getCell(10).value);
-        const explanationCell = String(sec.getCell(18).value);
-        const detailsCell = String(sec.getCell(19).value);
+        const detailsCell = String(sec.getCell(18).value);
 
         assert.ok(inputCell.startsWith("'="), `Expected leading '= in ${inputCell}`);
         assert.ok(expectedCell.startsWith("'+"), `Expected leading '+ in ${expectedCell}`);
         assert.ok(actualCell.startsWith("'@"), `Expected leading '@ in ${actualCell}`);
         assert.ok(expectedIntentCell.startsWith("'="), `Expected leading '= in ${expectedIntentCell}`);
-        assert.ok(explanationCell.startsWith("'-"), `Expected leading '- in ${explanationCell}`);
+        assert.ok(detailsCell.startsWith("'-"), `Expected leading '- in ${detailsCell}`);
 
-        for (const cellText of [inputCell, expectedCell, actualCell, expectedIntentCell, explanationCell, detailsCell]) {
+        for (const cellText of [inputCell, expectedCell, actualCell, expectedIntentCell, detailsCell]) {
             assert.equal(cellText.includes("TopSecretPass99!"), false);
             assert.equal(cellText.includes("superSecretToken123456"), false);
         }
@@ -619,14 +618,18 @@ test("applyResults writes 19-column AI Validation sheet for chat runs and omits 
         assert.equal(savedCases.getCell("G2").value, "Failed");
         assert.match(String(savedCases.getCell("H2").value), /Original QA note/);
 
-        // Enhanced 19-column AI Validation sheet added
+        // Dynamic AI Validation sheet added: TC-GREET-07 only has Behavior (initialGreetingValidation),
+        // so it includes 10 core columns + Behavior Result = 11 columns (no empty Intent/NLU/Context/Flow columns)
         const turnSheet = saved.getWorksheet(AI_VALIDATION_SHEET_NAME)!;
         assert.ok(turnSheet);
         assert.equal(saved.getWorksheet("Conversation Turn Log"), undefined);
-        assert.equal(turnSheet.columnCount, 19);
+        assert.equal(turnSheet.columnCount, 11);
+        assert.equal(turnSheet.autoFilter, "A1:K1");
+        assert.equal(turnSheet.getRow(1).getCell(10).value, "Behavior Result");
+        assert.equal(turnSheet.getRow(1).getCell(11).value, "Details");
         assert.equal(turnSheet.getRow(2).getCell(8).value, 1);
         assert.equal(turnSheet.getRow(2).getCell(8).numFmt, "0%");
-        assert.equal(turnSheet.getRow(2).getCell(16).value, "Failed");
+        assert.equal(turnSheet.getRow(2).getCell(10).value, "Failed");
         assert.equal(turnSheet.getRow(2).getCell(9).value, "Failed");
 
         // Non-conversational run MUST NOT generate an empty AI Validation sheet

@@ -15,49 +15,108 @@ import {
 
 export const AI_VALIDATION_SHEET_NAME = "AI Validation" as const;
 
-export const CONVERSATION_TURN_LOG_HEADERS = [
-    "Test Case ID",
-    "Attempt",
-    "Turn",
-    "Input",
-    "Expected",
-    "Actual",
-    "Method",
-    "Match Score",
-    "Check result",
-    "Expected Intent",
-    "Intent Score",
-    "Intent Result",
-    "Native NLU Confidence",
-    "NLU Result",
-    "Context Result",
-    "Behavior Result",
-    "Flow Result",
-    "Explanation",
-    "Validation Details",
-] as const;
+export type AiValidationColumnKey =
+    | "testCaseId"
+    | "attempt"
+    | "turn"
+    | "input"
+    | "expected"
+    | "actual"
+    | "method"
+    | "matchScore"
+    | "checkResult"
+    | "expectedIntent"
+    | "intentScore"
+    | "intentResult"
+    | "nluConfidence"
+    | "nluResult"
+    | "contextResult"
+    | "behaviorResult"
+    | "flowResult"
+    | "details";
 
-export const CONVERSATION_TURN_LOG_COLUMN_WIDTHS: readonly number[] = [
-    18, // Test Case ID
-    10, // Attempt
-    8,  // Turn
-    30, // Input
-    34, // Expected
-    34, // Actual
-    12, // Method
-    14, // Match Score
-    16, // Check result
-    24, // Expected Intent
-    14, // Intent Score
-    16, // Intent Result
-    20, // Native NLU Confidence
-    16, // NLU Result
-    16, // Context Result
-    16, // Behavior Result
-    16, // Flow Result
-    42, // Explanation
-    58, // Validation Details
+export interface AiValidationColumnSpec {
+    key: AiValidationColumnKey;
+    header: string;
+    width: number;
+    kind: "text" | "number" | "score" | "verdict" | "intentLabel";
+}
+
+const ALL_AI_VALIDATION_COLUMNS: readonly AiValidationColumnSpec[] = [
+    { key: "testCaseId", header: "Test Case ID", width: 18, kind: "text" },
+    { key: "attempt", header: "Attempt", width: 10, kind: "number" },
+    { key: "turn", header: "Turn", width: 8, kind: "number" },
+    { key: "input", header: "Input", width: 30, kind: "text" },
+    { key: "expected", header: "Expected", width: 34, kind: "text" },
+    { key: "actual", header: "Actual", width: 34, kind: "text" },
+    { key: "method", header: "Method", width: 12, kind: "text" },
+    { key: "matchScore", header: "Match Score", width: 14, kind: "score" },
+    { key: "checkResult", header: "Check result", width: 16, kind: "verdict" },
+    { key: "expectedIntent", header: "Expected Intent", width: 24, kind: "intentLabel" },
+    { key: "intentScore", header: "Intent Score", width: 14, kind: "score" },
+    { key: "intentResult", header: "Intent Result", width: 16, kind: "verdict" },
+    { key: "nluConfidence", header: "Native NLU Confidence", width: 20, kind: "score" },
+    { key: "nluResult", header: "NLU Result", width: 16, kind: "verdict" },
+    { key: "contextResult", header: "Context Result", width: 16, kind: "verdict" },
+    { key: "behaviorResult", header: "Behavior Result", width: 16, kind: "verdict" },
+    { key: "flowResult", header: "Flow Result", width: 16, kind: "verdict" },
+    { key: "details", header: "Details", width: 54, kind: "text" },
 ];
+
+export const CONVERSATION_TURN_LOG_HEADERS = ALL_AI_VALIDATION_COLUMNS.map(
+    (col) => col.header,
+);
+
+export const CONVERSATION_TURN_LOG_COLUMN_WIDTHS: readonly number[] =
+    ALL_AI_VALIDATION_COLUMNS.map((col) => col.width);
+
+export function resolveAiValidationColumns(
+    rows: readonly ConversationTurnLogEntry[],
+): readonly AiValidationColumnSpec[] {
+    let hasIntent = false;
+    let hasNlu = false;
+    let hasContext = false;
+    let hasBehavior = false;
+    let hasFlow = false;
+
+    for (const entry of rows) {
+        const { turn, trace } = entry;
+        if (turn.intentAlignment && turn.intentAlignment.decision !== "not_applicable") {
+            hasIntent = true;
+        }
+        if (turn.nluValidation) {
+            hasNlu = true;
+        }
+        if (turn.contextValidation) {
+            hasContext = true;
+        }
+        if (turn.behaviorValidation || (turn.number === 1 && trace?.initialGreetingValidation)) {
+            hasBehavior = true;
+        }
+        if (turn.branchDecision) {
+            hasFlow = true;
+        }
+    }
+
+    return ALL_AI_VALIDATION_COLUMNS.filter((col) => {
+        if (col.key === "expectedIntent" || col.key === "intentScore" || col.key === "intentResult") {
+            return hasIntent;
+        }
+        if (col.key === "nluConfidence" || col.key === "nluResult") {
+            return hasNlu;
+        }
+        if (col.key === "contextResult") {
+            return hasContext;
+        }
+        if (col.key === "behaviorResult") {
+            return hasBehavior;
+        }
+        if (col.key === "flowResult") {
+            return hasFlow;
+        }
+        return true;
+    });
+}
 
 export type TurnLogCellValue = string | number;
 
@@ -85,8 +144,16 @@ const CELL_BORDER: Partial<ExcelJS.Borders> = {
     right: { style: "thin", color: { argb: "FFCBD5E1" } },
 };
 
-const SCORE_COLUMN_INDICES = new Set([8, 11, 13]);
-const VERDICT_COLUMN_INDICES = new Set([9, 12, 14, 15, 16, 17]);
+function excelColumnLetter(columnIndex: number): string {
+    let index = columnIndex;
+    let letter = "";
+    while (index > 0) {
+        const remainder = (index - 1) % 26;
+        letter = String.fromCharCode(65 + remainder) + letter;
+        index = Math.floor((index - 1) / 26);
+    }
+    return letter || "A";
+}
 
 /**
  * Prevents spreadsheet formula injection (DDE / CSV / Excel formula execution) by prefixing
@@ -304,6 +371,11 @@ function buildValidationDetails(
 ): string {
     const sections: string[] = [];
 
+    // 0. Concise turn summary / explanation when provided
+    if (turn.explanation && turn.explanation.trim()) {
+        sections.push(turn.explanation.trim());
+    }
+
     // 1. Response match
     const matchScoreText =
         typeof resolved.matchScore === "number"
@@ -314,8 +386,8 @@ function buildValidationDetails(
         `Response match: ${turn.method} (score: ${matchScoreText}${matchedRef}).`,
     );
 
-    // 2. Optional opt-in intent alignment (included only when explicitly recorded)
-    if (turn.intentAlignment) {
+    // 2. Optional intent alignment (included only when recorded and applicable)
+    if (turn.intentAlignment && turn.intentAlignment.decision !== "not_applicable") {
         const alignment = turn.intentAlignment;
         const notes: string[] = [];
         if (alignment.reusedSemanticEvaluation) {
@@ -339,11 +411,9 @@ function buildValidationDetails(
         sections.push(
             `Intent alignment: ${resolved.intentResult}${expectedPart}${scorePart}${notePart}${explanationPart}`,
         );
-    } else {
-        sections.push("Intent alignment: Not recorded.");
     }
 
-    // 3. Native NLU
+    // 3. Native NLU (included only when recorded)
     if (turn.nluValidation) {
         const nlu = turn.nluValidation;
         if (!nlu.metadataAvailable) {
@@ -362,11 +432,9 @@ function buildValidationDetails(
                 `Native NLU: ${resolved.nluResult} (${observedIntentPart}, confidence: ${confPart}, policy: ${nlu.metadataPolicy}) — ${nlu.summary}`,
             );
         }
-    } else {
-        sections.push("Native NLU: Not recorded.");
     }
 
-    // 4. Context (recall & repeated questions)
+    // 4. Context (recall & repeated questions — included only when recorded)
     if (turn.contextValidation) {
         const ctx = turn.contextValidation;
         const ctxLines: string[] = [
@@ -384,11 +452,9 @@ function buildValidationDetails(
             );
         }
         sections.push(ctxLines.join("\n"));
-    } else {
-        sections.push("Context: Not recorded.");
     }
 
-    // 5. Behavior (initial greeting on Turn 1 + per-turn behavior checks)
+    // 5. Behavior (initial greeting on Turn 1 + per-turn behavior checks — included only when recorded)
     const behaviorLines: string[] = [];
     if (turn.number === 1 && trace?.initialGreetingValidation) {
         behaviorLines.push(
@@ -402,11 +468,9 @@ function buildValidationDetails(
     }
     if (behaviorLines.length > 0) {
         sections.push(behaviorLines.join("\n"));
-    } else {
-        sections.push("Behavior: Not recorded.");
     }
 
-    // 6. Flow / Branching
+    // 6. Flow / Branching (included only when recorded)
     if (turn.branchDecision) {
         const branch = turn.branchDecision;
         const target = branch.terminated
@@ -422,8 +486,6 @@ function buildValidationDetails(
         sections.push(
             `Flow: ${resolved.flowResult} (${mode} -> ${target}) — ${branch.reason}`,
         );
-    } else {
-        sections.push("Flow: Not recorded.");
     }
 
     // 7. Final verdict & precedence
@@ -447,6 +509,7 @@ function buildValidationDetails(
 
 export function buildConversationTurnLogRow(
     entry: ConversationTurnLogEntry,
+    columns: readonly AiValidationColumnSpec[] = ALL_AI_VALIDATION_COLUMNS,
 ): TurnLogCellValue[] {
     const { testCaseId, attempt, turn, trace, sensitiveValues = [] } = entry;
 
@@ -462,11 +525,7 @@ export function buildConversationTurnLogRow(
     const contextResult = formatContextResult(turn.contextValidation);
     const behaviorResult = formatBehaviorResult(turn, trace);
     const flowResult = formatFlowResult(turn, turn.branchDecision, trace);
-    const explanation = sanitizeExcelCellText(
-        turn.explanation || "Not recorded",
-        sensitiveValues,
-    );
-    const validationDetails = buildValidationDetails(
+    const details = buildValidationDetails(
         turn,
         trace,
         {
@@ -483,14 +542,14 @@ export function buildConversationTurnLogRow(
         sensitiveValues,
     );
 
-    return [
-        sanitizeExcelCellText(testCaseId, sensitiveValues),
+    const cellMap: Record<AiValidationColumnKey, TurnLogCellValue> = {
+        testCaseId: sanitizeExcelCellText(testCaseId, sensitiveValues),
         attempt,
-        turn.number,
-        sanitizeExcelCellText(turn.input, sensitiveValues),
-        sanitizeExcelCellText(turn.expected.join("\n"), sensitiveValues),
-        sanitizeExcelCellText(turn.actual ?? "No reply captured", sensitiveValues),
-        sanitizeExcelCellText(turn.method, sensitiveValues),
+        turn: turn.number,
+        input: sanitizeExcelCellText(turn.input, sensitiveValues),
+        expected: sanitizeExcelCellText(turn.expected.join("\n"), sensitiveValues),
+        actual: sanitizeExcelCellText(turn.actual ?? "No reply captured", sensitiveValues),
+        method: sanitizeExcelCellText(turn.method, sensitiveValues),
         matchScore,
         checkResult,
         expectedIntent,
@@ -501,9 +560,10 @@ export function buildConversationTurnLogRow(
         contextResult,
         behaviorResult,
         flowResult,
-        explanation,
-        validationDetails,
-    ];
+        details,
+    };
+
+    return columns.map((col) => cellMap[col.key]);
 }
 
 function estimateRowHeight(
@@ -558,12 +618,14 @@ export function writeConversationTurnLogSheet(
     sheetName: string,
     rows: readonly ConversationTurnLogEntry[],
 ): ExcelJS.Worksheet {
+    const columns = resolveAiValidationColumns(rows);
+    const columnWidths = columns.map((col) => col.width);
     const sheet = workbook.addWorksheet(sheetName);
-    sheet.columns = CONVERSATION_TURN_LOG_COLUMN_WIDTHS.map((width) => ({ width }));
+    sheet.columns = columnWidths.map((width) => ({ width }));
     sheet.views = [{ state: "frozen", ySplit: 1 }];
-    sheet.autoFilter = "A1:S1";
+    sheet.autoFilter = `A1:${excelColumnLetter(columns.length)}1`;
 
-    const headerRow = sheet.addRow([...CONVERSATION_TURN_LOG_HEADERS]);
+    const headerRow = sheet.addRow(columns.map((col) => col.header));
     headerRow.height = 24;
     headerRow.eachCell({ includeEmpty: true }, (cell) => {
         cell.fill = HEADER_FILL;
@@ -573,9 +635,10 @@ export function writeConversationTurnLogSheet(
     });
 
     for (const entry of rows) {
-        const values = buildConversationTurnLogRow(entry);
+        const values = buildConversationTurnLogRow(entry, columns);
         const row = sheet.addRow(values);
         row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+            const colSpec = columns[colNumber - 1];
             const value = values[colNumber - 1];
             const isNumeric = typeof value === "number";
             cell.alignment = {
@@ -590,22 +653,22 @@ export function writeConversationTurnLogSheet(
             };
             cell.border = CELL_BORDER;
 
-            if (SCORE_COLUMN_INDICES.has(colNumber)) {
+            if (colSpec?.kind === "score") {
                 if (isNumeric) {
                     cell.numFmt = "0%";
                 } else if (typeof value === "string") {
                     applyVerdictStyle(cell, value);
                 }
-            } else if (VERDICT_COLUMN_INDICES.has(colNumber) && typeof value === "string") {
+            } else if (colSpec?.kind === "verdict" && typeof value === "string") {
                 applyVerdictStyle(cell, value);
             } else if (
-                colNumber === 10 &&
+                colSpec?.kind === "intentLabel" &&
                 (value === "Not applicable" || value === "Not recorded")
             ) {
                 applyVerdictStyle(cell, value);
             }
         });
-        row.height = estimateRowHeight(values, CONVERSATION_TURN_LOG_COLUMN_WIDTHS);
+        row.height = estimateRowHeight(values, columnWidths);
     }
 
     return sheet;
