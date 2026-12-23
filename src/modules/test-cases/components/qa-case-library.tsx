@@ -14,9 +14,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
-  Globe,
   History,
-  KeyRound,
   Loader2,
   Lock,
   MessageSquare,
@@ -112,20 +110,22 @@ import {
 import { caseUsesEnvironmentVariables } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { formatFriendlyCaseSummary } from "@/modules/automation/services/case-summary-formatter";
 import { FriendlyCaseSummaryCard } from "@/modules/automation/components/friendly-case-summary";
-import {
-  ZendeskOAuthConnector,
-  type ConnectedZendeskOAuth,
-} from "@/modules/workbooks/components/zendesk-oauth-connector";
+import type { ConnectedZendeskOAuth } from "@/modules/workbooks/components/zendesk-oauth-connector";
 import { ZendeskOAuthModal } from "@/modules/workbooks/components/zendesk-oauth-modal";
-import {
-  ZendeskAccountConnector,
-  type SignedInZendeskAccount,
-} from "@/modules/workbooks/components/zendesk-account-connector";
+import type { SignedInZendeskAccount } from "@/modules/workbooks/components/zendesk-account-connector";
+import type { ConnectedEmailAccount } from "@/modules/workbooks/components/email-connector";
 import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
 import { BrowserPreparationQuestions } from "./browser-preparation-questions";
 import { BrowserAccountConnector } from "@/modules/workbooks/components/browser-account-connector";
 import { BrowserAccountRunDialog } from "@/modules/workbooks/components/browser-account-run-dialog";
-import { browserAccountProviderIds, type BrowserAccountProvider } from "../../../../apps/worker/src/execution/browser-account-session";
+import {
+  CONNECTION_CATALOG,
+  WorkbookConnectionsDialog,
+} from "@/modules/workbooks/components/workbook-connections-dialog";
+import {
+  browserAccountProviderIds,
+  type BrowserAccountProvider,
+} from "../../../../apps/worker/src/execution/browser-account-session";
 import {
   matchingMethods,
   outcomeLabels,
@@ -157,6 +157,7 @@ import {
 import {
   detectCaseListAuthRequirements,
   detectWorkbookAuthRequirements,
+  detectWorkbookConnections,
   resolveMissingAuthPrompts,
   type WorkbookAuthRequirements,
 } from "@/modules/workbooks/services/auth-requirements";
@@ -553,6 +554,23 @@ export function QaCaseLibrary({
   // Inline execution results & latest per-case outcomes
   const [liveOutcomes, setLiveOutcomes] = useState<{ base: CaseOutcomeMap; outcomes: CaseOutcomeMap } | null>(null);
   const [inlineRun, setInlineRun] = useState<InlineRunResult | null>(null);
+  const [emailAccount, setEmailAccount] = useState<ConnectedEmailAccount | null>(null);
+
+  useEffect(() => {
+    if (!canEdit) return;
+    let cancelled = false;
+    fetch("/api/email-connection")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: (ConnectedEmailAccount & { connected?: boolean }) | null) => {
+        if (!cancelled && data?.connected && data.email && data.connectionId) {
+          setEmailAccount(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit]);
   const [apiFieldsModalCaseId, setApiFieldsModalCaseId] = useState<string | null>(null);
   const [togglingApiCaseId, setTogglingApiCaseId] = useState<string | null>(null);
   const [apiConfigOverrides, setApiConfigOverrides] = useState<
@@ -564,6 +582,17 @@ export function QaCaseLibrary({
   const [manualOAuthKey, setManualOAuthKey] = useState("");
   const [zendeskAccountSession, setZendeskAccountSession] =
     useState<SignedInZendeskAccount | null>(null);
+  const [browserAccountSignedIn, setBrowserAccountSignedIn] = useState<
+    Partial<Record<BrowserAccountProvider, boolean>>
+  >({});
+  const handleBrowserAccountStatusChange = useCallback(
+    (provider: BrowserAccountProvider, signedIn: boolean) => {
+      setBrowserAccountSignedIn((prev) =>
+        prev[provider] === signedIn ? prev : { ...prev, [provider]: signedIn },
+      );
+    },
+    [],
+  );
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [checkingBrowserAccounts, setCheckingBrowserAccounts] = useState(false);
   const browserAccountCheckInFlight = useRef(false);
@@ -591,10 +620,24 @@ export function QaCaseLibrary({
         }
       })
       .catch(() => undefined);
+    if (canEdit) {
+      for (const provider of browserAccountProviderIds) {
+        fetch(`/api/browser-account-session/${provider}`, { cache: "no-store" })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: { signedIn?: boolean } | null) => {
+            if (!active || !data) return;
+            setBrowserAccountSignedIn((prev) => ({
+              ...prev,
+              [provider]: Boolean(data.signedIn),
+            }));
+          })
+          .catch(() => undefined);
+      }
+    }
     return () => {
       active = false;
     };
-  }, []);
+  }, [canEdit]);
 
   // Credential visibility guardrail state (masked with asterisks by default)
   const [revealedCaseIds, setRevealedCaseIds] = useState<Record<string, boolean>>({});
@@ -1545,15 +1588,46 @@ export function QaCaseLibrary({
     );
   }).length;
 
+  const detectedConnections = useMemo(
+    () => detectWorkbookConnections(active.map((item) => item.content)),
+    [active],
+  );
+
   const missingPromptsForBadge = resolveMissingAuthPrompts(projectAuthRequirements, {
     hasOAuthConnection: Boolean(requiresEnvironment || connectedOAuth || manualOAuthKey.trim()),
     hasAccountSession: Boolean(zendeskAccountSession),
   });
-  const missingConnCount =
-    (missingPromptsForBadge.needsAccountLogin ? 1 : 0) +
-    (missingPromptsForBadge.needsOAuth ? 1 : 0);
+  const missingConnectionLabels = useMemo(() => {
+    const labels: string[] = [];
+    if (missingPromptsForBadge.needsAccountLogin) {
+      labels.push(CONNECTION_CATALOG.zendesk_account.label);
+    }
+    if (missingPromptsForBadge.needsOAuth) {
+      labels.push(CONNECTION_CATALOG.zendesk_oauth.label);
+    }
+    if (detectedConnections.email_smtp.detected && !emailAccount) {
+      labels.push(CONNECTION_CATALOG.email_smtp.label);
+    }
+    for (const provider of browserAccountProviderIds) {
+      if (detectedConnections[provider].detected && !browserAccountSignedIn[provider]) {
+        labels.push(CONNECTION_CATALOG[provider].label);
+      }
+    }
+    return labels;
+  }, [
+    missingPromptsForBadge.needsAccountLogin,
+    missingPromptsForBadge.needsOAuth,
+    detectedConnections,
+    emailAccount,
+    browserAccountSignedIn,
+  ]);
+  const missingConnCount = missingConnectionLabels.length;
   const hasAnyConnection = Boolean(
-    zendeskAccountSession || connectedOAuth || manualOAuthKey.trim(),
+    zendeskAccountSession ||
+      connectedOAuth ||
+      manualOAuthKey.trim() ||
+      emailAccount ||
+      Object.values(browserAccountSignedIn).some(Boolean),
   );
 
   let fileCardStatus: UploadedFileStatus = "selected";
@@ -1907,8 +1981,8 @@ export function QaCaseLibrary({
                   disabled={isRunning}
                   title={
                     missingConnCount > 0
-                      ? `${missingConnCount} required Zendesk connection${missingConnCount === 1 ? "" : "s"} missing`
-                      : "Manage Zendesk Account Sign-In and OAuth connections"
+                      ? `${missingConnCount} detected connection${missingConnCount === 1 ? "" : "s"} not connected: ${missingConnectionLabels.join(", ")}`
+                      : "Manage account connections for your test cases"
                   }
                   onClick={() => setConnectionsOpen(true)}
                   className={
@@ -2013,11 +2087,9 @@ export function QaCaseLibrary({
                     aria-hidden="true"
                   />
                   <span>
-                    {missingPromptsForBadge.needsAccountLogin && missingPromptsForBadge.needsOAuth
-                      ? "Zendesk Account Sign-In and Zendesk OAuth are required by test cases in this project."
-                      : missingPromptsForBadge.needsAccountLogin
-                        ? "Zendesk Account Sign-In is required for direct Zendesk API or Agent UI test cases."
-                        : "Zendesk OAuth connection is required by test cases in this project."}
+                    {missingConnectionLabels.length === 1
+                      ? `${missingConnectionLabels[0]} is needed by test cases in this project.`
+                      : `${missingConnectionLabels.slice(0, -1).join(", ")} and ${missingConnectionLabels[missingConnectionLabels.length - 1]} are needed by test cases in this project.`}
                   </span>
                 </span>
                 <Button
@@ -2829,74 +2901,35 @@ export function QaCaseLibrary({
         )}
       </section>
 
-      {/* Compact Zendesk Connections Dialog (Account Sign-In + OAuth) */}
+      {/* Auto-Detecting Connections Manager Dialog */}
       {canEdit && (
-        <Dialog open={connectionsOpen} onOpenChange={setConnectionsOpen}>
-          <DialogContent
-            size="xl"
-            className="max-h-[88dvh] w-[min(94vw,680px)] max-w-[680px] overflow-x-hidden overflow-y-auto qa-scrollbar"
-          >
-            <DialogHeader className="min-w-0">
-              <DialogTitle>Connections</DialogTitle>
-              <DialogDescription>
-                Manage Zendesk connections and browser sign-ins for test accounts.
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="min-w-0 space-y-4 pt-2">
-              {/* Account — Direct Zendesk API Sign-In (Does Not Use OAuth) */}
-              <section aria-label="Zendesk Account Sign-In" className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                    <Globe className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" /> Account
-                  </div>
-                  <Badge variant={zendeskAccountSession ? "emerald" : projectAuthRequirements.requiresZendeskAccountLogin ? "gold" : "muted"}>
-                    {zendeskAccountSession ? "Signed in" : projectAuthRequirements.requiresZendeskAccountLogin ? "Required for API cases" : "Optional"}
-                  </Badge>
-                </div>
-                <p className="text-xs text-[var(--text-secondary)]">Used for direct Zendesk API calls (does not use OAuth).</p>
-                <ZendeskAccountConnector idPrefix="zendesk-account-inline" detectedSubdomain={projectAuthRequirements.zendeskApiSubdomain} accountSession={zendeskAccountSession} disabled={isRunning} onSessionChange={setZendeskAccountSession} />
-              </section>
-              {connectionsOpen && browserAccountProviderIds.map(provider => (
-                <BrowserAccountConnector key={provider} provider={provider} disabled={isRunning} />
-              ))}
-              {!requiresEnvironment ? (
-                <section aria-label="Zendesk OAuth" className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                      <KeyRound className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" /> OAuth
-                    </div>
-                    <Badge variant={connectedOAuth || manualOAuthKey.trim() ? "emerald" : projectAuthRequirements.requiresZendeskOAuth ? "gold" : "muted"}>
-                      {connectedOAuth ? "Connected" : manualOAuthKey.trim() ? "Manual token set" : projectAuthRequirements.requiresZendeskOAuth ? "Detected in test cases" : "Optional"}
-                    </Badge>
-                  </div>
-                  <ZendeskOAuthConnector
-                    idPrefix="zendesk-oauth-inline"
-                    detectedSubdomain={projectAuthRequirements.zendeskSubdomain}
-                    connectedSession={connectedOAuth}
-                    manualKey={manualOAuthKey}
-                    disabled={isRunning}
-                    onConnected={(session) => { setConnectedOAuth(session); setManualOAuthKey(""); }}
-                    onDisconnected={() => setConnectedOAuth(null)}
-                    onChangeManualKey={(next) => { setManualOAuthKey(next); if (next.trim()) setConnectedOAuth(null); }}
-                  />
-                  <p className="text-xs text-[var(--text-secondary)]">Used automatically for test cases that request Zendesk OAuth. Direct Zendesk API cases use Account Sign-In above instead.</p>
-                </section>
-              ) : null}
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setConnectionsOpen(false)}
-              >
-                Close
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <WorkbookConnectionsDialog
+          projectId={projectId}
+          open={connectionsOpen}
+          onOpenChange={setConnectionsOpen}
+          disabled={isRunning}
+          requiresEnvironment={requiresEnvironment}
+          detected={detectedConnections}
+          zendeskSubdomain={projectAuthRequirements.zendeskSubdomain}
+          zendeskApiSubdomain={projectAuthRequirements.zendeskApiSubdomain}
+          zendeskAccountSession={zendeskAccountSession}
+          onZendeskAccountChange={setZendeskAccountSession}
+          connectedOAuth={connectedOAuth}
+          manualOAuthKey={manualOAuthKey}
+          onOAuthConnected={(session) => {
+            setConnectedOAuth(session);
+            setManualOAuthKey("");
+          }}
+          onOAuthDisconnected={() => setConnectedOAuth(null)}
+          onChangeManualOAuthKey={(next) => {
+            setManualOAuthKey(next);
+            if (next.trim()) setConnectedOAuth(null);
+          }}
+          emailAccount={emailAccount}
+          onEmailAccountChange={setEmailAccount}
+          browserAccountSignedIn={browserAccountSignedIn}
+          onBrowserAccountStatusChange={handleBrowserAccountStatusChange}
+        />
       )}
 
       {preparationReview && (

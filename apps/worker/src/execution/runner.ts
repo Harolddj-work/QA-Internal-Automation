@@ -45,6 +45,16 @@ import {
     type CachedApiResponse,
 } from "./zendesk-api.js";
 import {
+    evaluateEmailReplyAssertion,
+    MissingEmailConnectionError,
+    readEmailConfigFromEnv,
+    sendEmailViaSmtp,
+    waitForEmailReplyViaImap,
+    type EmailConnectionConfig,
+    type ReceivedEmailReply,
+    type SentEmailRecord,
+} from "./email.js";
+import {
     readZendeskCookiesFromStorageState,
     runOptionalCaseApiValidation,
     TicketCaptureTracker,
@@ -121,6 +131,8 @@ export interface RunnerOptions {
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
     zendeskSubdomain?: string;
+    emailConfig?: EmailConnectionConfig;
+    allowedEmailRecipients?: string;
     environmentLogin?: EnvironmentLogin;
     managedEnvironment?: boolean;
     interactionDirectory?: string;
@@ -155,6 +167,8 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     }
     const zendeskOAuthToken = normalizeZendeskOAuthToken(env.QA_ZENDESK_OAUTH_TOKEN);
     const zendeskSubdomain = env.QA_ZENDESK_SUBDOMAIN?.trim() || undefined;
+    const emailConfig = readEmailConfigFromEnv(env);
+    const allowedEmailRecipients = env.QA_ALLOWED_EMAIL_RECIPIENTS?.trim() || undefined;
     const interactionDirectory = env.QA_INTERACTION_DIR?.trim() || undefined;
     const nluCaptureSources = env.QA_NLU_CAPTURE_SOURCES?.trim()
         ? parseNluCaptureSourcesFromEnv(env.QA_NLU_CAPTURE_SOURCES)
@@ -171,6 +185,8 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
         ...(zendeskOAuthToken ? { zendeskOAuthToken } : {}),
         ...(zendeskSubdomain ? { zendeskSubdomain } : {}),
+        ...(emailConfig ? { emailConfig } : {}),
+        ...(allowedEmailRecipients ? { allowedEmailRecipients } : {}),
         ...(interactionDirectory ? { interactionDirectory } : {}),
         ...(nluCaptureSources ? { nluCaptureSources } : {}),
         twoFactorTimeoutMs: twoFactorTimeoutRaw,
@@ -227,12 +243,18 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         || (assertion.type === "external" && assertion.target === "zendesk_api");
     if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !isSupportedAssertion(a)))
         return "Plan requires an unavailable or undeclared execution capability.";
-    if (!options.allowRepeat && !ticketNavigation && !subjectFills.length)
+    const usesEmail = item.actions.some(a => a.type === "sendEmail" || a.type === "waitForEmailReply")
+        || item.assertions.some(a => a.type === "emailReply");
+    const usesBrowserNavigation = item.actions.some(a => a.type === "navigate");
+    if (usesEmail && !options.emailConfig) {
+        return "Connect your test mailbox in Workbook → Connections → Email (SMTP / IMAP) before running email test cases.";
+    }
+    if (!options.allowRepeat && !ticketNavigation && !subjectFills.length && !usesEmail)
         return `Set QA_ALLOW_REPEAT=1 only after authorizing up to ${MAX_ATTEMPTS} total attempts in a test environment.`;
-    if (!origins.size)
+    if (usesBrowserNavigation && !origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
-    if (item.actions[0]?.type !== "navigate")
-        return "A fresh browser context requires an explicit initial Navigate action; no URL is inferred from preconditions.";
+    if (item.actions[0]?.type !== "navigate" && item.actions[0]?.type !== "sendEmail")
+        return "A fresh browser context requires an explicit initial Navigate or Send email action; no URL is inferred from preconditions.";
     if (!options.environmentLogin && item.actions.some(action => action.type === "fill" && environmentLoginField(action.value)))
         return "Configure a browser login for the selected project environment.";
     if (options.managedEnvironment && item.actions.some(action => action.type === "navigate" && hasOAuthPlaceholder(action.url)))
@@ -354,6 +376,10 @@ export async function executeAttempt(
     if (effectiveOAuthToken) {
         sensitiveValues.push(effectiveOAuthToken);
         screenshotSecrets.push(effectiveOAuthToken);
+    }
+    if (options.emailConfig?.password) {
+        sensitiveValues.push(options.emailConfig.password);
+        screenshotSecrets.push(options.emailConfig.password);
     }
     if (options.environmentLogin) {
         sensitiveValues.push(options.environmentLogin.username, options.environmentLogin.password);
@@ -528,18 +554,60 @@ export async function executeAttempt(
             result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
         }
         if (ticketNavigation && !submittedSubject) throw new SubmittedTicketLookupError("Run the linked submission case in the same run before confirming its Zendesk ticket.");
-        ({ context, page } = await openBrowserPage(browserAccountProvider ? browserAccountStorageState : subjectFill ? undefined : effectiveStorageState));
+        const hasBrowserActions = item.actions.some(a => a.type !== "sendEmail" && a.type !== "waitForEmailReply");
+        const hasBrowserAssertions = item.assertions.some(a => a.type !== "emailReply" && a.type !== "external");
+        const needsBrowserPage = hasBrowserActions || hasBrowserAssertions || Boolean(validation?.conversation);
+        if (needsBrowserPage) {
+            ({ context, page } = await openBrowserPage(browserAccountProvider ? browserAccountStorageState : subjectFill ? undefined : effectiveStorageState));
+        }
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
         let messengerThread: string | undefined;
+        let lastSentEmail: SentEmailRecord | undefined;
+        let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
                 options.signal?.throwIfAborted();
+                if (action.type === "sendEmail") {
+                    if (!options.emailConfig) throw new MissingEmailConnectionError();
+                    progress?.(`Sending email via SMTP (${options.emailConfig.email}) to ${action.to}...`);
+                    lastSentEmail = await sendEmailViaSmtp(options.emailConfig, {
+                        to: action.to,
+                        subject: action.subject,
+                        body: action.body,
+                        allowedRecipientsCsv: options.allowedEmailRecipients,
+                    });
+                    result.actions.push({
+                        index,
+                        status: "PASS",
+                        detail: `Action ${index + 1} (sendEmail) sent email to ${action.to} with subject "${action.subject}".`,
+                    });
+                    continue;
+                }
+                if (action.type === "waitForEmailReply") {
+                    if (!options.emailConfig) throw new MissingEmailConnectionError();
+                    const matchSubject = action.subject || lastSentEmail?.subject || "";
+                    const sentAfterMs = lastSentEmail?.sentAtMs ?? Date.parse(result.startedAt);
+                    lastEmailReply = await waitForEmailReplyViaImap(options.emailConfig, {
+                        subject: matchSubject,
+                        sentAfterMs,
+                        timeoutMs: action.timeoutMs,
+                        signal: options.signal,
+                        progress,
+                    });
+                    result.actions.push({
+                        index,
+                        status: "PASS",
+                        detail: `Action ${index + 1} (waitForEmailReply) received reply from ${lastEmailReply.from} ("${lastEmailReply.subject}").`,
+                    });
+                    continue;
+                }
                 if (messengerThread && action.type !== "navigate" && facebookMessengerThreadId(page.url()) !== messengerThread) {
                     throw new MessengerThreadMismatchError();
                 }
+                if (!page || !context) throw new Error("Browser page closed or crashed.");
                 if (action === ticketNavigation && submittedSubject) {
                     if (subjectFill) {
                         await context.close();
@@ -733,7 +801,7 @@ export async function executeAttempt(
                     ? errorKind(new BrowserAccountSignInRequiredError(browserAccountProvider))
                     : errorKind(error);
                 if (checksZendeskView && (action.type === "click" || action.type === "waitFor") &&
-                    error instanceof Error && error.name === "TimeoutError" && !page.isClosed()) {
+                    error instanceof Error && error.name === "TimeoutError" && page && !page.isClosed()) {
                     const currentUrl = page.url();
                     if (!effectiveStorageState) kind += " The worker did not load a saved Zendesk sign-in session.";
                     if (!isZendeskAgentUrl(currentUrl) || !options.origins.has(sanitizeOrigin(currentUrl) ?? "")) {
@@ -754,7 +822,7 @@ export async function executeAttempt(
                 throw error;
             }
         }
-        if (validation && suppliedTwoFactor && await detectLiveTwoFactorInput(page)) {
+        if (page && validation && suppliedTwoFactor && await detectLiveTwoFactorInput(page)) {
             const verificationDeadline = Date.now() + Math.min(options.assertionTimeout, 3000);
             while (await detectLiveTwoFactorInput(page) && Date.now() < verificationDeadline) {
                 await new Promise<void>(resolve => setTimeout(resolve, 150));
@@ -766,7 +834,7 @@ export async function executeAttempt(
                 return result;
             }
         }
-        if (validation?.conversation && result.turns) {
+        if (page && validation?.conversation && result.turns) {
             const conversationTrace = await runBrowserConversation(page, validation.conversation, result.turns, {
                 replyTimeout: options.assertionTimeout,
                 sensitiveValues,
@@ -921,7 +989,22 @@ export async function executeAttempt(
         for (const [index, assertion] of item.assertions.entries()) {
             activeStepIndex = index;
             try {
+                if (assertion.type === "emailReply") {
+                    const outcome = evaluateEmailReplyAssertion(lastEmailReply, assertion, sensitiveValues);
+                    if (!outcome.passed) {
+                        logCollector.push("error", "runner", `Assertion ${index + 1} (emailReply): ${outcome.detail}`, index);
+                    }
+                    result.assertions.push({
+                        index,
+                        status: outcome.passed ? "PASS" : "FAIL",
+                        detail: `Assertion ${index + 1} (emailReply): ${outcome.detail}`,
+                        evidence: outcome.detail,
+                        ...(outcome.structured ? { validation: outcome.structured } : {}),
+                    });
+                    continue;
+                }
                 checkPage();
+                if (!page) throw new Error("Browser page closed or crashed.");
                 const agentUiAssertion = agentTicket?.subject && "locator" in assertion && BROWSER_ASSERTIONS.has(assertion.type);
                 if (agentTicket && agentUiAssertion && !agentReadiness) {
                     progress?.("Waiting for the submitted ticket details to render in Zendesk Agent Workspace.");

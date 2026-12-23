@@ -8,7 +8,10 @@ const nextConfig: NextConfig = {
     "playwright",
     "playwright-core",
     "@sparticuz/chromium",
-    "exceljs"
+    "exceljs",
+    "nodemailer",
+    "imapflow",
+    "mailparser"
   ],
 
   outputFileTracingIncludes: {

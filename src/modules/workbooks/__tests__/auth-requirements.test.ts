@@ -4,6 +4,7 @@ import {
   classifySingleCaseAuth,
   detectCaseListAuthRequirements,
   detectWorkbookAuthRequirementsFromTexts,
+  detectWorkbookConnections,
   maskSecretKeepPrefix,
   resolveMissingAuthPrompts,
   TWO_FACTOR_TIMEOUT_MS,
@@ -176,5 +177,72 @@ describe("Workbook Auth Requirements & Key Masking", () => {
 
   it("enforces a 2-minute (120,000 ms) 2FA timeout constant", () => {
     assert.equal(TWO_FACTOR_TIMEOUT_MS, 120_000);
+  });
+
+  it("auto-detects all supported workbook connection types with accurate case counts", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "Open Zendesk Agent ticket",
+        testData: "URL: https://con-blinkcx1.zendesk.com/agent/tickets/1234",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+      {
+        title: "Gmail browser email check",
+        testData: "URL: https://mail.google.com/mail/u/0/#inbox",
+        steps: "1. Open URL https://mail.google.com/mail/u/0/#inbox\n2. Click Compose",
+      },
+      {
+        title: "SMTP/IMAP auto-ack test",
+        steps:
+          '1. Send email to "support@example.com" with subject "Help" and body "Saya perlukan bantuan"\n2. Wait for email reply',
+        expected: 'Email reply contains "Terima kasih"',
+      },
+      {
+        title: "Facebook Messenger test",
+        testData: "URL: https://www.messenger.com/t/12345",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+      {
+        title: "Instagram DM test",
+        testData: "URL: https://www.instagram.com/direct/inbox/",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+      {
+        title: "TikTok inbox test",
+        testData: "URL: https://www.tiktok.com/messages",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+      {
+        title: "Plain public website check",
+        testData: "URL: https://www.saucedemo.com",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+    ]);
+
+    assert.equal(detected.zendesk_account.detected, true);
+    assert.equal(detected.zendesk_account.caseCount, 1);
+    assert.equal(detected.zendesk_oauth.detected, false);
+    assert.equal(detected.gmail.detected, true);
+    assert.equal(detected.gmail.caseCount, 1);
+    assert.equal(detected.email_smtp.detected, true);
+    assert.equal(detected.email_smtp.caseCount, 1);
+    assert.equal(detected.facebook.detected, true);
+    assert.equal(detected.facebook.caseCount, 1);
+    assert.equal(detected.instagram.detected, true);
+    assert.equal(detected.instagram.caseCount, 1);
+    assert.equal(detected.tiktok.detected, true);
+    assert.equal(detected.tiktok.caseCount, 1);
+
+    const empty = detectWorkbookConnections([
+      {
+        title: "Public Help Center",
+        testData: "URL: https://www.saucedemo.com",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+    ]);
+    for (const entry of Object.values(empty)) {
+      assert.equal(entry.detected, false);
+      assert.equal(entry.caseCount, 0);
+    }
   });
 });

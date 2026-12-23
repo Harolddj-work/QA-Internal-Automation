@@ -92,7 +92,7 @@ function deriveExecutionProfile(
   assertions: PlannedAssertion[],
 ): ExecutionProfile {
   const channelValue = channel?.toLowerCase() ?? "";
-  const hasBrowserWork = actions.some((action) => ["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"].includes(action.type))
+  const hasBrowserWork = actions.some((action) => ["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor"].includes(action.type))
     || assertions.some((assertion) => ["visible", "hidden", "text", "url", "enabled", "disabled", "value"].includes(assertion.type));
   const hasConversationWork = actions.some((action) => action.type === "sendMessage" || action.type === "expectResponse")
     || assertions.some((assertion) => assertion.type === "conversationResponse" || assertion.type === "conversationBehavior");

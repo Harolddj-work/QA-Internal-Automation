@@ -242,6 +242,50 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
     ];
   }
 
+  // Send email using Test Data / Send email to "TO" with subject "SUBJECT" and body "BODY"
+  if (/^send\s+email(?:\s+(?:using|from|with)\s+test\s+data)?$/i.test(step)) {
+    const to = testDataValue(testData, /^(?:to|recipient|email_to|support_email)$/i);
+    const subject = testDataValue(testData, /^(?:subject|email_subject)$/i);
+    const body = testDataValue(testData, /^(?:body|message|email_body|content)$/i) ?? subject;
+    if (to && subject && !findPlaceholder(to) && !findPlaceholder(subject) && !findPlaceholder(body ?? "")) {
+      return [{
+        type: "sendEmail",
+        to,
+        subject,
+        body: body ?? subject,
+        description: `Send email via SMTP to ${to} with subject "${subject}".`,
+        sourceStep,
+      }];
+    }
+    return null;
+  }
+  match = step.match(/^send\s+email\s+to\s+["“]([^"”]+)["”]\s+with\s+subject\s+["“]([^"”]+)["”]\s+and\s+body\s+["“]([^"”]+)["”]$/i);
+  if (match?.[1] && match[2] && match[3] && !findPlaceholder(match[1]) && !findPlaceholder(match[2]) && !findPlaceholder(match[3])) {
+    return [{
+      type: "sendEmail",
+      to: match[1].trim(),
+      subject: match[2].trim(),
+      body: match[3].trim(),
+      description: `Send email via SMTP to ${match[1].trim()} with subject "${match[2].trim()}".`,
+      sourceStep,
+    }];
+  }
+
+  // Wait for email reply [with subject "SUBJECT"]
+  match = step.match(/^wait\s+for\s+(?:the\s+)?email\s+reply(?:\s+(?:with\s+subject|matching)\s+["“]([^"”]+)["”])?$/i);
+  if (match) {
+    const subject = match[1]?.trim() || testDataValue(testData, /^(?:subject|email_subject)$/i);
+    if (subject && !findPlaceholder(subject)) {
+      return [{
+        type: "waitForEmailReply",
+        subject,
+        description: `Wait via IMAP for an email reply matching subject "${subject}".`,
+        sourceStep,
+      }];
+    }
+    return null;
+  }
+
   match = step.match(/^wait for heading "(.+?)" to be visible$/i);
   if (match?.[1]) return [{
     type: "waitFor", locator: { strategy: "role", value: "heading", name: match[1], exact: true }, state: "visible",
@@ -532,6 +576,29 @@ function classifyClause(
     };
   }
 
+  // 0b) Email reply assertions:
+  //     'Email reply contains "Terima kasih"' / 'The email reply equals "..."'
+  match = text.match(/^(?:the\s+)?email\s+reply\s+(contains|equals|displays)\s+["“]([^"”]+)["”]$/i);
+  if (match?.[1] && match[2]) {
+    const expectedVal = match[2].trim();
+    const ph = findPlaceholder(expectedVal);
+    if (ph) {
+      return { kind: "BLOCKED", question: `Expected Output contains an unfilled placeholder ("${ph}") in "${text}".` };
+    }
+    const isExact = match[1].toLocaleLowerCase() === "equals";
+    return {
+      kind: "ASSERT",
+      subject: [],
+      notes: [],
+      assertions: [{
+        type: "emailReply",
+        expected: expectedVal,
+        match: isExact ? "exact" : "contains",
+        description: `Verify email reply ${isExact ? "equals" : "contains"} "${expectedVal}".`,
+      }],
+    };
+  }
+
   // 1) URL claims
   match = text.match(NAVIGATES) ?? text.match(URL_IS) ?? text.match(URL_CONTAINS);
   const matchedUrl = match?.[1] ?? match?.[2];
@@ -769,6 +836,7 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   // does not falsely bail out of deterministic browser assertions.
   const proseWithoutUrlsOrXpath = remainingExpected
     .replace(/^zendesk\s+submitted\s+ticket\s+field\s+["“'][^"”']+["”']\s+(?:equals|contains)\s+["“'][^"”']*["”']$/gim, " ")
+    .replace(/^(?:the\s+)?email\s+reply\s+(?:contains|equals|displays)\s+["“][^"”]+["”]$/gim, " ")
     .replace(/(?:the\s+)?(?:current\s+|page\s+)?(?:url|address)\s+(?:is|equals|contains|should be|becomes)\s+["“']?\S+["”']?/gi, " ")
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\(?\/\/[^\s]+/g, " ");

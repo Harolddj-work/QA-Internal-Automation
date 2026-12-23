@@ -1,15 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { browserAccountProviders, type BrowserAccountProvider } from "../../../../apps/worker/src/execution/browser-account-session";
 
 type SessionStatus = { signedIn: boolean; available: boolean };
 
-export function BrowserAccountConnector({ provider, disabled, onStatusChange }: {
+export function BrowserAccountConnector({
+  provider,
+  disabled,
+  embedded = false,
+  onStatusChange,
+}: {
   provider: BrowserAccountProvider;
   disabled?: boolean;
+  embedded?: boolean;
   onStatusChange?: (provider: BrowserAccountProvider, signedIn: boolean) => void;
 }) {
   const label = browserAccountProviders[provider].label;
@@ -17,6 +23,8 @@ export function BrowserAccountConnector({ provider, disabled, onStatusChange }: 
   const [session, setSession] = useState<SessionStatus | null>(null);
   const [busy, setBusy] = useState<"POST" | "DELETE" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -49,26 +57,34 @@ export function BrowserAccountConnector({ provider, disabled, onStatusChange }: 
     }
   }
 
+  const body = (
+    <div className="space-y-2.5">
+      <p className="text-xs text-[var(--text-secondary)]" role="status">
+        {busy === "POST"
+          ? `Complete sign-in in the ${label} window that opened, including any 2FA prompts.`
+          : session?.available === false
+            ? "Open the local Workbench to sign in."
+            : `Sign in once with a test account and reuse it automatically in ${label} browser tests.`}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={disabled || !session?.available || busy !== null} onClick={() => void update("POST")}>
+          {busy === "POST" ? "Waiting for sign-in…" : session?.signedIn ? `Reconnect ${label}` : `Sign in to ${label}`}
+        </Button>
+        {session?.signedIn && <Button type="button" variant="ghost" size="sm" disabled={disabled || !session.available || busy !== null} onClick={() => void update("DELETE")}>Sign out</Button>}
+      </div>
+      {error && <p className="text-xs text-[var(--status-fail-fg)]" role="alert">{error}</p>}
+    </div>
+  );
+
+  if (embedded) return body;
+
   return (
     <section aria-label={`${label} Account Sign-In`} className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{label} Account Sign-In</h3>
         {session && <Badge variant={session.signedIn ? "emerald" : "muted"}>{session.signedIn ? "Session saved" : "Signed out"}</Badge>}
       </div>
-      <p className="text-xs text-[var(--text-secondary)]" role="status">
-        {busy === "POST"
-          ? `Complete sign-in in the ${label} window, including any verification prompts.`
-          : session?.available === false
-            ? "Open the local Workbench to sign in."
-            : `Use a test account to sign in once and reuse it in ${label} browser tests.`}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={disabled || !session?.available || busy !== null} onClick={() => void update("POST")}>
-          {busy === "POST" ? "Waiting for sign-in…" : session?.signedIn ? `Reconnect ${label}` : `Sign in to ${label}`}
-        </Button>
-        {session?.signedIn && <Button type="button" variant="ghost" size="sm" disabled={disabled || !session.available || busy !== null} onClick={() => void update("DELETE")}>Clear session</Button>}
-      </div>
-      {error && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{error}</p>}
+      {body}
     </section>
   );
 }

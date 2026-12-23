@@ -397,3 +397,95 @@ export function maskSecretKeepPrefix(
   }
   return `${value.slice(0, safePrefix)}${"•".repeat(value.length - safePrefix)}`;
 }
+
+export type WorkbookConnectionId =
+  | "zendesk_account"
+  | "zendesk_oauth"
+  | "gmail"
+  | "email_smtp"
+  | "facebook"
+  | "instagram"
+  | "tiktok";
+
+export const ALL_WORKBOOK_CONNECTION_IDS: readonly WorkbookConnectionId[] = [
+  "zendesk_account",
+  "zendesk_oauth",
+  "gmail",
+  "email_smtp",
+  "facebook",
+  "instagram",
+  "tiktok",
+];
+
+export interface DetectedConnectionUsage {
+  detected: boolean;
+  caseCount: number;
+}
+
+const GMAIL_URL_PATTERN = /(?:https?:\/\/)?(?:mail\.google\.com|gmail\.com)(?:\/|\b)/i;
+const EMAIL_SMTP_STEP_PATTERN =
+  /\bsend\s+email\b|\bwait\s+for\s+(?:the\s+)?email\s+reply\b|^(?:the\s+)?email\s+reply\s+(?:contains|equals|displays)\b/im;
+const FACEBOOK_URL_PATTERN = /(?:https?:\/\/)?(?:www\.)?(?:facebook\.com|messenger\.com)(?:\/|\b)/i;
+const INSTAGRAM_URL_PATTERN = /(?:https?:\/\/)?(?:www\.)?instagram\.com(?:\/|\b)/i;
+const TIKTOK_URL_PATTERN = /(?:https?:\/\/)?(?:www\.)?tiktok\.com(?:\/|\b)/i;
+
+/**
+ * Scans active test cases in a project to auto-detect which connections
+ * (Zendesk Account, Zendesk OAuth, Gmail, Email SMTP/IMAP, Facebook, Instagram,
+ * TikTok) are referenced, along with how many cases need each connection.
+ */
+export function detectWorkbookConnections(
+  cases: readonly CaseAuthInput[],
+): Record<WorkbookConnectionId, DetectedConnectionUsage> {
+  const counts: Record<WorkbookConnectionId, number> = {
+    zendesk_account: 0,
+    zendesk_oauth: 0,
+    gmail: 0,
+    email_smtp: 0,
+    facebook: 0,
+    instagram: 0,
+    tiktok: 0,
+  };
+
+  for (const item of cases) {
+    const auth = classifySingleCaseAuth(item);
+    if (auth.isDirectApiCall || auth.isAgentUiCase) {
+      counts.zendesk_account += 1;
+    }
+    if (auth.usesOAuth) {
+      counts.zendesk_oauth += 1;
+    }
+
+    const combined = [
+      item.testData ?? "",
+      item.steps ?? "",
+      item.expected ?? "",
+    ].join("\n");
+
+    if (EMAIL_SMTP_STEP_PATTERN.test(combined)) {
+      counts.email_smtp += 1;
+    } else if (GMAIL_URL_PATTERN.test(combined)) {
+      counts.gmail += 1;
+    }
+
+    if (FACEBOOK_URL_PATTERN.test(combined)) {
+      counts.facebook += 1;
+    }
+    if (INSTAGRAM_URL_PATTERN.test(combined)) {
+      counts.instagram += 1;
+    }
+    if (TIKTOK_URL_PATTERN.test(combined)) {
+      counts.tiktok += 1;
+    }
+  }
+
+  return {
+    zendesk_account: { detected: counts.zendesk_account > 0, caseCount: counts.zendesk_account },
+    zendesk_oauth: { detected: counts.zendesk_oauth > 0, caseCount: counts.zendesk_oauth },
+    gmail: { detected: counts.gmail > 0, caseCount: counts.gmail },
+    email_smtp: { detected: counts.email_smtp > 0, caseCount: counts.email_smtp },
+    facebook: { detected: counts.facebook > 0, caseCount: counts.facebook },
+    instagram: { detected: counts.instagram > 0, caseCount: counts.instagram },
+    tiktok: { detected: counts.tiktok > 0, caseCount: counts.tiktok },
+  };
+}
