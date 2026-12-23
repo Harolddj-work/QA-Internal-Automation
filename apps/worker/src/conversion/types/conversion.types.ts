@@ -34,6 +34,8 @@ export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend({ type: z.literal("press"), locator: LocatorSchema, key: z.string().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("hover"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("scroll"), locator: LocatorSchema }).strict(),
+  BaseAction.extend({ type: z.literal("sendEmail"), to: z.string().min(1), subject: z.string().min(1), body: z.string() }).strict(),
+  BaseAction.extend({ type: z.literal("waitForEmailReply"), subject: z.string().min(1), timeoutMs: z.number().int().positive().optional() }).strict(),
   BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
   BaseAction.extend({
     type: z.literal("sendMessage"),
@@ -53,6 +55,7 @@ export const AssertionSchema = z.discriminatedUnion("type", [
   BaseAssertion.extend({ type: z.literal("enabled"), locator: LocatorSchema }).strict(),
   BaseAssertion.extend({ type: z.literal("disabled"), locator: LocatorSchema }).strict(),
   BaseAssertion.extend({ type: z.literal("value"), locator: LocatorSchema, expected: z.string() }).strict(),
+  BaseAssertion.extend({ type: z.literal("emailReply"), expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),
   BaseAssertion.extend({
     type: z.literal("conversationResponse"),
     expectedText: z.string().min(1),

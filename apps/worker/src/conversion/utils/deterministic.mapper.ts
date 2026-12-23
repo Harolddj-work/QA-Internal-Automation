@@ -386,7 +386,8 @@ function mapExpectedOutput(testCase: PipelineCase): { assertions: JsonRecord[]; 
   // Applies to browser-UI channels only; conversational (WebRTC/text) and Email channels keep
   // their dedicated semantic/Zendesk handling so existing behavior is unchanged.
   const isBrowserUiChannel = channel === "" || (/\b(?:web|browser|ui|portal|site|desktop)\b/.test(channel) && !/web\s*rtc|email|text|chat|messag/.test(channel));
-  if (isBrowserUiChannel) {
+  const hasExplicitEmailReplyAssertion = /^(?:the\s+)?email\s+reply\s+(?:contains|equals|displays)\s+/im.test(expected);
+  if (isBrowserUiChannel || hasExplicitEmailReplyAssertion) {
     const explicit = mapExplicitExpected(testCase);
     if (explicit.status === "MAPPED") {
       const hasEvidence = explicit.assertions.length > 0;

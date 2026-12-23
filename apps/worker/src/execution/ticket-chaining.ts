@@ -129,6 +129,9 @@ export function substituteRuntimeTokensInCase(
     const next = { ...action } as Record<string, unknown>;
     if (typeof next.url === "string") next.url = sub(next.url);
     if (typeof next.value === "string") next.value = sub(next.value);
+    if (typeof next.to === "string") next.to = sub(next.to);
+    if (typeof next.subject === "string") next.subject = sub(next.subject);
+    if (typeof next.body === "string") next.body = sub(next.body);
     if (typeof next.message === "string") next.message = sub(next.message);
     if (typeof next.expectedText === "string") next.expectedText = sub(next.expectedText);
     if (next.locator && typeof next.locator === "object") {
