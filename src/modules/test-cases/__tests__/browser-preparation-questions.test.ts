@@ -14,6 +14,26 @@ import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conve
 import { prepareCaseWorkbookFromExcel } from "../services/qa-case-import.ts";
 import { prepareLibraryCases } from "../services/qa-preparation.ts";
 
+test("an imported SMTP and IMAP case can be ready without a browser URL", async () => {
+  const workbook = new ExcelJS.Workbook();
+  const worksheet = workbook.addWorksheet("Cases");
+  worksheet.addRow(["Test Case ID", "Test Scenario", "Channel", "Test Data", "Test Steps", "Expected Result"]);
+  worksheet.addRow([
+    "EMAIL-001", "Check the acknowledgement email", "Email",
+    "TO: recipient@example.test\nSUBJECT: Regression {{QA_RUN_ID}}\nBODY: Sandbox test",
+    "1. Send email using Test Data\n2. Wait for email reply",
+    'Email reply contains "Thank you"',
+  ]);
+  const file = Buffer.from(await workbook.xlsx.writeBuffer());
+  const { cases: [item] } = await prepareCaseWorkbookFromExcel(file, "demo.xlsx", file.length);
+  assert.ok(item);
+  const [prepared] = await prepareLibraryCases([
+    { id: "email", case_key: item.key, current_version: 1, retired: false, content: item.content },
+  ], undefined, undefined, { deterministicOnly: true });
+  assert.equal(prepared?.status, "READY", JSON.stringify(prepared));
+  assert.equal(prepared.browserQuestions, undefined);
+});
+
 test("regression email setup asks for specific inputs and preserves the original send and inbox steps", () => {
   const testSteps = "1. Customer sends a new email inquiry\n2. Customer opens their email inbox.";
   const expectedOutput = "Customer receives an acknowledgement.";

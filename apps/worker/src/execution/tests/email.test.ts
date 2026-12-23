@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import nodemailer from "nodemailer";
 import { mapStrictBrowserCase } from "../../conversion/utils/strict-browser.registry.ts";
 import { mapTestCaseDeterministically } from "../../conversion/utils/deterministic.mapper.ts";
 import { normalizePlannerOutput } from "../../conversion/ai/planner.ts";
@@ -9,7 +10,7 @@ import {
   normalizeSubjectForMatch,
   readEmailConfigFromEnv,
 } from "../email.ts";
-import { preflight, type InstructionCase, type RunnerOptions } from "../runner.ts";
+import { preflight, runBrowserCases, type InstructionCase, type RunnerOptions } from "../runner.ts";
 import { substituteRuntimeTokensInCase } from "../ticket-chaining.ts";
 
 test("maps Send email using Test Data + Wait for email reply + Email reply contains deterministically", () => {
@@ -153,4 +154,50 @@ test("evaluates email reply assertions, subject normalization, and recipient all
     },
   );
   assert.equal(fail.passed, false);
+});
+
+test("email-only execution stops after one SMTP attempt when the check fails or delivery is uncertain", async t => {
+  let sends = 0;
+  let disconnect = false;
+  t.mock.method(nodemailer, "createTransport", () => ({
+    async sendMail() {
+      sends += 1;
+      if (disconnect) throw new Error("SMTP connection timed out");
+      return { messageId: "local-fixture" };
+    },
+    close() {},
+  }));
+  const plan: InstructionCase = {
+    testCaseId: "EMAIL-ONLY-RETRY", sourceSheet: "QA", sourceRow: 2, channel: "Email", actorRole: "Customer",
+    scenario: "Send an email and check its reply", preCondition: null, sourceTestSteps: "Send email using Test Data",
+    executionProfile: { mode: "browser", conversationTransport: null }, status: "READY",
+    actions: [{
+      type: "sendEmail", to: "recipient@example.test", subject: "Fixture subject", body: "Fixture body",
+      description: "Send email", sourceStep: "Send email using Test Data", mappingSource: "DETERMINISTIC",
+    }],
+    assertions: [{
+      type: "emailReply", expected: "Thank you", match: "contains", description: "Verify reply", mappingSource: "DETERMINISTIC",
+    }],
+    verificationRequirements: [], unmappableSteps: [], clarificationQuestions: [], notes: [],
+    defaultAssertionApplied: false, requiredAdapters: ["playwright"],
+  };
+  const emailConfig = readEmailConfigFromEnv({ QA_EMAIL_USER: "sender@example.test", QA_EMAIL_PASS: "fixture" });
+  assert.ok(emailConfig);
+  const options: RunnerOptions = {
+    origins: new Set(), timeout: 1000, assertionTimeout: 1000, headless: true, captureText: false,
+    allowRepeat: true, emailConfig, allowedEmailRecipients: "@example.test",
+  };
+  const [failed] = await runBrowserCases([plan], options);
+  assert.equal(sends, 1, failed?.remarks);
+  assert.equal(failed?.status, "FAIL");
+  assert.equal(failed?.attempts.length, 1);
+  assert.match(failed?.remarks ?? "", /Check whether the message was delivered before rerunning/);
+
+  disconnect = true;
+  const [interrupted] = await runBrowserCases([plan], options);
+  assert.equal(sends, 2);
+  assert.equal(interrupted?.status, "CANNOT RUN");
+  assert.equal(interrupted?.attempts.length, 1);
+  assert.equal(interrupted?.attempts[0]?.transientError, true);
+  assert.match(interrupted?.remarks ?? "", /Automatic retry stopped/);
 });

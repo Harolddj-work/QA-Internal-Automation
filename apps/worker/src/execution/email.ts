@@ -169,6 +169,7 @@ export async function sendEmailViaSmtp(
     subject: string;
     body: string;
     allowedRecipientsCsv?: string;
+    onSendAttempt?: () => void;
   },
 ): Promise<SentEmailRecord> {
   const to = params.to.trim();
@@ -187,6 +188,7 @@ export async function sendEmailViaSmtp(
 
   try {
     const sentAtMs = Date.now();
+    params.onSendAttempt?.();
     const info = await transporter.sendMail({
       from: config.email,
       to,

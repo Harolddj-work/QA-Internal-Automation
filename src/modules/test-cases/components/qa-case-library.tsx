@@ -2904,6 +2904,7 @@ export function QaCaseLibrary({
       {/* Auto-Detecting Connections Manager Dialog */}
       {canEdit && (
         <WorkbookConnectionsDialog
+          key={projectId}
           projectId={projectId}
           open={connectionsOpen}
           onOpenChange={setConnectionsOpen}

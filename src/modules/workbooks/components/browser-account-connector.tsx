@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { browserAccountProviders, type BrowserAccountProvider } from "../../../../apps/worker/src/execution/browser-account-session";
@@ -23,8 +23,6 @@ export function BrowserAccountConnector({
   const [session, setSession] = useState<SessionStatus | null>(null);
   const [busy, setBusy] = useState<"POST" | "DELETE" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const onStatusChangeRef = useRef(onStatusChange);
-  onStatusChangeRef.current = onStatusChange;
 
   useEffect(() => {
     const controller = new AbortController();

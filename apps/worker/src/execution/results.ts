@@ -387,7 +387,7 @@ export function classify(attempts: readonly AttemptResult[]): CaseStatus {
     if (last.status === "PASS" && passes > 0) return "FLAKY";
     if (attempts.some(a => a.status === "ERROR")) return "CANNOT RUN";
     if (passes > 0) return "FLAKY";
-    if (attempts.some(a => a.runtime.twoFactorFailed === true)) return "FAIL";
+    if (last.runtime.emailSendAttempted === true || attempts.some(a => a.runtime.twoFactorFailed === true)) return "FAIL";
     return attempts.length >= MAX_ATTEMPTS ? "FAIL" : "CANNOT RUN";
 }
 export function blocked(
@@ -433,13 +433,15 @@ export function summarize(item: SourceIdentity, attempts: AttemptResult[], evide
     const retryPrefix = passedAfterRetry
         ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length}). `
         : "";
-    const guidance = status === "FAIL"
-        ? "Review expected and observed UI state."
-        : passedAfterRetry
-            ? "Passed after retry. Investigate timing, transient errors, test data and environment stability."
-            : status === "FLAKY"
-                ? "Investigate timing, test data and environment stability."
-                : "Resolve execution/preflight error before rerunning.";
+    const guidance = !passedAfterRetry && attempts.at(-1)?.runtime.emailSendAttempted === true
+        ? "Automatic retry stopped after an email send was attempted. Check whether the message was delivered before rerunning."
+        : status === "FAIL"
+            ? "Review expected and observed UI state."
+            : passedAfterRetry
+                ? "Passed after retry. Investigate timing, transient errors, test data and environment stability."
+                : status === "FLAKY"
+                    ? "Investigate timing, test data and environment stability."
+                    : "Resolve execution/preflight error before rerunning.";
     const base: CaseResult = {
         ...identity(item),
         status,
