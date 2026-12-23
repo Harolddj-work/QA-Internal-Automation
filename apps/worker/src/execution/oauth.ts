@@ -190,6 +190,10 @@ export function requiresZendeskAccountSession(item: ApiCaseClassificationInput):
     return false;
   }
   return item.actions.some(
-    (action) => action.type === "navigate" && typeof action.url === "string" && isZendeskAgentUrl(action.url),
+    (action) => action.type === "navigate" && typeof action.url === "string" && isZendeskStaffUrl(action.url),
   );
+}
+
+export function isZendeskStaffUrl(rawUrl: string): boolean {
+  return isZendeskHost(rawUrl) && /^\/(?:agent|admin|qa)(?:\/|$)/i.test(new URL(rawUrl).pathname);
 }

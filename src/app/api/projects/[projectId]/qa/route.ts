@@ -25,8 +25,13 @@ import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-ru
 import { isExecutionRunCancelled } from "@/modules/automation/services/run-cancellation";
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
+import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
+import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
+import { getZendeskAccountSessionStatus } from "@/modules/workbooks/services/zendesk-account-session";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
-import { caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
+import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
+import { browserAccountForAuthoringSource } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
+import type { BrowserAccountProvider } from "../../../../../../apps/worker/src/execution/browser-account-session.ts";
 import type { EffectiveRunConfigSnapshot, QaCaseSnapshot } from "../../../../../../apps/worker/src/qa/contracts.ts";
 
 export const runtime = "nodejs";
@@ -100,6 +105,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       otherFilesDetected: string[];
       conversationConflicts: Array<{ key: string; resolution: string; reason: string }>;
     } | null = null;
+    let importedCaseKeys: string[] = [];
     let runOptions: {
       interactionId: string | null;
       allowedOrigins: string | null;
@@ -147,6 +153,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       }
 
       args.imported = resolved.cases.map(({ key, content }) => ({ key, content }));
+      importedCaseKeys = [...new Set(resolved.cases.map(({ key }) => key))];
       importSummary = {
         sourceFile: parsed.fileName,
         sheetsProcessed: parsed.sheetsProcessed,
@@ -164,14 +171,14 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         return problem("Choose a valid project environment.");
       }
 
-      if (body.action === "prepare") {
+      if (body.action === "prepare" || body.action === "check_browser_accounts") {
         if (
           !Array.isArray(body.selected)
           || body.selected.length < 1
           || body.selected.length > 500
           || !body.selected.every((id) => typeof id === "string" && isValidUuid(id))
         ) {
-          return problem("Select between 1 and 500 cases to prepare.");
+          return problem("Select between 1 and 500 test cases.");
         }
         const selected = [...new Set(body.selected)] as string[];
         const batchSize = 100;
@@ -208,6 +215,47 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         ) {
           return problem("Select a project environment before preparing cases that use environment variables (such as {{BASE_URL}}).");
         }
+        if (body.action === "check_browser_accounts") {
+          const contents = ordered.filter(item => !item.content.skipReason?.trim()).map(
+            item => environment ? applyProjectEnvironment(item.content, environment) : item.content,
+          );
+          const required = new Set<BrowserAccountProvider>();
+          const staffSites = new Set<string>();
+          const staffRoles = new Set<string>();
+          for (const content of contents) {
+            const provider = browserAccountForAuthoringSource({
+              channel: content.channel, testData: content.testData, testSteps: content.steps, expectedOutput: content.expected,
+            });
+            if (provider) required.add(provider);
+            const requirements = detectCaseListAuthRequirements([content]);
+            if (requirements.requiresStrictBrowserSession) {
+              if (requirements.zendeskStaffSubdomain) staffSites.add(requirements.zendeskStaffSubdomain);
+              if (content.actorRole?.trim()) staffRoles.add(content.actorRole.trim().replace(/\s+/g, " "));
+            }
+          }
+          const zendesk = detectCaseListAuthRequirements(contents);
+          for (const role of staffRoles) zendesk.apiCallSignals.push(`Role listed in the test cases: ${role}`);
+          if (staffSites.size > 1) {
+            return problem(`Run the Zendesk staff cases separately for each site: ${Array.from(staffSites).join(", ")}. Each run uses one saved Zendesk browser session.`);
+          }
+          if (environment && (zendesk.requiresStrictBrowserSession || ((zendesk.requiresZendeskOAuth || zendesk.requiresZendeskAccountLogin) && environment.auth_mode !== "zendesk_oauth"))) {
+            return problem("The selected environment does not reuse a saved Zendesk browser session. For Zendesk staff pages, clear the environment selection to use Zendesk Account Sign-In, or configure Browser login with explicit login steps. For API checks, configure Zendesk OAuth in the environment.");
+          }
+          const [statuses, account] = await Promise.all([
+            Promise.all(Array.from(required, async provider => ({
+              provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
+            }))),
+            !environment && zendesk.requiresZendeskAccountLogin ? getZendeskAccountSessionStatus(auth.user.id) : null,
+          ]);
+          const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
+          const hasZendeskAccount = account?.signedIn === true && (!accountSite || account.subdomain === accountSite);
+          return Response.json({
+            missing: statuses.filter(status => !status.signedIn).map(status => status.provider),
+            zendesk,
+            zendeskAccount: account?.signedIn ? account : null,
+            hasZendeskAccount,
+          }, { headers: privateHeaders });
+        }
         const { items: hydratedCases, secretValues } = environment
           ? { items: ordered, secretValues: [] }
           : await hydrateCaseContentsWithVault(projectId, ordered);
@@ -222,12 +270,20 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             ...(policyState.policyVersion ? { policyVersion: policyState.policyVersion } : {}),
             ...(policyState.policyHash ? { policyHash: policyState.policyHash } : {}),
             ...(typeof environmentId === "string" ? { environmentId } : {}),
+            ...(body.deterministicOnly === true ? { deterministicOnly: true } : {}),
           },
         );
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
               ...entry,
               reasons: entry.reasons.map((r) => redactSecretValuesInText(r, secretValues)),
+              ...(entry.browserQuestions ? {
+                browserQuestions: entry.browserQuestions.map(question => ({
+                  field: question.field,
+                  prompt: redactSecretValuesInText(question.prompt, secretValues),
+                  ...(question.sharedKey ? { sharedKey: redactSecretValuesInText(question.sharedKey, secretValues) } : {}),
+                })),
+              } : {}),
               ...(entry.actions
                 ? { actions: entry.actions.map((a) => redactSecretValuesInText(a, secretValues)) }
                 : {}),
@@ -643,12 +699,26 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       return Response.json({ retiredCount: data }, { headers: privateHeaders });
     }
 
+    let importedCaseIds: string[] = [];
+    if (rpc === "qa_import_cases" && importedCaseKeys.length) {
+      const batchSize = 100;
+      const saved = await Promise.allSettled(Array.from({ length: Math.ceil(importedCaseKeys.length / batchSize) }, (_, index) =>
+        auth.supabase.from("qa_cases").select("id")
+          .eq("project_id", projectId)
+          .eq("retired", false)
+          .in("case_key", importedCaseKeys.slice(index * batchSize, (index + 1) * batchSize)),
+      ));
+      if (saved.every(batch => batch.status === "fulfilled" && !batch.value.error)) {
+        importedCaseIds = saved.flatMap(batch => batch.status === "fulfilled" ? (batch.value.data ?? []).map(item => item.id) : []);
+      }
+    }
+
     return Response.json(
       {
         data,
         ...(vaultedCredentialCount > 0 ? { vaultedCredentialCount } : {}),
         ...(rpc === "qa_import_cases"
-          ? { credentialReviewCount, ...(importSummary ?? {}) }
+          ? { credentialReviewCount, importedCaseIds, ...(importSummary ?? {}) }
           : {}),
       },
       { headers: privateHeaders },

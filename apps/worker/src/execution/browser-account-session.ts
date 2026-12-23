@@ -57,6 +57,13 @@ export function isBrowserAccountSignInUrl(provider: BrowserAccountProvider, valu
   return browserAccountProviderForUrl(value) === provider && browserAccountProviders[provider].signInPath.test(new URL(value).pathname);
 }
 
+export function facebookMessengerThreadId(value: string): string | undefined {
+  if (browserAccountProviderForUrl(value) !== "facebook") return undefined;
+  const { hostname, pathname } = new URL(value);
+  const prefix = hostname.endsWith(".facebook.com") || hostname === "facebook.com" ? "messages/" : "";
+  return pathname.match(new RegExp(`^/${prefix}(?:e2ee/)?t/([A-Za-z0-9._-]+)/?$`, "i"))?.[1];
+}
+
 export function browserAccountProviderForCase(actions: readonly PlannedAction[]): BrowserAccountProvider | undefined {
   const first = actions[0];
   if (first?.type !== "navigate") return undefined;

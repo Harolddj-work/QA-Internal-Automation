@@ -122,8 +122,10 @@ import {
   type SignedInZendeskAccount,
 } from "@/modules/workbooks/components/zendesk-account-connector";
 import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
+import { BrowserPreparationQuestions } from "./browser-preparation-questions";
 import { BrowserAccountConnector } from "@/modules/workbooks/components/browser-account-connector";
-import { browserAccountProviderIds } from "../../../../apps/worker/src/execution/browser-account-session";
+import { BrowserAccountRunDialog } from "@/modules/workbooks/components/browser-account-run-dialog";
+import { browserAccountProviderIds, type BrowserAccountProvider } from "../../../../apps/worker/src/execution/browser-account-session";
 import {
   matchingMethods,
   outcomeLabels,
@@ -156,6 +158,7 @@ import {
   detectCaseListAuthRequirements,
   detectWorkbookAuthRequirements,
   resolveMissingAuthPrompts,
+  type WorkbookAuthRequirements,
 } from "@/modules/workbooks/services/auth-requirements";
 import {
   fetchAutomationChallenge,
@@ -538,6 +541,7 @@ export function QaCaseLibrary({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [prepared, setPrepared] = useState<Record<string, CasePreparation>>({});
+  const [preparationReview, setPreparationReview] = useState<{ ids: string[]; runReady?: WorkbookRunRequest } | null>(null);
   const [retirement, setRetirement] = useState<{
     ids: string[];
     scope: "selected" | "single";
@@ -561,6 +565,10 @@ export function QaCaseLibrary({
   const [zendeskAccountSession, setZendeskAccountSession] =
     useState<SignedInZendeskAccount | null>(null);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const [checkingBrowserAccounts, setCheckingBrowserAccounts] = useState(false);
+  const browserAccountCheckInFlight = useRef(false);
+  const [pendingBrowserRun, setPendingBrowserRun] = useState<{ payload: WorkbookRunRequest; missing: BrowserAccountProvider[] } | null>(null);
+  const [runSetupError, setRunSetupError] = useState<string | null>(null);
   const [pendingRunPayload, setPendingRunPayload] = useState<(WorkbookRunRequest & {
     matchedSignals: string[];
     detectedSubdomain: string | null;
@@ -570,6 +578,7 @@ export function QaCaseLibrary({
     apiSubdomain: string | null;
   }) | null>(null);
   const [pendingAccountModalOpen, setPendingAccountModalOpen] = useState(false);
+  const [accountSetupError, setAccountSetupError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -897,7 +906,7 @@ export function QaCaseLibrary({
   }, [parsedWorkbook, active]);
 
   const isLocalParsing = parsingPhase !== "idle";
-  const isBusy = busy || isRunning || isLocalParsing;
+  const isBusy = busy || isRunning || isLocalParsing || checkingBrowserAccounts;
   const isXlsxFile = Boolean(selectedFile?.name.toLocaleLowerCase().endsWith(".xlsx"));
   const needsAutomaticMappingFix = Boolean(processingResult?.needsMappingConfirmation);
 
@@ -913,8 +922,24 @@ export function QaCaseLibrary({
     setMappingOverride(undefined);
   }, []);
 
+  const prepareReviewCase = useCallback(async (id: string) => {
+    try {
+      const { preparation } = await qaRequest<{ preparation: CasePreparation[] }>(path, {
+        action: "prepare",
+        selected: [id],
+        ...(environmentId ? { environmentId } : {}),
+      });
+      const result = preparation.find(item => item.id === id);
+      if (!result) throw new Error("Workbench did not return setup details for this case.");
+      setPrepared(current => ({ ...current, [id]: result }));
+      return result;
+    } finally {
+      router.refresh();
+    }
+  }, [path, environmentId, router]);
+
   const submit = useCallback(
-    async (body: Record<string, unknown> | FormData, notice: string) => {
+    async (body: Record<string, unknown> | FormData, notice: string, review?: { editId?: string; run?: WorkbookRunRequest }) => {
       setBusy(true);
       setMessage("");
       setError("");
@@ -933,21 +958,28 @@ export function QaCaseLibrary({
           otherFilesDetected?: string[];
           conversationConflicts?: readonly unknown[];
           preparation?: CasePreparation[];
+          importedCaseIds?: string[];
         }>(path, !(body instanceof FormData) && body.action === "prepare" && environmentId
           ? { ...body, environmentId }
           : body);
 
         if (response.preparation) {
+          const preparation = response.preparation;
           setPrepared((current) => ({
             ...current,
-            ...Object.fromEntries(response.preparation!.map((item) => [item.id, item])),
+            ...Object.fromEntries(preparation.map((item) => [item.id, item])),
           }));
-          const passed = response.preparation.filter((item) => item.status === "READY").length;
-          const skipped = response.preparation.filter((item) => item.status === "SKIPPED").length;
+          const passed = preparation.filter((item) => item.status === "READY").length;
+          const skipped = preparation.filter((item) => item.status === "SKIPPED").length;
+          const reviewIds = preparation.filter(item => item.status !== "READY" && item.status !== "SKIPPED").map(item => item.id);
+          if (reviewIds.length) setPreparationReview(current => current ?? {
+            ids: reviewIds,
+            ...(review?.run ? { runReady: review.run } : {}),
+          });
           setMessage(
-            `${passed} ready for execution, ${response.preparation.length - passed - skipped} need attention, ${skipped} configured to skip.`,
+            `${passed} ready for execution, ${preparation.length - passed - skipped} need attention, ${skipped} configured to skip.`,
           );
-          return;
+          return preparation;
         }
 
         if (response.deleted && typeof response.data === "string") {
@@ -1012,6 +1044,23 @@ export function QaCaseLibrary({
             setShowRetired(false);
           }
           router.refresh();
+          if (response.importedCaseIds?.length) {
+            void qaRequest<{ preparation: CasePreparation[] }>(path, {
+              action: "prepare",
+              selected: response.importedCaseIds,
+              deterministicOnly: true,
+              ...(environmentId ? { environmentId } : {}),
+            }).then(({ preparation }) => {
+              setPrepared(current => ({
+                ...current,
+                ...Object.fromEntries(preparation.filter(item => (current[item.id]?.version ?? 0) < item.version).map(item => [item.id, item])),
+              }));
+              const reviewIds = preparation.filter(item => item.status !== "READY" && item.status !== "SKIPPED").map(item => item.id);
+              if (reviewIds.length) setPreparationReview(current => current ?? { ids: reviewIds });
+            }).catch(() => {
+              setMessage(current => `${current} Use Prepare to review the imported cases.`);
+            });
+          }
           return;
         }
 
@@ -1020,17 +1069,23 @@ export function QaCaseLibrary({
             ? ` ${response.vaultedCredentialCount} credential${response.vaultedCredentialCount === 1 ? "" : "s"} extracted & encrypted in vault.`
             : "";
         setMessage(`${notice}${savedVaultNotice}`);
+        if (review?.editId) {
+          await prepareReviewCase(review.editId).catch(cause => {
+            setMessage(`Test case saved. ${cause instanceof Error ? cause.message : "Check the case setup again."}`);
+          });
+        } else {
+          router.refresh();
+        }
         setEditor(null);
         setInitialFocusRequirement(undefined);
         setRetirement(null);
-        router.refresh();
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Unable to update the case library.");
       } finally {
         setBusy(false);
       }
     },
-    [path, router, environmentId],
+    [path, router, environmentId, prepareReviewCase],
   );
 
   const importWorkbookFile = useCallback(
@@ -1152,13 +1207,14 @@ export function QaCaseLibrary({
   const executeRunDirect = useCallback(
     async (
       payload: WorkbookRunRequest,
-      oauthOverrides?: { oauthKey?: string; oauthSessionId?: string },
+      oauthOverrides?: { oauthKey?: string; oauthSessionId?: string; zendeskSubdomain?: string },
     ) => {
       const interactionId = crypto.randomUUID();
       const effectiveKey = (oauthOverrides?.oauthKey ?? manualOAuthKey).trim();
       const effectiveSession = (oauthOverrides?.oauthSessionId ?? connectedOAuth?.sessionId ?? "").trim();
       const effectiveSubdomain = (
-        connectedOAuth?.subdomain
+        oauthOverrides?.zendeskSubdomain
+        ?? connectedOAuth?.subdomain
         ?? zendeskAccountSession?.subdomain
         ?? projectAuthRequirements.zendeskApiSubdomain
         ?? projectAuthRequirements.zendeskSubdomain
@@ -1354,26 +1410,64 @@ export function QaCaseLibrary({
     [effectiveCases, path, router],
   );
 
-  function startRun(payload: WorkbookRunRequest) {
-    if (isBusy || !payload.selected.length) return;
+  async function startRun(payload: WorkbookRunRequest, confirmingZendesk = false) {
+    if (isBusy || browserAccountCheckInFlight.current || !payload.selected.length) return;
     const targetCases = effectiveCases.filter((item) => payload.selected.includes(item.id));
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
     );
+    if (!environmentId && targetUsesEnvironmentVars) {
+      setRunSetupError("Select a project environment before running cases that use environment variables such as {{BASE_URL}}.");
+      return;
+    }
+    browserAccountCheckInFlight.current = true;
+    setCheckingBrowserAccounts(true);
+    setError("");
+    setAccountSetupError("");
+    let authReq: WorkbookAuthRequirements;
+    let hasZendeskAccount: boolean;
+    try {
+      const { missing, zendesk, zendeskAccount, hasZendeskAccount: signedIn } = await qaRequest<{
+        missing: BrowserAccountProvider[];
+        zendesk: WorkbookAuthRequirements;
+        zendeskAccount: SignedInZendeskAccount | null;
+        hasZendeskAccount: boolean;
+      }>(path, {
+        action: "check_browser_accounts",
+        selected: payload.selected,
+        ...(environmentId ? { environmentId } : {}),
+      });
+      if (zendesk.requiresZendeskAccountLogin && !environmentId) setZendeskAccountSession(zendeskAccount);
+      if (missing.length) {
+        setPendingAccountModalOpen(false);
+        setPendingRunPayload(null);
+        setPendingBrowserRun({ payload, missing });
+        return;
+      }
+      authReq = zendesk;
+      hasZendeskAccount = signedIn;
+    } catch (cause) {
+      const details = cause instanceof Error ? cause.message : "Unable to check the required sign-ins.";
+      if (confirmingZendesk) setAccountSetupError(details);
+      else setRunSetupError(details);
+      return;
+    } finally {
+      browserAccountCheckInFlight.current = false;
+      setCheckingBrowserAccounts(false);
+    }
     if (environmentId) {
       void executeRunDirect(payload);
       return;
     }
-    if (targetUsesEnvironmentVars) {
-      setError("Select a project environment before running cases that use environment variables (such as {{BASE_URL}}).");
+    const prompts = resolveMissingAuthPrompts(authReq, {
+      hasOAuthConnection: Boolean(manualOAuthKey.trim() || (connectedOAuth
+        && (!authReq.zendeskSubdomain || connectedOAuth.subdomain === authReq.zendeskSubdomain))),
+      hasAccountSession: hasZendeskAccount,
+    });
+    if (confirmingZendesk && prompts.needsAccountLogin) {
+      setAccountSetupError("Workbench could not verify a saved session for this site. Sign in again from this popup and wait for Workbench to confirm the connection.");
       return;
     }
-    const authReq = detectCaseListAuthRequirements(targetCases.map((item) => item.content));
-    // Prevent double login across OAuth and Zendesk Account Sign-In
-    const prompts = resolveMissingAuthPrompts(authReq, {
-      hasOAuthConnection: Boolean(connectedOAuth || manualOAuthKey.trim()),
-      hasAccountSession: Boolean(zendeskAccountSession),
-    });
     if (prompts.needsAccountLogin || prompts.needsOAuth) {
       setPendingRunPayload({
         ...payload,
@@ -1382,12 +1476,47 @@ export function QaCaseLibrary({
         requiresOAuth: prompts.needsOAuth,
         requiresAccountLogin: prompts.needsAccountLogin,
         apiCallSignals: authReq.apiCallSignals,
-        apiSubdomain: authReq.zendeskApiSubdomain ?? authReq.zendeskSubdomain,
+        apiSubdomain: authReq.zendeskStaffSubdomain ?? authReq.zendeskApiSubdomain ?? authReq.zendeskSubdomain,
       });
       setPendingAccountModalOpen(prompts.needsAccountLogin);
       return;
     }
-    void executeRunDirect(payload);
+    setPendingAccountModalOpen(false);
+    setPendingRunPayload(null);
+    const verifiedSite = authReq.zendeskStaffSubdomain ?? authReq.zendeskApiSubdomain;
+    const savedBrowserOnly = verifiedSite && hasZendeskAccount && !authReq.requiresStrictOAuthToken;
+    void executeRunDirect(payload, savedBrowserOnly ? {
+      zendeskSubdomain: verifiedSite,
+      ...(connectedOAuth && connectedOAuth.subdomain !== verifiedSite ? { oauthSessionId: "" } : {}),
+    } : undefined);
+  }
+
+  async function reviewOrRunBulk() {
+    const targets = hasRunSelection ? selectedCases : ready.length > 0 ? ready : visibleActive;
+    const missing = targets.filter(item => prepared[item.id]?.version !== item.current_version && !item.content.skipReason?.trim());
+    const runReady: WorkbookRunRequest = {
+      selected: targets.map(item => item.id),
+      label: `${hasRunSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
+      initiator: hasRunSelection ? "selected" : "all",
+    };
+    if (missing.length) {
+      const preparation = await submit({ action: "prepare", selected: runReady.selected }, "", { run: runReady });
+      if (preparation?.length && preparation.every(item => item.status === "READY" || item.status === "SKIPPED")) {
+        const checked = Object.fromEntries(preparation.map(item => [item.id, item]));
+        const selected = partitionSelectionForExecution(targets, checked).runnable.map(item => item.id);
+        if (selected.length) void startRun({ ...runReady, selected, label: `Ready cases (${selected.length})` });
+      }
+      return;
+    }
+    const reviewIds = targets.filter(item => {
+      const status = prepFor(item)?.status;
+      return status && status !== "READY" && status !== "SKIPPED";
+    }).map(item => item.id);
+    if (reviewIds.length) {
+      setPreparationReview({ ids: reviewIds, runReady });
+      return;
+    }
+    if (bulkRunIds.length) void startRun({ ...runReady, selected: bulkRunIds });
   }
 
   const handleSubmitTwoFactorCode = useCallback(
@@ -1827,6 +1956,21 @@ export function QaCaseLibrary({
                   Prepare
                 </Button>
 
+                {(hasRunSelection ? selectedPartition : activePartition).excluded.some(({ item }) => {
+                  const status = prepFor(item)?.status;
+                  return status && status !== "READY" && status !== "SKIPPED";
+                }) && (
+                  <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => {
+                    const ids = (hasRunSelection ? selectedCases : active).filter(item => {
+                      const status = prepFor(item)?.status;
+                      return status && status !== "READY" && status !== "SKIPPED";
+                    }).map(item => item.id);
+                    if (ids.length) setPreparationReview({ ids });
+                  }}>
+                    Review setup
+                  </Button>
+                )}
+
                 {/* Secondary: Add */}
                 <Button
                   type="button"
@@ -1843,17 +1987,8 @@ export function QaCaseLibrary({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isBusy || !bulkRunIds.length}
-                  title={hasRunSelection && !bulkRunIds.length
-                    ? "No selected cases are ready to run."
-                    : undefined}
-                  onClick={() =>
-                    startRun({
-                      selected: bulkRunIds,
-                      label: `${hasRunSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
-                      initiator: hasRunSelection ? "selected" : "all",
-                    })
-                  }
+                  disabled={isBusy || (!bulkRunIds.length && !(hasRunSelection ? selectedCases : visibleActive).length)}
+                  onClick={reviewOrRunBulk}
                 >
                   {isBulkRunning ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -1862,7 +1997,7 @@ export function QaCaseLibrary({
                   )}
                   {isBulkRunning
                     ? "Running…"
-                    : `Run ${hasRunSelection ? "selected" : "all"} (${bulkRunIds.length})`}
+                    : bulkRunIds.length ? `Run ${hasRunSelection ? "selected" : "all"} (${bulkRunIds.length})` : "Check run setup"}
                 </Button>
               </div>
             </div>
@@ -2125,16 +2260,9 @@ export function QaCaseLibrary({
             <Button
               type="button"
               size="sm"
-              disabled={isBusy || !selectedReady.length}
+              disabled={isBusy}
               className="h-7 px-2.5 text-xs"
-              title={!selectedReady.length ? "No selected cases are ready to run." : undefined}
-              onClick={() =>
-                startRun({
-                  selected: selectedReady,
-                  label: `Selected cases (${selectedReady.length})`,
-                  initiator: "selected",
-                })
-              }
+              onClick={reviewOrRunBulk}
             >
               {isBulkRunning ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -2771,6 +2899,33 @@ export function QaCaseLibrary({
         </Dialog>
       )}
 
+      {preparationReview && (
+        <BrowserPreparationQuestions
+          open={editor === null}
+          cases={active}
+          reviewIds={preparationReview.ids}
+          preparation={prepared}
+          endpoint={path}
+          onClose={() => setPreparationReview(null)}
+          onEdit={canEdit ? setEditor : undefined}
+          readyWithoutReview={preparationReview.runReady ? partitionSelectionForExecution(
+            active.filter(item => preparationReview.runReady?.selected.includes(item.id)
+              && !preparationReview.ids.includes(item.id) && prepFor(item)?.status === "READY"),
+            prepared,
+          ).runnable.map(item => item.id) : []}
+          onRunReady={preparationReview.runReady ? ids => {
+            const payload = preparationReview.runReady;
+            const targets = active.filter(item => ids.includes(item.id) && prepFor(item)?.status === "READY");
+            const selected = partitionSelectionForExecution(targets, prepared).runnable.map(item => item.id);
+            setPreparationReview(null);
+            if (payload && selected.length) {
+              void startRun({ ...payload, selected, label: `Reviewed cases (${selected.length})` });
+            }
+          } : undefined}
+          onPrepare={prepareReviewCase}
+        />
+      )}
+
       {/* QA Allowed Origins removed from frontend display; backend & worker origin validation remains active */}
 
       {/* Edit / Create Test Case Modal (Wide Workspace Container) */}
@@ -2815,6 +2970,7 @@ export function QaCaseLibrary({
                     ...(editor === "new" ? {} : { id: editor.id, version: editor.current_version }),
                   },
                   "Test case saved.",
+                  preparationReview && editor !== "new" ? { editId: editor.id } : undefined,
                 )
               }
             />
@@ -3064,31 +3220,47 @@ export function QaCaseLibrary({
         onSave={handleSaveApiValidationFields}
       />
 
+      {pendingBrowserRun && <BrowserAccountRunDialog
+        providers={pendingBrowserRun.missing}
+        onClose={() => setPendingBrowserRun(null)}
+        onContinue={() => {
+          const { payload } = pendingBrowserRun;
+          setPendingBrowserRun(null);
+          void startRun(payload);
+        }}
+      />}
+
+      <Dialog open={runSetupError !== null} onOpenChange={open => { if (!open) setRunSetupError(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Complete run setup</DialogTitle>
+            <DialogDescription>{runSetupError}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" onClick={() => setRunSetupError(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <ZendeskAccountModal
         open={pendingRunPayload !== null && pendingAccountModalOpen}
         detectedSubdomain={pendingRunPayload?.apiSubdomain ?? null}
         accountSession={zendeskAccountSession}
         apiCallSignals={pendingRunPayload?.apiCallSignals ?? []}
-        onSessionChange={setZendeskAccountSession}
+        checking={checkingBrowserAccounts}
+        error={accountSetupError}
+        onSessionChange={session => {
+          setZendeskAccountSession(session);
+          setAccountSetupError("");
+        }}
         onCancel={() => {
           setPendingAccountModalOpen(false);
           setPendingRunPayload(null);
         }}
         onConfirm={() => {
           if (!pendingRunPayload) return;
-          setPendingAccountModalOpen(false);
-          // Once signed in to Zendesk Account, do NOT chain a second OAuth prompt unless
-          // a step strictly requires a raw {{ZENDESK_OAUTH_KEY}} placeholder.
           const next = pendingRunPayload;
-          setPendingRunPayload(null);
-          void executeRunDirect(
-            {
-              selected: next.selected,
-              label: next.label,
-              initiator: next.initiator,
-            },
-            { oauthKey: manualOAuthKey, oauthSessionId: connectedOAuth?.sessionId },
-          );
+          void startRun({ selected: next.selected, label: next.label, initiator: next.initiator }, true);
         }}
       />
 

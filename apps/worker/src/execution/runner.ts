@@ -17,7 +17,7 @@ import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJEC
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
-    browserAccountProviders, browserAccountStateVariable, isBrowserAccountSignInUrl,
+    browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
     requiresBrowserAccountSignIn, type BrowserAccountProvider,
 } from "./browser-account-session.js";
 import {
@@ -270,6 +270,7 @@ export function errorKind(error: unknown): string {
         || error instanceof SubmittedTicketLookupError
         || error instanceof ZendeskOAuthAccessError
         || error instanceof BrowserAccountSignInRequiredError
+        || error instanceof MessengerThreadMismatchError
     ) {
         return error.message;
     }
@@ -293,6 +294,9 @@ class BrowserAccountSignInRequiredError extends Error {
         const label = browserAccountProviders[provider].label;
         super(`${label} needs sign-in or verification. Reconnect ${label} in Connections and retry.`);
     }
+}
+class MessengerThreadMismatchError extends Error {
+    constructor() { super("Messenger did not open the requested conversation. Check the direct conversation URL and the saved Facebook account."); }
 }
 const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext>();
 
@@ -527,11 +531,15 @@ export async function executeAttempt(
         ({ context, page } = await openBrowserPage(browserAccountProvider ? browserAccountStorageState : subjectFill ? undefined : effectiveStorageState));
         const loginFlowDetected = caseInvolvesLogin(item);
         let handledLiveTwoFactorSignature: string | null = null;
+        let messengerThread: string | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
                 options.signal?.throwIfAborted();
+                if (messengerThread && action.type !== "navigate" && facebookMessengerThreadId(page.url()) !== messengerThread) {
+                    throw new MessengerThreadMismatchError();
+                }
                 if (action === ticketNavigation && submittedSubject) {
                     if (subjectFill) {
                         await context.close();
@@ -658,6 +666,12 @@ export async function executeAttempt(
                     isBrowserAccountSignInUrl(browserAccountProvider, page.url()) ||
                     (browserAccountProviderForUrl(page.url()) === browserAccountProvider && await page.locator('input[type="password"]').first().isVisible())
                 )) throw new BrowserAccountSignInRequiredError(browserAccountProvider);
+                if (action.type === "navigate") {
+                    messengerThread = facebookMessengerThreadId(action.url);
+                    if (messengerThread && facebookMessengerThreadId(page.url()) !== messengerThread) {
+                        throw new MessengerThreadMismatchError();
+                    }
+                }
                 if (action.type === "navigate" && isZendeskApiUrl(action.url)) {
                     const preText = await page.locator("pre").first().textContent({ timeout: 2000 }).catch(() => null);
                     if (preText) {

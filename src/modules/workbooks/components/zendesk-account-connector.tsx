@@ -30,6 +30,7 @@ export interface ZendeskAccountConnectorProps {
   detectedSubdomain: string | null;
   accountSession: SignedInZendeskAccount | null;
   disabled?: boolean;
+  lockSite?: boolean;
   onSessionChange: (session: SignedInZendeskAccount | null) => void;
 }
 
@@ -38,6 +39,7 @@ export function ZendeskAccountConnector({
   detectedSubdomain,
   accountSession,
   disabled = false,
+  lockSite = false,
   onSessionChange,
 }: ZendeskAccountConnectorProps) {
   const [subdomainInput, setSubdomainInput] = React.useState(
@@ -123,7 +125,7 @@ export function ZendeskAccountConnector({
             <span>Signed in to {accountSession.subdomain}.zendesk.com</span>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="emerald">Ready for API calls</Badge>
+            <Badge variant="emerald">Session saved</Badge>
             <Button
               type="button"
               variant="outline"
@@ -145,8 +147,7 @@ export function ZendeskAccountConnector({
           <UserCheck className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
           <span>
             Signed in as <strong className="text-[var(--text-primary)]">{who}</strong>
-            {accountSession.role ? ` · Role: ${accountSession.role}` : ""}. Direct Zendesk API test
-            cases will use this account automatically (no OAuth needed).
+            {accountSession.role ? ` · Role: ${accountSession.role}` : ""}.
           </span>
         </div>
       </div>
@@ -175,6 +176,7 @@ export function ZendeskAccountConnector({
                 if (error) setError(null);
               }}
               disabled={disabled || isSigningIn}
+              readOnly={lockSite}
               className="min-w-0 flex-1 rounded-r-none font-mono text-sm"
             />
             <span className="inline-flex h-9 shrink-0 items-center rounded-r-md border border-l-0 border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2.5 text-xs text-[var(--text-muted)]">

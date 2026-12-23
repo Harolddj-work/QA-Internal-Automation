@@ -114,6 +114,8 @@ function humanizeTechnicalPhrase(raw: string): string {
     return "The browser closed unexpectedly while running this test.";
   }
   if (/Ambiguous locator/i.test(text)) {
+    const assertion = text.match(/Assertion\s+(\d+)\b/i);
+    if (assertion) return `Check ${assertion[1]} matched more than one element.`;
     return "Multiple matching elements were found on the page, so the runner could not tell which one to interact with.";
   }
   if (/Observed result did not match/i.test(text)) {

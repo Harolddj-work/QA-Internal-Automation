@@ -3,6 +3,7 @@ import { normalizePlannerOutput, planTestCase, PlannerOutputError } from "../ai/
 import { validatePlan } from "../validators/instruction.validator.js";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
+import { resolveBrowserAuthoring } from "../utils/browser-authoring.js";
 import { PlannerResultSchema } from "../types/conversion.types.js";
 import { mapTestCaseDeterministically } from "../utils/deterministic.mapper.js";
 import type { z } from "zod";
@@ -165,21 +166,25 @@ export async function convertPipelineData(
   let totalAiGeneratedAssertions = 0;
   let totalStepsRequiringClarification = 0;
 
-  for (const [index, testCase] of selectedCases.entries()) {
+  for (const [index, sourceCase] of selectedCases.entries()) {
+    const authored = resolveBrowserAuthoring(sourceCase);
+    const testCase = { ...sourceCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput };
     options?.signal?.throwIfAborted();
     onProgress?.(`Converting ${index + 1}/${selectedCases.length}: ${testCase.testCaseId}`);
+    // The workflow verifies this metadata against the imported row. The
+    // authored steps and execution channel are local to plan compilation.
     const base = {
       testCaseId: testCase.testCaseId,
       sourceSheet: testCase.sourceSheet,
       sourceRow: testCase.sourceRow,
-      channel: testCase.channel ?? null,
+      channel: sourceCase.channel ?? null,
       actorRole: testCase.actorRole ?? null,
       scenario: testCase.testScenario ?? null,
       preCondition: testCase.preCondition ?? null,
-      sourceTestSteps: testCase.testSteps ?? "",
+      sourceTestSteps: sourceCase.testSteps ?? "",
     };
 
-    if (!testCase.testSteps?.trim()) {
+    if (!testCase.testSteps?.trim() || authored.questions.length) {
       instructions.push(InstructionCaseSchema.parse({
         ...base,
         executionProfile: { mode: "browser", conversationTransport: null },
@@ -188,9 +193,11 @@ export async function convertPipelineData(
         assertions: [],
         verificationRequirements: [],
         unmappableSteps: [],
-        clarificationQuestions: ["Please provide the test steps for this test case."],
+        clarificationQuestions: authored.questions.length
+          ? authored.questions.map(question => question.prompt)
+          : ["Please provide the test steps for this test case."],
         requiredAdapters: [],
-        notes: ["Test Steps is empty; no AI request was made because there is no source action to interpret."],
+        notes: authored.questions.length ? [] : ["Test Steps is empty; no AI request was made because there is no source action to interpret."],
         defaultAssertionApplied: false,
       }));
       caseModes.push({
@@ -252,6 +259,7 @@ export async function convertPipelineData(
         const scopedInput = {
           ...plannerInput,
           testSteps: deterministic.unresolvedSteps.join("\n"),
+          ...(!needsAiForSteps ? { planningScope: "expectedOutputOnly" as const } : {}),
           // If the expected output was already mapped by rules, do not spend a
           // second interpretation pass on it or invite duplicate assertions.
           expectedOutput: needsAiForExpectedOutput ? plannerInput.expectedOutput : null,
@@ -260,6 +268,10 @@ export async function convertPipelineData(
         totalAiCalls += 1;
         aiAssistedExpectedOutput = needsAiForExpectedOutput;
         const aiPlan = await (plannerOverride ? plannerOverride(scopedInput) : planTestCase(scopedInput, options?.signal));
+        const aiQuestions = needsAiForSteps ? aiPlan.clarificationQuestions : aiPlan.clarificationQuestions.filter(question =>
+          !/\b(?:test steps|source steps)\b[^.!?]*?\b(?:empty|blank|missing|not (?:provided|supplied))\b/i.test(question),
+        );
+        const aiUnmappableSteps = needsAiForSteps ? aiPlan.unmappableSteps : [];
         const aiActions: Record<string, unknown>[] = assertAiActionsTraceable(aiPlan.actions, deterministic.unresolvedSteps, testCase.testCaseId)
           .map((action) => ({ ...(action as unknown as Record<string, unknown>), mappingSource: "AI" as const }));
         const combinedActions: Record<string, unknown>[] = [
@@ -296,7 +308,7 @@ export async function convertPipelineData(
             representedSteps.add(normalizedSourceStep(sourceStep));
           }
         }
-        const alreadyUnmapped = new Set(aiPlan.unmappableSteps.map((item) => item.step.trim().toLocaleLowerCase()));
+        const alreadyUnmapped = new Set(aiUnmappableSteps.map((item) => item.step.trim().toLocaleLowerCase()));
         const traceabilityIssues = deterministic.unresolvedSteps
           .filter((step) => !representedSteps.has(step.trim().toLocaleLowerCase()) && !alreadyUnmapped.has(step.trim().toLocaleLowerCase()))
           .map((step) => ({
@@ -308,10 +320,10 @@ export async function convertPipelineData(
           actions: combinedActions,
           assertions: combinedAssertions,
           verificationRequirements: aiPlan.verificationRequirements,
-          unmappableSteps: [...plan.unmappableSteps, ...aiPlan.unmappableSteps, ...traceabilityIssues],
+          unmappableSteps: [...plan.unmappableSteps, ...aiUnmappableSteps, ...traceabilityIssues],
           clarificationQuestions: [
             ...plan.clarificationQuestions,
-            ...aiPlan.clarificationQuestions,
+            ...aiQuestions,
             ...traceabilityIssues.map((item) => `Please clarify how to automate this source step: ${item.step}`),
           ],
           notes: [...plan.notes, ...aiPlan.notes],

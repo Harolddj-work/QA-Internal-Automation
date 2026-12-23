@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
+import { resolveBrowserAuthoring, resolvePlainWidgetAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
 import {
   analyzeConversationCase,
@@ -47,6 +48,7 @@ export interface PrepareLibraryCasesOptions {
   policyHash?: string | undefined;
   environmentId?: string | undefined;
   enableAiAnalysis?: boolean | undefined;
+  deterministicOnly?: boolean | undefined;
 }
 
 interface AiAnalyzerModule {
@@ -89,6 +91,20 @@ function mapPreparationStatusToReadiness(status: CasePreparation["status"]): Aut
   }
 }
 
+function regressionSetupHints(steps: string, testData: string): string[] {
+  const hints: string[] = [];
+  if (/\b(?:send(?:s)? (?:a|an|the|new) (?:[^\r\n.]{0,45} )?email|opens? (?:their|the customer's) (?:email )?inbox)\b/i.test(steps)) {
+    if (!/^\s*recipient\s*:/im.test(testData) && !/\b[\w.+-]+@[\w.-]+\.\w{2,}\b/.test(`${steps}\n${testData}`)) hints.push("Add the exact test recipient address in Test Data.");
+    if (!/^\s*(?:email )?subject\s*:/im.test(testData)) hints.push("Add a test email subject so the inbox and Zendesk cases can find the same message.");
+    if (!/^\s*(?:email body|message text|body)\s*:/im.test(testData)) hints.push("Add the exact test email body, including any keywords the case depends on.");
+    if (!/https?:\/\/(?:mail\.google\.com|outlook\.[^/]+)\b/i.test(`${steps}\n${testData}`)) hints.push("Add the test webmail URL and state which account sends the message or checks the inbox.");
+  }
+  if (/\b(?:previous test|previous case|same ticket|ticket you created)\b/i.test(steps)) {
+    hints.push("Provide the existing ticket URL or say which case creates the ticket and how this case should find it.");
+  }
+  return hints;
+}
+
 /**
  * Prepares library test cases using the exact same conversion and validation
  * pipeline as Workbook Preview (`convertPipelineData` with worker `.env`
@@ -110,7 +126,8 @@ export async function prepareLibraryCases(
   const aiApiKey = process.env.OPENAI_API_KEY ?? (options?.enableAiAnalysis === true ? workerEnv.OPENAI_API_KEY : undefined);
   const aiModel = process.env.OPENAI_MODEL ?? (options?.enableAiAnalysis === true ? workerEnv.OPENAI_MODEL : undefined);
   const aiEnabled =
-    options?.enableAiAnalysis !== false
+    !options?.deterministicOnly
+    && options?.enableAiAnalysis !== false
     && aiMode !== "off"
     && Boolean(aiApiKey?.trim() && aiModel?.trim());
   const aiModule = aiEnabled ? await loadOptionalAiAnalyzer() : null;
@@ -152,10 +169,32 @@ export async function prepareLibraryCases(
       results.set(id, { id, version, status: "SKIPPED", reasons: [skipReason] });
       return [];
     }
+    if (/\b(?:after|wait)\s+(?:for\s+)?\d+\s+(?:(?:business|calendar)\s+)?(?:hours?|days?)\b/i.test(steps)
+      || /\bafter (?:the )?\d+[- ]hours?\b/i.test(steps)) {
+      results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
+        "This case depends on elapsed hours or days. Use a sandbox ticket that has already reached the required age and put its URL and the event or status to check in the case.",
+      ] });
+      return [];
+    }
+    if (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
+      || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`)) {
+      results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
+        "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
+      ] });
+      return [];
+    }
+    const authoring = resolveBrowserAuthoring({ channel: content.channel, testData, testSteps: steps, expectedOutput: expected });
+    if (authoring.questions.length) {
+      results.set(id, {
+        id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input",
+        reasons: authoring.questions.map(question => question.prompt), browserQuestions: authoring.questions,
+      });
+      return [];
+    }
     const missing = [
       ["Title", title],
       ["Test steps", steps],
-      ["Expected result", expected],
+      ["Expected result", authoring.expectedOutput || resolvePlainWidgetAuthoring({ channel: content.channel, testSteps: steps, testData, expectedOutput: expected })?.reply],
     ].flatMap(([label, value]) => (value?.trim() ? [] : [`${label} is missing.`]));
     if (missing.length) {
       results.set(id, { id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: missing });
@@ -394,16 +433,17 @@ export async function prepareLibraryCases(
       process.env[key] = value;
     };
 
-    applyIfUnset("CONVERSION_AI_MODE", workerEnv.CONVERSION_AI_MODE);
-    applyIfUnset("CONVERSION_BROWSER_MODE", workerEnv.CONVERSION_BROWSER_MODE);
-    applyIfUnset("OPENAI_API_KEY", workerEnv.OPENAI_API_KEY);
-    applyIfUnset("OPENAI_MODEL", workerEnv.OPENAI_MODEL);
-    applyIfUnset("QA_AI_MODEL_RATES_USD", workerEnv.QA_AI_MODEL_RATES_USD);
-    if (projectId) {
-      restoreKeys.push(["QA_USAGE_PROJECT_ID", process.env.QA_USAGE_PROJECT_ID]);
-      restoreKeys.push(["QA_USAGE_ACTIVITY", process.env.QA_USAGE_ACTIVITY]);
-      process.env.QA_USAGE_PROJECT_ID = projectId;
-      process.env.QA_USAGE_ACTIVITY = "Workbook preparation";
+    if (!options?.deterministicOnly) {
+      applyIfUnset("CONVERSION_AI_MODE", workerEnv.CONVERSION_AI_MODE);
+      applyIfUnset("OPENAI_API_KEY", workerEnv.OPENAI_API_KEY);
+      applyIfUnset("OPENAI_MODEL", workerEnv.OPENAI_MODEL);
+      applyIfUnset("QA_AI_MODEL_RATES_USD", workerEnv.QA_AI_MODEL_RATES_USD);
+      if (projectId) {
+        restoreKeys.push(["QA_USAGE_PROJECT_ID", process.env.QA_USAGE_PROJECT_ID]);
+        restoreKeys.push(["QA_USAGE_ACTIVITY", process.env.QA_USAGE_ACTIVITY]);
+        process.env.QA_USAGE_PROJECT_ID = projectId;
+        process.env.QA_USAGE_ACTIVITY = "Workbook preparation";
+      }
     }
 
     try {
@@ -414,9 +454,11 @@ export async function prepareLibraryCases(
         undefined,
         {
           browserMode: process.env.CONVERSION_BROWSER_MODE ?? workerEnv.CONVERSION_BROWSER_MODE,
+          ...(options?.deterministicOnly ? { deterministicOnly: true } : {}),
         },
       );
       const errors = new Map(report.errors.map((error) => [error.sourceRow, error.error]));
+      const inputsByRow = new Map(candidateCases.map(input => [input.sourceRow, input]));
       for (const instruction of instructions) {
         const item = rowToCase.get(instruction.sourceRow);
         if (!item) continue;
@@ -444,14 +486,21 @@ export async function prepareLibraryCases(
           }
         }
         const mappedReadiness = mapPreparationStatusToReadiness(status);
+        const source = inputsByRow.get(instruction.sourceRow);
+        const browserQuestions = source ? resolveBrowserAuthoring(source).questions : [];
         results.set(item.id, {
           id: item.id,
           version: item.current_version,
           status,
           ...(mappedReadiness ? { readiness: mappedReadiness } : {}),
-          reasons: [...new Set(why.length ? why : status === "READY" ? [] : instruction.notes)],
+          reasons: [...new Set([
+            ...(status === "READY" ? [] : regressionSetupHints(item.content.steps, item.content.testData)),
+            ...(status === "READY" ? [] : instruction.unmappableSteps.map(({ step, reason }) => `“${step}” — ${reason}`)),
+            ...(why.length ? why : status === "READY" ? [] : instruction.notes),
+          ])],
           actions: instruction.actions.map((action) => action.description),
           assertions: instruction.assertions.map((assertion) => assertion.description),
+          ...(browserQuestions.length ? { browserQuestions } : {}),
         });
       }
     } finally {

@@ -7,7 +7,11 @@ import { browserAccountProviders, type BrowserAccountProvider } from "../../../.
 
 type SessionStatus = { signedIn: boolean; available: boolean };
 
-export function BrowserAccountConnector({ provider, disabled }: { provider: BrowserAccountProvider; disabled?: boolean }) {
+export function BrowserAccountConnector({ provider, disabled, onStatusChange }: {
+  provider: BrowserAccountProvider;
+  disabled?: boolean;
+  onStatusChange?: (provider: BrowserAccountProvider, signedIn: boolean) => void;
+}) {
   const label = browserAccountProviders[provider].label;
   const endpoint = `/api/browser-account-session/${provider}`;
   const [session, setSession] = useState<SessionStatus | null>(null);
@@ -19,13 +23,15 @@ export function BrowserAccountConnector({ provider, disabled }: { provider: Brow
     fetch(endpoint, { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error(`Could not check ${label} sign-in.`);
-        setSession(await response.json() as SessionStatus);
+        const status = await response.json() as SessionStatus;
+        setSession(status);
+        onStatusChange?.(provider, status.signedIn);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(`Could not check ${label} sign-in. Reopen Connections to retry.`);
       });
     return () => controller.abort();
-  }, [endpoint, label]);
+  }, [endpoint, label, onStatusChange, provider]);
 
   async function update(method: "POST" | "DELETE") {
     setBusy(method);
@@ -35,6 +41,7 @@ export function BrowserAccountConnector({ provider, disabled }: { provider: Brow
       const result = await response.json() as SessionStatus & { error?: string };
       if (!response.ok) throw new Error(result.error ?? `Could not update ${label} sign-in.`);
       setSession(result);
+      onStatusChange?.(provider, result.signedIn);
     } catch (err) {
       setError(err instanceof Error ? err.message : `Could not update ${label} sign-in.`);
     } finally {
