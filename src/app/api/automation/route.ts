@@ -26,6 +26,7 @@ import {
 } from "@/modules/automation/services/automation-interactions";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
 import { materializeZendeskStorageStateFile } from "@/modules/workbooks/services/zendesk-account-session";
+import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
 import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { runWorkerCommand } from "@/modules/automation/services/worker-command";
 import { isExecutionRunCancelled, watchRunCancellation } from "@/modules/automation/services/run-cancellation";
@@ -513,12 +514,14 @@ export async function POST(
       auth.user.id,
       temporaryDirectory,
     );
+    const browserAccountEnv = await materializeBrowserAccountSessions(auth.user.id, temporaryDirectory);
     const workflowEnv = {
       ...envOverrides,
       QA_USAGE_PROJECT_ID: projectId,
       QA_USAGE_ACTIVITY: "Automation planning",
       QA_2FA_TIMEOUT_MS: String(TWO_FACTOR_TIMEOUT_MS),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
+      ...browserAccountEnv,
       ...(interactionId ? { QA_INTERACTION_DIR: interactionDir } : {}),
       ...(zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: zendeskOAuthKey } : {}),
     };

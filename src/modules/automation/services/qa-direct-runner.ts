@@ -11,6 +11,7 @@ import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { isExecutionRunCancelled, watchRunCancellation } from "./run-cancellation";
 import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
+import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
 import {
   getZendeskAccountSessionStatus,
   materializeZendeskStorageStateFile,
@@ -328,6 +329,7 @@ export async function executeQaRunDirectly(input: {
       input.userId,
       tempDir,
     );
+    const browserAccountEnv = await materializeBrowserAccountSessions(input.userId, tempDir);
     const accountStatus = await getZendeskAccountSessionStatus(input.userId);
     const resolvedZendeskSubdomain =
       input.zendeskSubdomain?.trim()
@@ -346,6 +348,7 @@ export async function executeQaRunDirectly(input: {
       ...(input.zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: input.zendeskOAuthKey } : {}),
       ...(resolvedZendeskSubdomain ? { QA_ZENDESK_SUBDOMAIN: resolvedZendeskSubdomain } : {}),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
+      ...browserAccountEnv,
     };
     const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;
 

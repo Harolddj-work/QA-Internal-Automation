@@ -4,7 +4,7 @@ import type { Page } from "playwright";
 import { ATTEMPT_NUMBERS, type AttemptNumber } from "../attempt-policy.js";
 import { classify, sourceKey, indexBySource, summarize, type AttemptResult, type StepStatus } from "../results.js";
 import { matches } from "../browser.js";
-import { preflight, type InstructionCase, type RunnerOptions } from "../runner.js";
+import { optionsFromEnv, preflight, type InstructionCase, type RunnerOptions } from "../runner.js";
 import {
     orderCasesBySubmissionDependency,
     substituteRuntimeTokensInCase,
@@ -47,6 +47,42 @@ test("correlates the submitted ticket by exact subject and reports its ID", asyn
 const options: RunnerOptions = { origins: new Set(["https://example.test"]), timeout: 1000, assertionTimeout: 500, headless: true, allowRepeat: true, captureText: false };
 const good: InstructionCase = { ...id, channel: "Web", actorRole: null, scenario: "Test", preCondition: "Fresh context", sourceTestSteps: "Navigate to https://example.test/", executionProfile: { mode: "browser", conversationTransport: null }, status: "READY", actions: [{ type: "navigate", url: "https://example.test/", description: "Navigate", sourceStep: "Navigate to https://example.test/", mappingSource: "DETERMINISTIC" }], assertions: [{ type: "url", expected: "https://example.test/", match: "exact", description: "URL", mappingSource: "DETERMINISTIC" }], verificationRequirements: [], unmappableSteps: [], clarificationQuestions: [], notes: [], defaultAssertionApplied: false, requiredAdapters: ["playwright"] };
 test("preflight accepts grounded browser plan", () => assert.equal(preflight(good, options), null));
+test("Instagram messaging requires its own saved session and approved origin", () => {
+    const origin = "https://www.instagram.com";
+    const url = `${origin}/demo.hub.page/`;
+    const dmCase: InstructionCase = {
+        ...good,
+        actions: [
+            { type: "navigate", url, description: "Open the profile", sourceStep: `1. Navigate to ${url}`, mappingSource: "DETERMINISTIC" },
+            { type: "click", locator: { strategy: "text", value: "Message", exact: true }, description: "Open the composer", sourceStep: '2. Click "Message"', mappingSource: "DETERMINISTIC" },
+        ],
+        assertions: [{ type: "url", expected: url, match: "exact", description: "Profile URL", mappingSource: "DETERMINISTIC" }],
+    };
+    const instagramOptions = { ...options, origins: new Set([origin]), storageState: "zendesk-state.json" };
+    assert.match(preflight(dmCase, instagramOptions) ?? "", /Sign in to Instagram in Connections/);
+    assert.equal(preflight(dmCase, { ...instagramOptions, browserAccountStorageStates: { instagram: "instagram-state.json" } }), null);
+    assert.match(preflight(dmCase, { ...options, browserAccountStorageStates: { instagram: "instagram-state.json" } }) ?? "", /unapproved navigation/);
+    assert.equal(preflight({ ...dmCase, actions: dmCase.actions.slice(0, 1) }, instagramOptions), null);
+});
+for (const [provider, label, url] of [
+    ["gmail", "Gmail", "https://mail.google.com/mail/u/0/#inbox"],
+    ["tiktok", "TikTok", "https://www.tiktok.com/messages"],
+    ["facebook", "Facebook", "https://www.facebook.com/messages/t/123"],
+    ["facebook", "Facebook", "https://www.messenger.com/t/123"],
+] as const) {
+    test(`${url} uses only its own browser account session`, () => {
+        const origin = new URL(url).origin;
+        const plan: InstructionCase = {
+            ...good,
+            actions: [{ type: "navigate", url, description: "Open inbox", sourceStep: `1. Navigate to ${url}`, mappingSource: "DETERMINISTIC" }],
+            assertions: [{ type: "url", expected: url, match: "exact", description: "Inbox URL", mappingSource: "DETERMINISTIC" }],
+        };
+        const unrelated = optionsFromEnv({ QA_ALLOWED_ORIGINS: origin, QA_ALLOW_REPEAT: "1", QA_INSTAGRAM_STORAGE_STATE: "instagram.json" });
+        assert.equal(preflight(plan, unrelated), `Sign in to ${label} in Connections before running this case.`);
+        const connected = optionsFromEnv({ QA_ALLOWED_ORIGINS: origin, QA_ALLOW_REPEAT: "1", [`QA_${provider.toUpperCase()}_STORAGE_STATE`]: `${provider}.json` });
+        assert.equal(preflight(plan, connected), null);
+    });
+}
 test("preflight allows zendesk_api adapter and external zendesk_api assertions for UAT-INT02-005 style cases", () => {
     const zendeskApiPlan: InstructionCase = {
         ...good,
