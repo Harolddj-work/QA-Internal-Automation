@@ -8,7 +8,6 @@ import {
   type ConversationTurnLogEntry,
 } from "../../../../apps/worker/src/excel-update/conversation-log.ts";
 import type { AttemptResult } from "../../../../apps/worker/src/execution/results.ts";
-import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import type {
   AutoFailureClassification,
   FailureClassificationOverrideRecord,
@@ -44,7 +43,9 @@ const LEGACY_SUMMARY_SHEET_NAME = "Failure Classification Summary";
 const EVIDENCE_SHEET_NAME = "Failure Evidence";
 const OVERRIDES_SHEET_NAME = "QA Verdict Overrides";
 const SKIPPED_WORKSHEET_NAMES = new Set([
-  SUMMARY_SHEET_NAME.toLowerCase(),
+  FAILURE_CLASSIFICATION_SHEET_NAME.toLowerCase(),
+  LEGACY_SUMMARY_SHEET_NAME.toLowerCase(),
+  AI_VALIDATION_SHEET_NAME.toLowerCase(),
   EVIDENCE_SHEET_NAME.toLowerCase(),
   OVERRIDES_SHEET_NAME.toLowerCase(),
   "conversation turn log",
@@ -595,11 +596,11 @@ export async function enrichWorkbookWithClassifications(
   ]);
   evHeader.font = { bold: true };
 
-  const failureCases = effectiveCases.filter((item) => isClassifiableFailureStatus(item.status));
-  if (failureCases.length === 0) {
+  const evidenceFailureCases = effectiveCases.filter((item) => isClassifiableFailureStatus(item.status));
+  if (evidenceFailureCases.length === 0) {
     evidenceSheet.addRow(["No eligible failures recorded in this run."]);
   } else {
-    for (const item of failureCases) {
+    for (const item of evidenceFailureCases) {
       const ev = item.failureEvidence;
       if (!ev) {
         evidenceSheet.addRow([

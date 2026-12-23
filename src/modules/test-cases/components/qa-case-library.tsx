@@ -1832,14 +1832,14 @@ export function QaCaseLibrary({
                   type="button"
                   size="sm"
                   disabled={isBusy || !bulkRunIds.length}
-                  title={hasSelection && !bulkRunIds.length
+                  title={hasRunSelection && !bulkRunIds.length
                     ? "No selected cases are ready to run."
                     : undefined}
                   onClick={() =>
                     startRun({
                       selected: bulkRunIds,
-                      label: `${hasSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
-                      initiator: hasSelection ? "selected" : "all",
+                      label: `${hasRunSelection ? "Selected cases" : "All ready cases"} (${bulkRunIds.length})`,
+                      initiator: hasRunSelection ? "selected" : "all",
                     })
                   }
                 >
@@ -1850,7 +1850,7 @@ export function QaCaseLibrary({
                   )}
                   {isBulkRunning
                     ? "Running…"
-                    : `Run ${hasSelection ? "selected" : "all"} (${bulkRunIds.length})`}
+                    : `Run ${hasRunSelection ? "selected" : "all"} (${bulkRunIds.length})`}
                 </Button>
               </div>
             </div>
@@ -2344,7 +2344,7 @@ export function QaCaseLibrary({
                         disabled: isBusy,
                         onSelect: () => {
                           setError("");
-                          setRetirement(hasSelection
+                          setRetirement(hasRunSelection
                             ? { ids: selectedActive, scope: "selected" }
                             : { ids: [item.id], scope: "single", caseKey: item.case_key });
                         },
