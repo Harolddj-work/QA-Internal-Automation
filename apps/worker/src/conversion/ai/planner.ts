@@ -711,7 +711,15 @@ export function normalizePlannerOutput(
   }
 }
 
-export async function planTestCase(input: PlannerInput, signal?: AbortSignal): Promise<PlannerResult> {
+export interface PlanTestCaseWithMetaResult {
+  result: PlannerResult;
+  source: "ai" | "cached";
+}
+
+export async function planTestCaseWithMeta(
+  input: PlannerInput,
+  signal?: AbortSignal,
+): Promise<PlanTestCaseWithMetaResult> {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not configured in apps/worker/.env");
@@ -741,7 +749,7 @@ export async function planTestCase(input: PlannerInput, signal?: AbortSignal): P
   if (cachedPlan !== null) {
     const validatedCached = PlannerResultSchema.safeParse(cachedPlan);
     if (validatedCached.success) {
-      return validatedCached.data;
+      return { result: validatedCached.data, source: "cached" };
     }
   }
 
@@ -803,8 +811,13 @@ export async function planTestCase(input: PlannerInput, signal?: AbortSignal): P
       payload: validated,
       env: process.env,
     });
-    return validated;
+    return { result: validated, source: "ai" };
   } catch (error) {
     throw new PlannerOutputError(`Normalized planner output failed schema validation for ${input.testCaseId}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
+}
+
+export async function planTestCase(input: PlannerInput, signal?: AbortSignal): Promise<PlannerResult> {
+  const { result } = await planTestCaseWithMeta(input, signal);
+  return result;
 }

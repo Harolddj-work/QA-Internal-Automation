@@ -25,7 +25,7 @@ import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conve
 import { hasNluExpectation } from "../../../../apps/worker/src/qa/nlu-validation.ts";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { credentialReviewMarker } from "../../../infrastructure/security/qa-credentials.ts";
-import type { CasePreparation, LibraryCase } from "../../reviews/services/qa-workflow.ts";
+import type { CasePreparation, CaseVerificationSource, LibraryCase } from "../../reviews/services/qa-workflow.ts";
 
 async function loadWorkerEnvDefaults(): Promise<Record<string, string>> {
   try {
@@ -278,6 +278,7 @@ export async function prepareLibraryCases(
           nluCaptureSourcesEnv,
           options?.projectPolicy,
         );
+        let loadedFromPersistentCache = false;
         const analysis = await getOrComputeCaseAnalysis({
           projectId: cacheProjectId,
           caseId: id,
@@ -342,6 +343,7 @@ export async function prepareLibraryCases(
               env: process.env,
             });
             if (persistedAnalysis && persistedAnalysis.mode === "hybrid") {
+              loadedFromPersistentCache = true;
               return {
                 ...persistedAnalysis,
                 ...(policyVersion ? { policyVersion } : {}),
@@ -425,12 +427,17 @@ export async function prepareLibraryCases(
             : item.content.draft
               ? ["Save the case as ready before running it."]
               : [];
+        const verificationSource: CaseVerificationSource =
+          analysis.mode === "hybrid"
+            ? (loadedFromPersistentCache || analysis.cacheHit === true ? "cached" : "ai")
+            : "deterministic";
         results.set(id, {
           id,
           version,
           status,
           readiness,
           analysis,
+          verificationSource,
           reasons,
           actions: ["Open the chat page", ...effectiveTurns.map((_, idx) => `Send the message for turn ${idx + 1}`)],
           assertions: effectiveTurns.map((turn, idx) => {
@@ -497,6 +504,7 @@ export async function prepareLibraryCases(
         },
       );
       const errors = new Map(report.errors.map((error) => [error.sourceRow, error.error]));
+      const modeByRow = new Map(report.aiUsage.cases.map((entry) => [entry.sourceRow, entry]));
       const inputsByRow = new Map(candidateCases.map(input => [input.sourceRow, input]));
       for (const instruction of instructions) {
         const item = rowToCase.get(instruction.sourceRow);
@@ -527,11 +535,15 @@ export async function prepareLibraryCases(
         const mappedReadiness = mapPreparationStatusToReadiness(status);
         const source = inputsByRow.get(instruction.sourceRow);
         const browserQuestions = source ? resolveBrowserAuthoring(source).questions : [];
+        const caseMode = modeByRow.get(instruction.sourceRow);
+        const verificationSource: CaseVerificationSource =
+          caseMode?.verificationSource ?? (caseMode?.planningMode === "AI_ASSISTED" ? "ai" : "deterministic");
         results.set(item.id, {
           id: item.id,
           version: item.current_version,
           status,
           ...(mappedReadiness ? { readiness: mappedReadiness } : {}),
+          verificationSource,
           reasons: [...new Set([
             ...(status === "READY" ? [] : regressionSetupHints(item.content.steps, item.content.testData)),
             ...(status === "READY" ? [] : instruction.unmappableSteps.map(({ step, reason }) => `“${step}” — ${reason}`)),

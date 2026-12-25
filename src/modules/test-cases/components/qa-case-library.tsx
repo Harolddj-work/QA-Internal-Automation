@@ -523,6 +523,26 @@ export function QaCaseLibrary({
   const [selectedSheetName, setSelectedSheetName] = useState<string>("");
   const [headerRowOverride, setHeaderRowOverride] = useState<number | undefined>(undefined);
   const [mappingOverride, setMappingOverride] = useState<ColumnMapping | undefined>(undefined);
+  const [prepVerificationSummary, setPrepVerificationSummary] = useState<{
+    deterministic: number;
+    ai: number;
+    cached: number;
+  } | null>(null);
+  const [pendingImportPreview, setPendingImportPreview] = useState<{
+    file: File;
+    sheetName?: string;
+    sourceFile: string;
+    sheetsProcessed: string[];
+    conversationConflicts: number;
+    credentialReviewCount: number;
+    diff: {
+      totalIncoming: number;
+      unchangedCount: number;
+      modifiedCount: number;
+      addedCount: number;
+    };
+    skipUnchanged: boolean;
+  } | null>(null);
 
   // Execution, Allowed Origins, and Zendesk OAuth state
   const [allowedOrigins, setAllowedOrigins] = useState(() => extractCaseOrigins(cases).join(", "));
@@ -1002,6 +1022,7 @@ export function QaCaseLibrary({
           conversationConflicts?: readonly unknown[];
           preparation?: CasePreparation[];
           importedCaseIds?: string[];
+          skippedUnchangedCount?: number;
         }>(path, !(body instanceof FormData) && body.action === "prepare" && environmentId
           ? { ...body, environmentId }
           : body);
@@ -1012,6 +1033,13 @@ export function QaCaseLibrary({
             ...current,
             ...Object.fromEntries(preparation.map((item) => [item.id, item])),
           }));
+          const summaryCounts = { deterministic: 0, ai: 0, cached: 0 };
+          for (const entry of preparation) {
+            if (entry.verificationSource === "ai") summaryCounts.ai += 1;
+            else if (entry.verificationSource === "cached") summaryCounts.cached += 1;
+            else summaryCounts.deterministic += 1;
+          }
+          setPrepVerificationSummary(summaryCounts);
           const passed = preparation.filter((item) => item.status === "READY").length;
           const skipped = preparation.filter((item) => item.status === "SKIPPED").length;
           const reviewIds = preparation.filter(item => item.status !== "READY" && item.status !== "SKIPPED").map(item => item.id);
@@ -1074,8 +1102,14 @@ export function QaCaseLibrary({
           const completeSheetNotice = response.completeSheet
             ? ` Imported "${response.completeSheet}" because it covers every case ID and fits the 500-case import limit.`
             : "";
+          const skippedUnchangedNotice =
+            (response.skippedUnchangedCount ?? 0) > 0
+              ? ` Skipped ${response.skippedUnchangedCount} unchanged ${response.skippedUnchangedCount === 1 ? "case" : "cases"} (preserved existing versions & AI prep).`
+              : "";
           setMessage(
-            `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote}.${separatedNote}${vaultNotice}${reviewNotice}${conflictNotice}${generatedNotice}${completeSheetNotice}`,
+            response.data === 0 && (response.skippedUnchangedCount ?? 0) > 0
+              ? `All ${response.skippedUnchangedCount} cases in ${response.sourceFile ?? "workbook"} matched existing project cases — nothing re-imported (0 AI tokens used).`
+              : `${response.data} ${response.data === 1 ? "case" : "cases"} loaded from ${response.sourceFile ?? "workbook"}${sheetsNote}.${skippedUnchangedNotice}${separatedNote}${vaultNotice}${reviewNotice}${conflictNotice}${generatedNotice}${completeSheetNotice}`,
           );
           if (response.sourceFile) {
             setFileFilter(response.sourceFile);
@@ -1098,6 +1132,11 @@ export function QaCaseLibrary({
                 ...current,
                 ...Object.fromEntries(preparation.filter(item => (current[item.id]?.version ?? 0) < item.version).map(item => [item.id, item])),
               }));
+              setPrepVerificationSummary({
+                deterministic: preparation.length,
+                ai: 0,
+                cached: 0,
+              });
               const reviewIds = preparation.filter(item => item.status !== "READY" && item.status !== "SKIPPED").map(item => item.id);
               if (reviewIds.length) setPreparationReview(current => current ?? { ids: reviewIds });
             }).catch(() => {
@@ -1132,15 +1171,69 @@ export function QaCaseLibrary({
   );
 
   const importWorkbookFile = useCallback(
-    async (file: File, sheetName?: string) => {
+    async (
+      file: File,
+      sheetName?: string,
+      options?: { skipPreview?: boolean; skipUnchanged?: boolean },
+    ) => {
+      if (!options?.skipPreview && cases.length > 0) {
+        setBusy(true);
+        setError("");
+        try {
+          const previewForm = new FormData();
+          previewForm.set("workbook", file);
+          previewForm.set("previewOnly", "1");
+          if (sheetName) previewForm.set("sheetName", sheetName);
+
+          const preview = await qaRequest<{
+            preview?: boolean;
+            sourceFile: string;
+            sheetsProcessed: string[];
+            conversationConflicts?: readonly unknown[];
+            credentialReviewCount?: number;
+            diff?: {
+              totalIncoming: number;
+              unchangedCount: number;
+              modifiedCount: number;
+              addedCount: number;
+            };
+          }>(path, previewForm);
+
+          if (
+            preview.diff
+            && (preview.diff.unchangedCount > 0 || preview.diff.modifiedCount > 0)
+          ) {
+            setPendingImportPreview({
+              file,
+              ...(sheetName ? { sheetName } : {}),
+              sourceFile: preview.sourceFile ?? file.name,
+              sheetsProcessed: preview.sheetsProcessed ?? [],
+              conversationConflicts: preview.conversationConflicts?.length ?? 0,
+              credentialReviewCount: preview.credentialReviewCount ?? 0,
+              diff: preview.diff,
+              skipUnchanged: preview.diff.unchangedCount > 0,
+            });
+            return;
+          }
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "Unable to preview workbook changes.");
+          return;
+        } finally {
+          setBusy(false);
+        }
+      }
+
       const formData = new FormData();
       formData.set("workbook", file);
       if (sheetName) {
         formData.set("sheetName", sheetName);
       }
+      if (options?.skipUnchanged) {
+        formData.set("skipUnchanged", "1");
+      }
       await submit(formData, "Workbook cases loaded.");
     },
-    [submit],
+    [cases.length, path, submit],
   );
 
   const handleWorkbookSelected = useCallback(
@@ -1282,6 +1375,17 @@ export function QaCaseLibrary({
         projectId,
       });
 
+      let completedSummary:
+        | {
+            runId: string;
+            projectId: string;
+            fileName: string | null;
+            passed: number;
+            failed: number;
+            review: number;
+            other: number;
+          }
+        | undefined;
       try {
         const response = await qaRequest<{ data: string; run?: InlineRunResult; status?: "CANCELLED" }>(path, {
           action: "run",
@@ -1310,6 +1414,15 @@ export function QaCaseLibrary({
             return { base: initialOutcomes, outcomes: next };
           });
           const c = run.counts;
+          completedSummary = {
+            runId: run.runId,
+            projectId,
+            fileName: payload.label,
+            passed: c.PASS ?? 0,
+            failed: (c.FAIL ?? 0) + (c.ERROR ?? 0) + (c.BLOCKED ?? 0),
+            review: (c.NEEDS_REVIEW ?? 0) + (c.FLAKY ?? 0),
+            other: c.SKIPPED ?? 0,
+          };
           setMessage(
             `Test run completed: ${c.PASS ?? 0} passed · ${c.FAIL ?? 0} failed${(c.NEEDS_REVIEW ?? 0) > 0 ? ` · ${c.NEEDS_REVIEW} needs review` : ""} · ${c.FLAKY ?? 0} flaky · ${(c.ERROR ?? 0) + (c.BLOCKED ?? 0)} error/blocked.`,
           );
@@ -1335,7 +1448,7 @@ export function QaCaseLibrary({
         setActiveInteractionId(null);
         setActiveProgress(null);
         setActiveTwoFactorChallenge(null);
-        finishActiveRun(interactionId);
+        finishActiveRun(interactionId, completedSummary);
       }
     },
     [path, projectId, allowedOrigins, environmentId, requiresEnvironment, manualOAuthKey, connectedOAuth, zendeskAccountSession, projectAuthRequirements, router, initialOutcomes, startActiveRun, finishActiveRun],
@@ -1850,10 +1963,55 @@ export function QaCaseLibrary({
       )}
 
       {/* Feedback Alerts */}
-      {message && (
-        <p role="status" className="text-sm font-medium text-[var(--status-pass-fg)]">
-          {message}
-        </p>
+      {(message || prepVerificationSummary) && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {message && (
+              <p className="text-xs font-medium text-[var(--status-pass-fg)]">
+                {message}
+              </p>
+            )}
+            {prepVerificationSummary && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {prepVerificationSummary.deterministic > 0 && (
+                  <Badge
+                    variant="muted"
+                    className="border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[10.5px] text-[var(--status-pass-fg)]"
+                    title="Validated deterministically using built-in rules — 0 OpenAI tokens used."
+                  >
+                    {prepVerificationSummary.deterministic} Deterministic · 0 AI tokens
+                  </Badge>
+                )}
+                {prepVerificationSummary.cached > 0 && (
+                  <Badge
+                    variant="muted"
+                    className="border-sky-500/35 bg-sky-500/10 text-[10.5px] text-sky-600 dark:text-sky-300"
+                    title="Reused previously verified AI preparation from cache — 0 OpenAI tokens used."
+                  >
+                    {prepVerificationSummary.cached} Cached · 0 AI tokens
+                  </Badge>
+                )}
+                {prepVerificationSummary.ai > 0 && (
+                  <Badge
+                    variant="gold"
+                    className="text-[10.5px]"
+                    title="Prepared using OpenAI for ambiguous or natural-language steps."
+                  >
+                    {prepVerificationSummary.ai} AI-verified
+                  </Badge>
+                )}
+              </div>
+            )}
+          </div>
+          {prepVerificationSummary && (
+            <Link
+              href={`/projects/${projectId}`}
+              className="shrink-0 text-xs font-medium text-[var(--link-accent)] hover:text-[var(--link-accent-hover)] hover:underline"
+            >
+              View Token Usage →
+            </Link>
+          )}
+        </div>
       )}
       {error && (
         <Alert variant="destructive">
@@ -2698,9 +2856,36 @@ export function QaCaseLibrary({
 
                   {/* Status: Case Readiness ONLY */}
                   <TableCell className="whitespace-nowrap align-middle">
-                    <Badge variant={prepBadge.variant} title={prepBadge.title}>
-                      {prepBadge.label}
-                    </Badge>
+                    <div className="flex flex-col items-start gap-0.5">
+                      <Badge variant={prepBadge.variant} title={prepBadge.title}>
+                        {prepBadge.label}
+                      </Badge>
+                      {(() => {
+                        const itemPrep = prepFor(item);
+                        if (itemPrep?.verificationSource === "ai") {
+                          return (
+                            <span className="text-[10px] font-medium text-[var(--gold-primary)]">
+                              AI-verified
+                            </span>
+                          );
+                        }
+                        if (itemPrep?.verificationSource === "cached") {
+                          return (
+                            <span className="text-[10px] font-medium text-sky-600 dark:text-sky-300">
+                              Cached · 0 tokens
+                            </span>
+                          );
+                        }
+                        if (itemPrep?.verificationSource === "deterministic") {
+                          return (
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              Rules · 0 tokens
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
                   </TableCell>
 
                   {/* Result: Latest Execution Outcome ONLY */}
@@ -3112,6 +3297,109 @@ export function QaCaseLibrary({
             >
               {busy ? "Deleting…" : "Delete Permanently"}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Pre-Upload Re-Import Diff Preview Dialog */}
+      <Dialog
+        open={pendingImportPreview !== null}
+        onOpenChange={(open) => {
+          if (!open && !busy) setPendingImportPreview(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Review Excel Re-upload Changes</DialogTitle>
+            <DialogDescription>
+              {pendingImportPreview
+                ? `Comparing ${pendingImportPreview.sourceFile} (${pendingImportPreview.diff.totalIncoming} ${pendingImportPreview.diff.totalIncoming === 1 ? "case" : "cases"}) against this project's existing library.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {pendingImportPreview && (
+            <div className="space-y-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant="muted"
+                  className="border-sky-500/35 bg-sky-500/10 text-xs tabular-nums text-sky-600 dark:text-sky-300"
+                >
+                  {pendingImportPreview.diff.unchangedCount} unchanged (cached)
+                </Badge>
+                <Badge variant="gold" className="text-xs tabular-nums">
+                  {pendingImportPreview.diff.modifiedCount} modified
+                </Badge>
+                <Badge
+                  variant="muted"
+                  className="border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-xs tabular-nums text-[var(--status-pass-fg)]"
+                >
+                  {pendingImportPreview.diff.addedCount} new
+                </Badge>
+              </div>
+
+              {pendingImportPreview.conversationConflicts > 0 && (
+                <p className="rounded-md border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/50 px-3 py-2 text-xs text-[var(--text-primary)]">
+                  {pendingImportPreview.conversationConflicts} structured chat{" "}
+                  {pendingImportPreview.conversationConflicts === 1 ? "case" : "cases"} will keep
+                  existing chat configuration pending review.
+                </p>
+              )}
+
+              {pendingImportPreview.diff.unchangedCount > 0 && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 p-3 text-xs">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-[var(--primary)]"
+                    checked={pendingImportPreview.skipUnchanged}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      setPendingImportPreview((current) =>
+                        current ? { ...current, skipUnchanged: checked } : null,
+                      );
+                    }}
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block font-semibold text-[var(--text-primary)]">
+                      Skip unchanged cases (recommended)
+                    </span>
+                    <span className="block text-[var(--text-secondary)]">
+                      Preserves existing case versions, chat setup, and AI preparations — 0 AI
+                      tokens spent on unchanged rows.
+                    </span>
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setPendingImportPreview(null)}
+            >
+              Cancel
+            </Button>
+            {pendingImportPreview && (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const pending = pendingImportPreview;
+                  setPendingImportPreview(null);
+                  void importWorkbookFile(pending.file, pending.sheetName, {
+                    skipPreview: true,
+                    skipUnchanged: pending.skipUnchanged,
+                  });
+                }}
+              >
+                {pendingImportPreview.skipUnchanged
+                  ? pendingImportPreview.diff.modifiedCount + pendingImportPreview.diff.addedCount === 0
+                    ? "Keep Existing (0 Changes)"
+                    : `Import Only Changes (${pendingImportPreview.diff.modifiedCount + pendingImportPreview.diff.addedCount})`
+                  : `Import All (${pendingImportPreview.diff.totalIncoming})`}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

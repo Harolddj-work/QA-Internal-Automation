@@ -78,7 +78,7 @@ import {
     type TargetEnvironmentMetadata,
 } from "./evidence.ts";
 import { writeWorkflowProgress } from "../workflow/progress.js";
-import { browserChatSetupRequired, type HandoverPlatformEvidence, type IntentAlignmentResult, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
+import { browserChatSetupRequired, qaOutcome, type HandoverPlatformEvidence, type IntentAlignmentResult, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
 import { formatTurnBehaviorSummary } from "../qa/behavior-validation.ts";
 import { formatTurnIntentAlignmentSummary, type IntentAlignmentEvaluator } from "../qa/intent-alignment.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -1254,6 +1254,18 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 completedTestCaseIds.push(testCaseId);
             }
         };
+        const liveCounts = () => {
+            let passedCases = 0;
+            let failedCases = 0;
+            let reviewCases = 0;
+            for (const entry of results) {
+                const outcome = qaOutcome(entry);
+                if (outcome === "PASS") passedCases += 1;
+                else if (outcome === "NEEDS_REVIEW" || outcome === "FLAKY") reviewCases += 1;
+                else if (outcome === "FAIL" || outcome === "ERROR" || outcome === "BLOCKED") failedCases += 1;
+            }
+            return { passedCases, failedCases, reviewCases };
+        };
 
         for (const [caseIdx, item] of orderedItems.entries()) {
             options.signal?.throwIfAborted();
@@ -1390,6 +1402,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         totalCases,
                         currentTestCaseId: item.testCaseId,
                         completedTestCaseIds: [...completedTestCaseIds],
+                        ...liveCounts(),
                         currentAttempt: n,
                         maxAttempts,
                         retrying: isRetry,
@@ -1422,6 +1435,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         totalCases,
                         currentTestCaseId: item.testCaseId,
                         completedTestCaseIds: [...completedTestCaseIds],
+                        ...liveCounts(),
                         currentAttempt: nextAttempt,
                         maxAttempts: MAX_ATTEMPTS,
                         retrying: true,
@@ -1470,6 +1484,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     totalCases,
                     currentTestCaseId: item.testCaseId,
                     completedTestCaseIds: [...completedTestCaseIds],
+                    ...liveCounts(),
                     currentAttempt: attempts.length,
                     maxAttempts: MAX_ATTEMPTS,
                     retrying: false,
@@ -1511,6 +1526,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     currentCaseIndex: caseNumber,
                     totalCases,
                     completedTestCaseIds: [...completedTestCaseIds],
+                    ...liveCounts(),
                     currentTestCaseId: item.testCaseId,
                 });
             }

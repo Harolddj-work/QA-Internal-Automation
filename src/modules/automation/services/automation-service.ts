@@ -246,6 +246,9 @@ export interface AutomationProgressSnapshot {
   totalCases?: number;
   currentTestCaseId?: string;
   completedTestCaseIds?: string[];
+  passedCases?: number;
+  failedCases?: number;
+  reviewCases?: number;
   currentAttempt?: number;
   maxAttempts?: number;
   retrying?: boolean;
@@ -317,6 +320,9 @@ export async function fetchAutomationChallenge(
             ),
           }
         : {}),
+      ...(typeof rawProgress.passedCases === "number" ? { passedCases: rawProgress.passedCases } : {}),
+      ...(typeof rawProgress.failedCases === "number" ? { failedCases: rawProgress.failedCases } : {}),
+      ...(typeof rawProgress.reviewCases === "number" ? { reviewCases: rawProgress.reviewCases } : {}),
       ...(typeof rawProgress.currentAttempt === "number" ? { currentAttempt: rawProgress.currentAttempt } : {}),
       ...(typeof rawProgress.maxAttempts === "number" ? { maxAttempts: rawProgress.maxAttempts } : {}),
       ...(typeof rawProgress.retrying === "boolean" ? { retrying: rawProgress.retrying } : {}),

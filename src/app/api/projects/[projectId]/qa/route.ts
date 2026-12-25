@@ -3,9 +3,11 @@ import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import { isRecord, parseApiValidationConfig, parseCaseContent, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
 import {
+  diffExcelImportAgainstExisting,
   findCompleteImportSheet,
   prepareCaseWorkbookFromExcel,
   resolveExcelImportConflicts,
+  type ExcelImportDiffSummary,
   type PreparedWorkbookImport,
 } from "@/modules/test-cases/services/qa-case-import";
 import {
@@ -41,11 +43,22 @@ const privateHeaders = { "Cache-Control": "private, no-store" };
 const MAX_CASES_PER_IMPORT = 500;
 const problem = (error: string, status = 400) => Response.json({ error }, { status, headers: privateHeaders });
 
-async function readImport(request: Request): Promise<PreparedWorkbookImport & { fileName: string; completeSheet?: string }> {
+async function readImport(
+  request: Request,
+): Promise<
+  PreparedWorkbookImport & {
+    fileName: string;
+    completeSheet?: string;
+    previewOnly: boolean;
+    skipUnchanged: boolean;
+  }
+> {
   const form = await request.formData();
   const file = form.get("workbook");
   const rawSheetName = form.get("sheetName");
   const sheetName = typeof rawSheetName === "string" ? rawSheetName.trim() : undefined;
+  const previewOnly = form.get("previewOnly") === "1" || form.get("previewOnly") === "true";
+  const skipUnchanged = form.get("skipUnchanged") === "1" || form.get("skipUnchanged") === "true";
 
   if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".xlsx") || file.size < 1 || file.size > 10 * 1024 * 1024) {
     throw new Error("Choose a nonempty .xlsx workbook up to 10 MiB.");
@@ -72,11 +85,15 @@ async function readImport(request: Request): Promise<PreparedWorkbookImport & { 
       cases: result.cases.filter((item) => item.content.sourceSheet === completeSheet),
       sheetsProcessed: [completeSheet],
       completeSheet,
+      previewOnly,
+      skipUnchanged,
     };
   }
   return {
     fileName: file.name,
     ...result,
+    previewOnly,
+    skipUnchanged,
   };
 }
 
@@ -104,6 +121,8 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       completeSheet?: string;
       otherFilesDetected: string[];
       conversationConflicts: Array<{ key: string; resolution: string; reason: string }>;
+      skippedUnchangedCount?: number;
+      diff?: ExcelImportDiffSummary;
     } | null = null;
     let importedCaseKeys: string[] = [];
     let runOptions: {
@@ -125,16 +144,65 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         .eq("project_id", projectId);
       if (existingError) return problem("Unable to check existing cases before import.", 500);
 
+      const existingCases = (existingData ?? []) as LibraryCase[];
       const resolved = resolveExcelImportConflicts(
         parsed.cases,
-        (existingData ?? []) as LibraryCase[],
+        existingCases,
         parsed.fileName,
       );
+      const importDiff = diffExcelImportAgainstExisting(resolved.cases, existingCases);
       credentialReviewCount = resolved.cases.filter((item) => item.needsCredentialReview).length;
 
+      if (parsed.previewOnly) {
+        return Response.json(
+          {
+            preview: true,
+            sourceFile: parsed.fileName,
+            sheetsProcessed: parsed.sheetsProcessed,
+            separatedCount: resolved.separatedCount,
+            generatedIdentityCount: resolved.cases.filter((item) => item.generatedIdentity).length,
+            credentialReviewCount,
+            ...(parsed.completeSheet ? { completeSheet: parsed.completeSheet } : {}),
+            otherFilesDetected: resolved.otherFilesDetected,
+            conversationConflicts: resolved.conversationConflicts,
+            diff: importDiff,
+          },
+          { headers: privateHeaders },
+        );
+      }
+
+      const unchangedKeySet = parsed.skipUnchanged
+        ? new Set(importDiff.unchangedKeys.map((key) => key.trim().toLowerCase()))
+        : new Set<string>();
+      const casesToImport = parsed.skipUnchanged
+        ? resolved.cases.filter((item) => !unchangedKeySet.has(item.key.trim().toLowerCase()))
+        : resolved.cases;
+      const skippedUnchangedCount = resolved.cases.length - casesToImport.length;
+
+      if (casesToImport.length === 0) {
+        return Response.json(
+          {
+            data: 0,
+            credentialReviewCount: 0,
+            importedCaseIds: [],
+            sourceFile: parsed.fileName,
+            sheetsProcessed: parsed.sheetsProcessed,
+            separatedCount: resolved.separatedCount,
+            generatedIdentityCount: 0,
+            ...(parsed.completeSheet ? { completeSheet: parsed.completeSheet } : {}),
+            otherFilesDetected: resolved.otherFilesDetected,
+            conversationConflicts: resolved.conversationConflicts,
+            skippedUnchangedCount,
+            diff: importDiff,
+          },
+          { headers: privateHeaders },
+        );
+      }
+
+      credentialReviewCount = casesToImport.filter((item) => item.needsCredentialReview).length;
       const allExtracted: ExtractedCredential[] = [];
       const tokensByKey = new Map<string, string[]>();
-      for (const item of resolved.cases) {
+      for (const item of casesToImport) {
         const creds = item.extractedCredentials ?? [];
         if (creds.length > 0) {
           allExtracted.push(...creds);
@@ -152,16 +220,18 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         importedCredentialTokensByKey = tokensByKey;
       }
 
-      args.imported = resolved.cases.map(({ key, content }) => ({ key, content }));
-      importedCaseKeys = [...new Set(resolved.cases.map(({ key }) => key))];
+      args.imported = casesToImport.map(({ key, content }) => ({ key, content }));
+      importedCaseKeys = [...new Set(casesToImport.map(({ key }) => key))];
       importSummary = {
         sourceFile: parsed.fileName,
         sheetsProcessed: parsed.sheetsProcessed,
         separatedCount: resolved.separatedCount,
-        generatedIdentityCount: resolved.cases.filter((item) => item.generatedIdentity).length,
+        generatedIdentityCount: casesToImport.filter((item) => item.generatedIdentity).length,
         ...(parsed.completeSheet ? { completeSheet: parsed.completeSheet } : {}),
         otherFilesDetected: resolved.otherFilesDetected,
         conversationConflicts: resolved.conversationConflicts,
+        ...(skippedUnchangedCount > 0 ? { skippedUnchangedCount } : {}),
+        diff: importDiff,
       };
     } else {
       const body: unknown = await request.json();
