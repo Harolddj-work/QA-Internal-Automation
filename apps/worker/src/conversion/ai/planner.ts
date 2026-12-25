@@ -1,6 +1,10 @@
 import OpenAI from "openai";
-import { createUsageRecorder } from "./usage.js";
-import { LocatorSchema, PlannerResultSchema, type MappingSource, type PlannerResult } from "../types/conversion.types.js";
+import { createJsonChatCompletion } from "./model-params.ts";
+import { computeAiCacheKey, readAiPlanCache, writeAiPlanCache } from "./plan-cache.ts";
+import { createUsageRecorder } from "./usage.ts";
+import { LocatorSchema, PlannerResultSchema, type MappingSource, type PlannerResult } from "../types/conversion.types.ts";
+
+export const PLANNER_PROMPT_VERSION = "planner.v2";
 
 const SYSTEM_PROMPT = `You are a senior QA automation architect. Convert one supplied test case into a deterministic, source-traceable execution plan for a separate QA worker. Return one JSON object only.
 
@@ -713,16 +717,50 @@ export async function planTestCase(input: PlannerInput, signal?: AbortSignal): P
   if (!apiKey) throw new Error("OPENAI_API_KEY is not configured in apps/worker/.env");
   if (!model) throw new Error("OPENAI_MODEL is not configured in apps/worker/.env");
 
+  const projectId = process.env.QA_USAGE_PROJECT_ID?.trim() || null;
+  const cacheKey = computeAiCacheKey({
+    kind: "planner",
+    promptVersion: PLANNER_PROMPT_VERSION,
+    model: model.trim(),
+    projectId: projectId ?? "__global__",
+    channel: input.channel ?? null,
+    actorRole: input.actorRole ?? null,
+    scenario: input.scenario ?? null,
+    preCondition: input.preCondition ?? null,
+    testData: input.testData ?? null,
+    testSteps: input.testSteps,
+    expectedOutput: input.expectedOutput ?? null,
+    planningScope: input.planningScope ?? null,
+  });
+
+  const cachedPlan = await readAiPlanCache<unknown>({
+    cacheKey,
+    kind: "planner",
+    env: process.env,
+  });
+  if (cachedPlan !== null) {
+    const validatedCached = PlannerResultSchema.safeParse(cachedPlan);
+    if (validatedCached.success) {
+      return validatedCached.data;
+    }
+  }
+
   const client = new OpenAI({ apiKey });
-  const recordUsage = createUsageRecorder();
-  const response = await client.chat.completions.create({
-    model,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: JSON.stringify(input) },
-    ],
-  }, signal ? { signal } : undefined);
+  const recordUsage = createUsageRecorder({ env: process.env });
+  const response = await createJsonChatCompletion(
+    client,
+    {
+      model,
+      maxCompletionTokens: 4000,
+      defaultReasoningEffort: "low",
+      env: process.env,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: JSON.stringify(input) },
+      ],
+    },
+    signal ? { signal } : undefined,
+  );
   await recordUsage(response);
   const content = response.choices[0]?.message.content;
   if (!content) throw new PlannerOutputError(`AI returned an empty response for ${input.testCaseId}`);
@@ -755,7 +793,17 @@ export async function planTestCase(input: PlannerInput, signal?: AbortSignal): P
   for (const action of mutableResult.actions as JsonRecord[]) action.mappingSource = "AI";
   for (const assertion of mutableResult.assertions as JsonRecord[]) assertion.mappingSource = "AI";
   try {
-    return PlannerResultSchema.parse(mutableResult);
+    const validated = PlannerResultSchema.parse(mutableResult);
+    await writeAiPlanCache({
+      cacheKey,
+      kind: "planner",
+      projectId,
+      model: model.trim(),
+      promptVersion: PLANNER_PROMPT_VERSION,
+      payload: validated,
+      env: process.env,
+    });
+    return validated;
   } catch (error) {
     throw new PlannerOutputError(`Normalized planner output failed schema validation for ${input.testCaseId}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }

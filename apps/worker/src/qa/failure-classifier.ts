@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type { ChatCompletion } from "openai/resources/chat/completions";
+import { createJsonChatCompletion } from "../conversion/ai/model-params.ts";
 import { createUsageRecorder } from "../conversion/ai/usage.ts";
 import { redactEvidenceValue } from "../execution/evidence.ts";
 import type {
@@ -933,7 +934,7 @@ function createSafeUsageRecorder(
     let defaultRecorder: ((response: ChatCompletion) => Promise<void>) | undefined;
     if (env.QA_USAGE_ACTIVITY === "Automation planning") {
         try {
-            defaultRecorder = createUsageRecorder();
+            defaultRecorder = createUsageRecorder({ env });
         } catch {
             defaultRecorder = undefined;
         }
@@ -1122,9 +1123,11 @@ export async function classifyCaseFailure(
         });
         aiClient = {
             completeJson: async (systemPrompt, userPayload) => {
-                const response = await client.chat.completions.create({
+                const response = await createJsonChatCompletion(client, {
                     model,
-                    response_format: { type: "json_object" },
+                    maxCompletionTokens: 1200,
+                    defaultReasoningEffort: "low",
+                    env,
                     messages: [
                         { role: "system", content: systemPrompt },
                         { role: "user", content: userPayload },

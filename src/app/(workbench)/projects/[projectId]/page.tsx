@@ -52,7 +52,7 @@ import {
 } from "@/modules/reviews/services/qa-workflow";
 import {
   evaluateTokenBudget,
-  readAiTokenBudgetConfig,
+  loadEffectiveAiTokenBudgetConfig,
   resolveProjectTokenThreshold,
 } from "@/modules/administration/services/ai-token-budget";
 
@@ -267,6 +267,7 @@ export default async function ProjectPage({
     seniorCandidates,
     events,
     membership,
+    budgetConfig,
   ] = await Promise.all([
     supabase
       .from("qa_reviews")
@@ -289,6 +290,7 @@ export default async function ProjectPage({
       : null,
     supabase.rpc("qa_project_review_events", { project: projectId }),
     supabase.rpc("qa_project_member", { project: projectId }),
+    loadEffectiveAiTokenBudgetConfig(supabase),
   ]);
 
   const workflowError = [
@@ -305,13 +307,15 @@ export default async function ProjectPage({
     (sum, row) => ({
       requests: sum.requests + Number(row.requests),
       tokens: sum.tokens + Number(row.total_tokens),
+      cachedInputTokens: sum.cachedInputTokens + Number(row.cached_input_tokens ?? 0),
+      reasoningTokens: sum.reasoningTokens + Number(row.reasoning_tokens ?? 0),
       cost:
         row.estimated_cost_usd === null
           ? sum.cost
           : (sum.cost ?? 0) + Number(row.estimated_cost_usd),
       unpriced: sum.unpriced + Number(row.unpriced_requests),
     }),
-    { requests: 0, tokens: 0, cost: null as number | null, unpriced: 0 },
+    { requests: 0, tokens: 0, cachedInputTokens: 0, reasoningTokens: 0, cost: null as number | null, unpriced: 0 },
   );
 
   return (
@@ -396,7 +400,6 @@ export default async function ProjectPage({
                 </AlertDescription>
               </Alert>
             ) : (() => {
-              const budgetConfig = readAiTokenBudgetConfig();
               const projectThreshold = resolveProjectTokenThreshold(projectId, budgetConfig);
               const projectBudget = evaluateTokenBudget(
                 totals.tokens,
@@ -506,6 +509,14 @@ export default async function ProjectPage({
                     </div>
                     <p className="text-[11px] text-[var(--text-muted)]">
                       Advisory only — reaching this threshold never blocks test runs.
+                      {totals.cachedInputTokens > 0 || totals.reasoningTokens > 0 ? (
+                        <span className="ml-1 tabular-nums">
+                          ({[
+                            totals.cachedInputTokens > 0 ? `${totals.cachedInputTokens.toLocaleString()} cached input` : null,
+                            totals.reasoningTokens > 0 ? `${totals.reasoningTokens.toLocaleString()} reasoning` : null,
+                          ].filter(Boolean).join(" · ")})
+                        </span>
+                      ) : null}
                     </p>
                   </div>
                   {usage.data?.length ? (

@@ -124,6 +124,90 @@ export function evaluateTokenBudget(
   };
 }
 
+export interface StoredAiTokenBudgetSettings {
+  overallTokenLimit?: number | null;
+  defaultProjectThreshold?: number | null;
+  projectThresholds?: Record<string, number> | null;
+}
+
+export function sanitizeProjectThresholds(
+  raw: unknown,
+): Record<string, number> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const result: Record<string, number> = {};
+  for (const [projectId, value] of Object.entries(raw as Record<string, unknown>)) {
+    const num = Number(value);
+    if (projectId.trim() && Number.isFinite(num) && num > 0) {
+      result[projectId.trim()] = Math.round(num);
+    }
+  }
+  return result;
+}
+
+export function mergeAiTokenBudgetConfig(
+  base: AiTokenBudgetConfig,
+  stored?: StoredAiTokenBudgetSettings | null,
+): AiTokenBudgetConfig {
+  if (!stored) return base;
+  const overall =
+    stored.overallTokenLimit != null && Number.isFinite(Number(stored.overallTokenLimit)) && Number(stored.overallTokenLimit) > 0
+      ? Math.round(Number(stored.overallTokenLimit))
+      : base.overallTokenLimit;
+  const defaultProject =
+    stored.defaultProjectThreshold != null && Number.isFinite(Number(stored.defaultProjectThreshold)) && Number(stored.defaultProjectThreshold) > 0
+      ? Math.round(Number(stored.defaultProjectThreshold))
+      : base.defaultProjectThreshold;
+  const storedProjects = sanitizeProjectThresholds(stored.projectThresholds);
+  return {
+    overallTokenLimit: overall,
+    defaultProjectThreshold: defaultProject,
+    warningPercent: base.warningPercent,
+    projectThresholds: {
+      ...base.projectThresholds,
+      ...storedProjects,
+    },
+  };
+}
+
+interface BudgetSettingsReader {
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        maybeSingle: () => PromiseLike<{ data: Record<string, unknown> | null; error: { code?: string } | null }>;
+      };
+    };
+  };
+}
+
+/**
+ * Loads server-persisted advisory AI token thresholds merged over environment defaults.
+ * Gracefully falls back to environment defaults if the migration has not been applied yet.
+ */
+export async function loadEffectiveAiTokenBudgetConfig(
+  supabase: unknown,
+  env: Record<string, string | undefined> = process.env,
+): Promise<AiTokenBudgetConfig> {
+  const base = readAiTokenBudgetConfig(env);
+  try {
+    const client = supabase as BudgetSettingsReader;
+    const { data, error } = await client
+      .from("ai_token_budget_settings")
+      .select("overall_token_limit, default_project_threshold, project_thresholds")
+      .eq("id", "global")
+      .maybeSingle();
+    if (error || !data) return base;
+    return mergeAiTokenBudgetConfig(base, {
+      overallTokenLimit: data.overall_token_limit != null ? Number(data.overall_token_limit) : null,
+      defaultProjectThreshold: data.default_project_threshold != null ? Number(data.default_project_threshold) : null,
+      projectThresholds: sanitizeProjectThresholds(data.project_thresholds),
+    });
+  } catch {
+    return base;
+  }
+}
+
 export function resolveProjectTokenThreshold(
   projectId: string,
   config: Pick<AiTokenBudgetConfig, "defaultProjectThreshold" | "projectThresholds">,

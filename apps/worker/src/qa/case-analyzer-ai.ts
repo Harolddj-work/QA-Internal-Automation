@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type { ChatCompletion } from "openai/resources/chat/completions";
+import { createJsonChatCompletion } from "../conversion/ai/model-params.ts";
 import { createUsageRecorder } from "../conversion/ai/usage.ts";
 import { collectSensitiveContextValues, isSensitiveSlotName } from "../execution/conversation-context.ts";
 import { redactEvidenceValue } from "../execution/evidence.ts";
@@ -397,10 +398,11 @@ export async function analyzeConversationCaseWithAi(
                 timeout: 12_000,
                 maxRetries: 0,
             });
-            const completion: ChatCompletion = await client.chat.completions.create({
+            const completion: ChatCompletion = await createJsonChatCompletion(client, {
                 model: env.OPENAI_MODEL!,
-                temperature: 0,
-                response_format: { type: "json_object" },
+                maxCompletionTokens: 2500,
+                defaultReasoningEffort: "low",
+                env,
                 messages: [
                     { role: "system", content: SYSTEM_PROMPT },
                     { role: "user", content: userPayload },
@@ -420,7 +422,7 @@ export async function analyzeConversationCaseWithAi(
                 && env.QA_USAGE_ACTIVITY === "Workbook preparation"
             ) {
                 try {
-                    const recorder = createUsageRecorder();
+                    const recorder = createUsageRecorder({ env });
                     await recorder(completion);
                 } catch {
                     // Swallow unconfigured or transient usage recording errors safely.

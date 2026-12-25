@@ -675,6 +675,14 @@ export function WorkbookUploadWorkbench({ projectId }: WorkbookUploadWorkbenchPr
             </Alert>
           ) : null}
 
+          {conversionResult?.reusedCachedPreparation ? (
+            <Alert>
+              <AlertDescription>
+                Detected that this workbook was already prepared with AI — reused the verified preparation without re-verifying (0 AI tokens used).
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {conversionResult ? (
             <ConversionResultsPanel
               key={`${conversionResult.sourceFileName}:${conversionResult.pipeline.totalTestCases}:${conversionResult.summary.convertedReady}:${conversionResult.summary.needsClarification}`}

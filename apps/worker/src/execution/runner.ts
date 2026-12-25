@@ -78,7 +78,7 @@ import {
     type TargetEnvironmentMetadata,
 } from "./evidence.ts";
 import { writeWorkflowProgress } from "../workflow/progress.js";
-import { browserChatSetupRequired, type HandoverPlatformEvidence, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
+import { browserChatSetupRequired, type HandoverPlatformEvidence, type IntentAlignmentResult, type NluCaptureSourceConfig, type QaCaseContent } from "../qa/contracts.ts";
 import { formatTurnBehaviorSummary } from "../qa/behavior-validation.ts";
 import { formatTurnIntentAlignmentSummary, type IntentAlignmentEvaluator } from "../qa/intent-alignment.ts";
 import type { SemanticEvaluator } from "../qa/matching.ts";
@@ -338,6 +338,8 @@ export async function executeAttempt(
         trackTicket?: boolean;
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
         linkedAgentTicket?: { url: string; subject: string };
+        semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>>;
+        intentCache?: Map<string, IntentAlignmentResult>;
     },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
@@ -851,6 +853,8 @@ export async function executeAttempt(
                 ...(options.nluCaptureSources ? { nluCaptureSources: options.nluCaptureSources } : {}),
                 ...(options.now ? { now: options.now } : {}),
                 ...(options.handoverEvidence ? { handoverEvidence: options.handoverEvidence } : {}),
+                ...(extra?.semanticCache ? { semanticCache: extra.semanticCache } : {}),
+                ...(extra?.intentCache ? { intentCache: extra.intentCache } : {}),
             });
             if (conversationTrace) {
                 result.conversationTrace = conversationTrace;
@@ -1345,6 +1349,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const attempts: AttemptResult[] = [];
                 const maxAttempts = MAX_ATTEMPTS;
+                const caseSemanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
+                const caseIntentCache = new Map<string, IntentAlignmentResult>();
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
                     const activeBrowser = requiresBrowser ? await ensureBrowser() : undefined;
@@ -1394,6 +1400,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         trackTicket: isReferencedSubmission,
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
+                        semanticCache: caseSemanticCache,
+                        intentCache: caseIntentCache,
                     });
                     attempts.push(result);
                     if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {

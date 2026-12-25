@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
+import { computeAiCacheKey, readAiPlanCache, writeAiPlanCache } from "../../../../apps/worker/src/conversion/ai/plan-cache.ts";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
 import { resolveBrowserAuthoring, resolvePlainWidgetAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
@@ -313,18 +314,49 @@ export async function prepareLibraryCases(
               };
             }
 
-            const restoreEnv: Array<[string, string | undefined]> = [];
-            const setEnvTemp = (key: string, value: string | undefined) => {
-              if (value === undefined) return;
-              restoreEnv.push([key, process.env[key]]);
-              process.env[key] = value;
-            };
-            if (projectId) {
-              setEnvTemp("QA_USAGE_PROJECT_ID", projectId);
+            const persistentCacheKey = computeAiCacheKey({
+              kind: "case_analysis",
+              projectId: cacheProjectId,
+              title: content.title,
+              precondition: content.precondition,
+              testData: content.testData,
+              steps: content.steps,
+              expected: content.expected,
+              method: content.method,
+              assertionMethods: content.assertionMethods,
+              conversation: content.conversation ?? null,
+              channel: content.channel ?? null,
+              actorRole: content.actorRole ?? null,
+              policyVersion: policyVersion ?? null,
+              policyHash: policyHash ?? null,
+              analyzerVersion: DETERMINISTIC_ANALYZER_VERSION,
+              aiModel: aiModel ?? null,
+              promptVersion: aiModule?.AI_ANALYZER_PROMPT_VERSION ?? null,
+              availableNluSources: [...availableNluSources].sort(),
+              handoverEvidenceAvailable: Boolean(options?.projectPolicy?.handoverEvidenceAvailable),
+            });
+
+            const persistedAnalysis = await readAiPlanCache<CaseAnalysisSummary>({
+              cacheKey: persistentCacheKey,
+              kind: "case_analysis",
+              env: process.env,
+            });
+            if (persistedAnalysis && persistedAnalysis.mode === "hybrid") {
+              return {
+                ...persistedAnalysis,
+                ...(policyVersion ? { policyVersion } : {}),
+                ...(policyHash ? { policyHash } : {}),
+              };
             }
-            setEnvTemp("QA_USAGE_ACTIVITY", "Workbook preparation");
-            if (aiApiKey) setEnvTemp("OPENAI_API_KEY", aiApiKey);
-            if (aiModel) setEnvTemp("OPENAI_MODEL", aiModel);
+
+            const aiCallEnv: NodeJS.ProcessEnv = {
+              ...workerEnv,
+              ...process.env,
+              ...(projectId ? { QA_USAGE_PROJECT_ID: projectId } : {}),
+              QA_USAGE_ACTIVITY: "Workbook preparation",
+              ...(aiApiKey ? { OPENAI_API_KEY: aiApiKey } : {}),
+              ...(aiModel ? { OPENAI_MODEL: aiModel } : {}),
+            };
             try {
               const hybrid = await aiModule.analyzeConversationCaseWithAi({
                 content,
@@ -332,13 +364,25 @@ export async function prepareLibraryCases(
                 projectPolicy: options?.projectPolicy,
                 availableNluSources,
                 deterministicSummary: deterministic,
-                env: process.env,
+                env: aiCallEnv,
               });
-              return {
+              const enrichedHybrid: CaseAnalysisSummary = {
                 ...hybrid,
                 ...(policyVersion ? { policyVersion } : {}),
                 ...(policyHash ? { policyHash } : {}),
               };
+              if (enrichedHybrid.mode === "hybrid") {
+                await writeAiPlanCache({
+                  cacheKey: persistentCacheKey,
+                  kind: "case_analysis",
+                  projectId,
+                  model: aiModel ?? "unknown",
+                  promptVersion: aiModule?.AI_ANALYZER_PROMPT_VERSION ?? "unknown",
+                  payload: enrichedHybrid,
+                  env: aiCallEnv,
+                });
+              }
+              return enrichedHybrid;
             } catch (error) {
               return {
                 ...deterministic,
@@ -349,11 +393,6 @@ export async function prepareLibraryCases(
                 ...(policyVersion ? { policyVersion } : {}),
                 ...(policyHash ? { policyHash } : {}),
               };
-            } finally {
-              for (const [key, prev] of restoreEnv.reverse()) {
-                if (prev === undefined) delete process.env[key];
-                else process.env[key] = prev;
-              }
             }
           },
         });

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Activity, AlertTriangle, CheckCircle2, SlidersHorizontal, Sparkles } from "lucide-react";
 import { historyTimestamp } from "@/shared/components/layout/history-list";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
@@ -49,12 +50,18 @@ export interface AdminAiUsageEvent {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
   estimatedCostUsd: number | null;
   createdAt: string;
 }
 
 export interface AdminAiUsageSummary {
   totalTokens: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedInputTokens?: number | null;
+  reasoningTokens?: number | null;
   requests: number;
   estimatedCostUsd: number | null;
   unpricedRequests: number;
@@ -63,6 +70,12 @@ export interface AdminAiUsageSummary {
 export interface AdminAiUsageProjectTotal {
   projectId: string;
   projectName: string;
+  totalTokens: number;
+  requests: number;
+}
+
+export interface AdminAiUsageBreakdownItem {
+  label: string;
   totalTokens: number;
   requests: number;
 }
@@ -184,10 +197,19 @@ function BreakdownBar({
   );
 }
 
+const FALLBACK_BUDGET_CONFIG: AiTokenBudgetConfig = {
+  overallTokenLimit: DEFAULT_OVERALL_TOKEN_LIMIT,
+  defaultProjectThreshold: DEFAULT_PROJECT_TOKEN_THRESHOLD,
+  warningPercent: DEFAULT_WARNING_PERCENT,
+  projectThresholds: {},
+};
+
 export function AdminAiUsageTab({
   events,
   allTimeSummary,
   projectTotals = [],
+  activityTotals = [],
+  modelTotals = [],
   budgetConfig,
   totalRecordedEvents,
   loadError,
@@ -195,16 +217,17 @@ export function AdminAiUsageTab({
   events: AdminAiUsageEvent[];
   allTimeSummary: AdminAiUsageSummary | null;
   projectTotals?: AdminAiUsageProjectTotal[];
+  activityTotals?: AdminAiUsageBreakdownItem[];
+  modelTotals?: AdminAiUsageBreakdownItem[];
   budgetConfig?: AiTokenBudgetConfig;
   totalRecordedEvents: number;
   loadError: boolean;
 }) {
-  const effectiveDefaultConfig: AiTokenBudgetConfig = budgetConfig ?? {
-    overallTokenLimit: DEFAULT_OVERALL_TOKEN_LIMIT,
-    defaultProjectThreshold: DEFAULT_PROJECT_TOKEN_THRESHOLD,
-    warningPercent: DEFAULT_WARNING_PERCENT,
-    projectThresholds: {},
-  };
+  const router = useRouter();
+  const [savedServerConfig, setSavedServerConfig] =
+    React.useState<AiTokenBudgetConfig | null>(null);
+  const effectiveDefaultConfig =
+    savedServerConfig ?? budgetConfig ?? FALLBACK_BUDGET_CONFIG;
   const [nowMs] = React.useState(() => Date.now());
   const [dateRange, setDateRange] = React.useState<DateRangeFilter>("all");
   const [projectFilter, setProjectFilter] = React.useState("all");
@@ -216,6 +239,8 @@ export function AdminAiUsageTab({
     readStoredOverrides(),
   );
   const [editingThresholds, setEditingThresholds] = React.useState(false);
+  const [savingThresholds, setSavingThresholds] = React.useState(false);
+  const [thresholdNotice, setThresholdNotice] = React.useState<string | null>(null);
   const [overallLimitDraft, setOverallLimitDraft] = React.useState("");
   const [defaultProjectDraft, setDefaultProjectDraft] = React.useState("");
   const [projectDrafts, setProjectDrafts] = React.useState<Record<string, string>>({});
@@ -224,9 +249,13 @@ export function AdminAiUsageTab({
     overrides.overallTokenLimit ?? effectiveDefaultConfig.overallTokenLimit;
   const activeDefaultProjectThreshold =
     overrides.defaultProjectThreshold ?? effectiveDefaultConfig.defaultProjectThreshold;
-  const activeProjectThresholds = overrides.projectThresholds ?? {};
+  const activeProjectThresholds = React.useMemo(
+    () => overrides.projectThresholds ?? {},
+    [overrides.projectThresholds],
+  );
 
   function openThresholdEditor() {
+    setThresholdNotice(null);
     setOverallLimitDraft(String(activeOverallLimit));
     setDefaultProjectDraft(String(activeDefaultProjectThreshold));
     const drafts: Record<string, string> = {};
@@ -246,34 +275,107 @@ export function AdminAiUsageTab({
     setEditingThresholds(true);
   }
 
-  function saveThresholdSettings() {
+  async function saveThresholdSettings() {
     const nextOverall = Number(overallLimitDraft.replace(/[,_\s]/g, ""));
     const nextDefaultProject = Number(defaultProjectDraft.replace(/[,_\s]/g, ""));
-    const nextProjectMap: Record<string, number> = { ...activeProjectThresholds };
+    const nextProjectMap: Record<string, number> = {
+      ...effectiveDefaultConfig.projectThresholds,
+      ...activeProjectThresholds,
+    };
     for (const [projId, rawVal] of Object.entries(projectDrafts)) {
       const parsed = Number(rawVal.replace(/[,_\s]/g, ""));
       if (Number.isFinite(parsed) && parsed > 0) {
         nextProjectMap[projId] = Math.round(parsed);
       }
     }
-    const next: StoredThresholdOverrides = {
-      ...(Number.isFinite(nextOverall) && nextOverall > 0
-        ? { overallTokenLimit: Math.round(nextOverall) }
-        : {}),
-      ...(Number.isFinite(nextDefaultProject) && nextDefaultProject > 0
-        ? { defaultProjectThreshold: Math.round(nextDefaultProject) }
-        : {}),
+    const payload = {
+      overallTokenLimit:
+        Number.isFinite(nextOverall) && nextOverall > 0 ? Math.round(nextOverall) : null,
+      defaultProjectThreshold:
+        Number.isFinite(nextDefaultProject) && nextDefaultProject > 0
+          ? Math.round(nextDefaultProject)
+          : null,
       projectThresholds: nextProjectMap,
     };
-    setOverrides(next);
-    writeStoredOverrides(next);
-    setEditingThresholds(false);
+
+    setSavingThresholds(true);
+    setThresholdNotice(null);
+    try {
+      const response = await fetch("/api/admin/ai-budget", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        config?: AiTokenBudgetConfig;
+        error?: string;
+      };
+      if (response.ok && data.config) {
+        setSavedServerConfig(data.config);
+        setOverrides({});
+        writeStoredOverrides({});
+        setEditingThresholds(false);
+        setThresholdNotice("Thresholds saved and synced across Admin and Project pages.");
+        router.refresh();
+        return;
+      }
+      if (response.status === 503) {
+        const localFallback: StoredThresholdOverrides = {
+          ...(payload.overallTokenLimit ? { overallTokenLimit: payload.overallTokenLimit } : {}),
+          ...(payload.defaultProjectThreshold
+            ? { defaultProjectThreshold: payload.defaultProjectThreshold }
+            : {}),
+          projectThresholds: nextProjectMap,
+        };
+        setOverrides(localFallback);
+        writeStoredOverrides(localFallback);
+        setEditingThresholds(false);
+        setThresholdNotice(
+          data.error ?? "Saved locally in this browser. Apply the latest DB migration to sync across Project pages.",
+        );
+        return;
+      }
+      setThresholdNotice(data.error ?? "Unable to save threshold settings.");
+    } catch {
+      setThresholdNotice("Unable to save threshold settings. Check your connection and try again.");
+    } finally {
+      setSavingThresholds(false);
+    }
   }
 
-  function resetThresholdSettings() {
-    setOverrides({});
-    writeStoredOverrides({});
-    setEditingThresholds(false);
+  async function resetThresholdSettings() {
+    setSavingThresholds(true);
+    setThresholdNotice(null);
+    try {
+      const response = await fetch("/api/admin/ai-budget", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset: true }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        config?: AiTokenBudgetConfig;
+        error?: string;
+      };
+      setOverrides({});
+      writeStoredOverrides({});
+      if (response.ok && data.config) {
+        setSavedServerConfig(data.config);
+        setThresholdNotice("Thresholds reset to server environment defaults.");
+        router.refresh();
+      } else if (response.status === 503) {
+        setThresholdNotice("Local threshold overrides cleared.");
+      } else {
+        setThresholdNotice(data.error ?? "Unable to reset threshold settings.");
+      }
+      setEditingThresholds(false);
+    } catch {
+      setOverrides({});
+      writeStoredOverrides({});
+      setEditingThresholds(false);
+      setThresholdNotice("Local threshold overrides cleared.");
+    } finally {
+      setSavingThresholds(false);
+    }
   }
 
   const projectOptions = React.useMemo(() => {
@@ -327,6 +429,8 @@ export function AdminAiUsageTab({
     let inputTokens = 0;
     let outputTokens = 0;
     let totalTokens = 0;
+    let cachedInputTokens = 0;
+    let reasoningTokens = 0;
     let costSum = 0;
     let pricedCount = 0;
     let unpricedCount = 0;
@@ -343,6 +447,8 @@ export function AdminAiUsageTab({
       inputTokens += e.inputTokens;
       outputTokens += e.outputTokens;
       totalTokens += e.totalTokens;
+      cachedInputTokens += e.cachedInputTokens ?? 0;
+      reasoningTokens += e.reasoningTokens ?? 0;
       if (e.estimatedCostUsd === null) {
         unpricedCount += 1;
       } else {
@@ -377,6 +483,8 @@ export function AdminAiUsageTab({
       inputTokens,
       outputTokens,
       totalTokens,
+      cachedInputTokens,
+      reasoningTokens,
       requests: filteredEvents.length,
       estimatedCostUsd: pricedCount > 0 ? costSum : null,
       unpricedCount,
@@ -396,9 +504,27 @@ export function AdminAiUsageTab({
   }, [filteredEvents]);
 
   const useAllTimeTotals = !isFiltered && allTimeSummary !== null;
+  const useAllTimeInputOutput =
+    useAllTimeTotals &&
+    allTimeSummary.inputTokens != null &&
+    allTimeSummary.outputTokens != null;
   const displayTotalTokens = useAllTimeTotals
     ? allTimeSummary.totalTokens
     : aggregated.totalTokens;
+  const displayInputTokens = useAllTimeInputOutput
+    ? allTimeSummary.inputTokens!
+    : aggregated.inputTokens;
+  const displayOutputTokens = useAllTimeInputOutput
+    ? allTimeSummary.outputTokens!
+    : aggregated.outputTokens;
+  const displayCachedInputTokens =
+    useAllTimeInputOutput && allTimeSummary.cachedInputTokens != null
+      ? allTimeSummary.cachedInputTokens
+      : aggregated.cachedInputTokens;
+  const displayReasoningTokens =
+    useAllTimeInputOutput && allTimeSummary.reasoningTokens != null
+      ? allTimeSummary.reasoningTokens
+      : aggregated.reasoningTokens;
   const displayRequests = useAllTimeTotals
     ? allTimeSummary.requests
     : aggregated.requests;
@@ -409,17 +535,35 @@ export function AdminAiUsageTab({
       )
     : formatCost(aggregated.estimatedCostUsd, aggregated.unpricedCount);
 
-  const mergedProjectTotals = React.useMemo<AdminAiUsageProjectTotal[]>(() => {
-    if (!isFiltered && projectTotals.length > 0) {
-      return projectTotals;
+  const displayActivities = React.useMemo<Array<[string, { tokens: number; requests: number }]>>(() => {
+    if (!isFiltered && activityTotals.length > 0) {
+      return activityTotals.map((row) => [
+        row.label,
+        { tokens: row.totalTokens, requests: row.requests },
+      ]);
     }
-    return aggregated.projects.map(([projectId, stats]) => ({
-      projectId,
-      projectName: stats.name,
-      totalTokens: stats.tokens,
-      requests: stats.requests,
-    }));
-  }, [isFiltered, projectTotals, aggregated.projects]);
+    return aggregated.activities;
+  }, [isFiltered, activityTotals, aggregated.activities]);
+
+  const displayModels = React.useMemo<Array<[string, { tokens: number; requests: number }]>>(() => {
+    if (!isFiltered && modelTotals.length > 0) {
+      return modelTotals.map((row) => [
+        row.label,
+        { tokens: row.totalTokens, requests: row.requests },
+      ]);
+    }
+    return aggregated.models;
+  }, [isFiltered, modelTotals, aggregated.models]);
+
+  const mergedProjectTotals: AdminAiUsageProjectTotal[] =
+    !isFiltered && projectTotals.length > 0
+      ? projectTotals
+      : aggregated.projects.map(([projectId, stats]) => ({
+          projectId,
+          projectName: stats.name,
+          totalTokens: stats.tokens,
+          requests: stats.requests,
+        }));
 
   const overallBudget = React.useMemo(
     () =>
@@ -466,10 +610,10 @@ export function AdminAiUsageTab({
   );
 
   const maxActivity = Math.max(
-    ...aggregated.activities.map(([, v]) => v.tokens),
+    ...displayActivities.map(([, v]) => v.tokens),
     1,
   );
-  const maxModel = Math.max(...aggregated.models.map(([, v]) => v.tokens), 1);
+  const maxModel = Math.max(...displayModels.map(([, v]) => v.tokens), 1);
   const maxDay = Math.max(...aggregated.days.map(([, v]) => v), 1);
 
   return (
@@ -485,7 +629,7 @@ export function AdminAiUsageTab({
       {totalRecordedEvents > events.length ? (
         <Alert variant="warning">
           <AlertDescription>
-            Showing the latest{" "}
+            The history table and daily trend show the latest{" "}
             <strong className="font-semibold tabular-nums">
               {events.length.toLocaleString()}
             </strong>{" "}
@@ -493,11 +637,12 @@ export function AdminAiUsageTab({
             <strong className="font-semibold tabular-nums">
               {totalRecordedEvents.toLocaleString()}
             </strong>{" "}
-            recorded AI usage events. Charts and filtered totals reflect only
-            this {events.length.toLocaleString()}-event window
+            recorded AI usage events
             {!isFiltered && allTimeSummary
-              ? "; unfiltered Total Tokens reflects the all-time summary."
-              : "."}
+              ? useAllTimeInputOutput
+                ? ". Unfiltered KPI totals and Activity/Project/Model breakdowns reflect all-time usage."
+                : ". Unfiltered Total Tokens, Requests, Cost, and Project/Activity breakdowns reflect all-time usage."
+              : ". Filtered totals reflect only this event window."}
           </AlertDescription>
         </Alert>
       ) : null}
@@ -664,7 +809,8 @@ export function AdminAiUsageTab({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={resetThresholdSettings}
+                  disabled={savingThresholds}
+                  onClick={() => void resetThresholdSettings()}
                 >
                   Reset to Defaults
                 </Button>
@@ -672,15 +818,26 @@ export function AdminAiUsageTab({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={savingThresholds}
                   onClick={() => setEditingThresholds(false)}
                 >
                   Cancel
                 </Button>
-                <Button type="button" size="sm" onClick={saveThresholdSettings}>
-                  Save Thresholds
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={savingThresholds}
+                  onClick={() => void saveThresholdSettings()}
+                >
+                  {savingThresholds ? "Saving..." : "Save Thresholds"}
                 </Button>
               </div>
             </div>
+          ) : null}
+          {thresholdNotice ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              {thresholdNotice}
+            </p>
           ) : null}
         </CardContent>
       </Card>
@@ -695,6 +852,9 @@ export function AdminAiUsageTab({
             <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
               {displayTotalTokens.toLocaleString()}
             </p>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              {useAllTimeTotals ? "All-time cumulative" : "Filtered window"}
+            </p>
           </CardContent>
         </Card>
         <Card>
@@ -703,8 +863,17 @@ export function AdminAiUsageTab({
               Input Tokens
             </p>
             <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-              {aggregated.inputTokens.toLocaleString()}
+              {displayInputTokens.toLocaleString()}
             </p>
+            {displayCachedInputTokens > 0 ? (
+              <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
+                {displayCachedInputTokens.toLocaleString()} cached
+              </p>
+            ) : !isFiltered && !useAllTimeInputOutput && totalRecordedEvents > events.length ? (
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Latest {events.length.toLocaleString()} events
+              </p>
+            ) : null}
           </CardContent>
         </Card>
         <Card>
@@ -713,8 +882,17 @@ export function AdminAiUsageTab({
               Output Tokens
             </p>
             <p className="mt-1 text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
-              {aggregated.outputTokens.toLocaleString()}
+              {displayOutputTokens.toLocaleString()}
             </p>
+            {displayReasoningTokens > 0 ? (
+              <p className="mt-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">
+                {displayReasoningTokens.toLocaleString()} reasoning
+              </p>
+            ) : !isFiltered && !useAllTimeInputOutput && totalRecordedEvents > events.length ? (
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                Latest {events.length.toLocaleString()} events
+              </p>
+            ) : null}
           </CardContent>
         </Card>
         <Card>
@@ -838,7 +1016,9 @@ export function AdminAiUsageTab({
                 Usage by Activity &amp; Model
               </CardTitle>
               <CardDescription>
-                Token consumption reconciled against filtered events
+                {!isFiltered && activityTotals.length > 0
+                  ? "All-time token consumption by activity and model"
+                  : "Token consumption reconciled against filtered events"}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -846,7 +1026,7 @@ export function AdminAiUsageTab({
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                   By Activity
                 </p>
-                {aggregated.activities.map(([activity, stats]) => (
+                {displayActivities.map(([activity, stats]) => (
                   <BreakdownBar
                     key={activity}
                     label={activity}
@@ -860,7 +1040,7 @@ export function AdminAiUsageTab({
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                   By Model
                 </p>
-                {aggregated.models.map(([model, stats]) => (
+                {displayModels.map(([model, stats]) => (
                   <BreakdownBar
                     key={model}
                     label={model}
@@ -1058,10 +1238,20 @@ export function AdminAiUsageTab({
                         {row.model}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
-                        {row.inputTokens.toLocaleString()}
+                        <div>{row.inputTokens.toLocaleString()}</div>
+                        {(row.cachedInputTokens ?? 0) > 0 ? (
+                          <div className="text-[10.5px] text-[var(--text-muted)]">
+                            {row.cachedInputTokens!.toLocaleString()} cached
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
-                        {row.outputTokens.toLocaleString()}
+                        <div>{row.outputTokens.toLocaleString()}</div>
+                        {(row.reasoningTokens ?? 0) > 0 ? (
+                          <div className="text-[10.5px] text-[var(--text-muted)]">
+                            {row.reasoningTokens!.toLocaleString()} reasoning
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right text-xs font-semibold tabular-nums">
                         {row.totalTokens.toLocaleString()}

@@ -1,8 +1,8 @@
 import "dotenv/config";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { convertPipelineData } from "./processors/conversion.processor.js";
-import { writeConversionOutputs } from "./outputs/instruction.compiler.js";
+import { convertPipelineData } from "./processors/conversion.processor.ts";
+import { writeConversionOutputs } from "./outputs/instruction.compiler.ts";
 
 async function main(): Promise<void> {
   const argumentsList = process.argv.slice(2);
