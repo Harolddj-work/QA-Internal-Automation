@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   RefreshCw,
+  X,
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/shared/components/ui/badge";
@@ -27,8 +28,12 @@ export interface ImportSummaryBarProps {
   parsed: ParsedWorkbookResult;
   result: ImportProcessingResult;
   showMetrics?: boolean;
-  onSelectSheet: (sheetName: string) => void;
+  showWorksheetSelector?: boolean;
+  subtitle?: string;
+  onSelectSheet?: (sheetName: string) => void;
   onReplaceFile: () => void;
+  onDismiss?: () => void;
+  dismissDisabled?: boolean;
 }
 
 export function ImportSummaryBar({
@@ -37,8 +42,12 @@ export function ImportSummaryBar({
   parsed,
   result,
   showMetrics = true,
+  showWorksheetSelector = true,
+  subtitle,
   onSelectSheet,
   onReplaceFile,
+  onDismiss,
+  dismissDisabled = false,
 }: ImportSummaryBarProps) {
   const { summary } = result;
   const isCsv = parsed.format === "csv";
@@ -92,6 +101,13 @@ export function ImportSummaryBar({
               </span>
             </div>
 
+            {!showMetrics && subtitle ? (
+              <p className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" aria-hidden="true" />
+                <span>{subtitle}</span>
+              </p>
+            ) : null}
+
             {showMetrics && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
               <span>
                 {summary.totalDataRecords} test case
@@ -123,7 +139,7 @@ export function ImportSummaryBar({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {hasMultipleSheets ? (
+            {showWorksheetSelector && hasMultipleSheets && onSelectSheet ? (
               <div className="flex items-center gap-2">
                 <Label
                   htmlFor="worksheet-select"
@@ -162,6 +178,19 @@ export function ImportSummaryBar({
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               Replace File
             </Button>
+
+            {onDismiss ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={dismissDisabled}
+                onClick={onDismiss}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Dismiss
+              </Button>
+            ) : null}
           </div>
         </div>
 

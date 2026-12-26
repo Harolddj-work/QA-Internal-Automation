@@ -8,7 +8,7 @@ function Skeleton({
   return (
     <div
       className={cn(
-        "animate-pulse rounded-md bg-[var(--surface-secondary)]/80 motion-reduce:animate-none",
+        "max-w-full animate-pulse rounded-md bg-[var(--surface-secondary)]/80 motion-reduce:animate-none",
         className,
       )}
       {...props}
