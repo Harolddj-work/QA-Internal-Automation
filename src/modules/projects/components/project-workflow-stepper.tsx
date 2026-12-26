@@ -92,11 +92,11 @@ export function ProjectWorkflowStepper({
 
         <ol className="grid gap-2 border-t border-[var(--border-subtle)]/70 pt-3 sm:grid-cols-2 lg:grid-cols-4">
           {guide.steps.map((step, index) => (
-            <li key={step.key}>
+            <li key={step.key} className="min-w-0">
               <Link
                 href={step.href}
                 className={cn(
-                  "flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-[var(--surface-secondary)]/45",
+                  "flex min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-[var(--surface-secondary)]/45",
                   step.status === "current"
                     ? "border-[var(--primary)]/50 bg-[var(--primary)]/[0.06]"
                     : step.status === "attention"

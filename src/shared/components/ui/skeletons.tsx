@@ -31,22 +31,22 @@ export function PageSkeleton({ className }: { className?: string }) {
   return (
     <LoadingSkeleton className={className} label="Loading page…">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1.5">
+        <div className="min-w-0 max-w-full space-y-1.5">
           <Skeleton className="h-6 w-48" />
-          <Skeleton className="h-3.5 w-80 max-w-full" />
+          <Skeleton className="h-3.5 w-80" />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Skeleton className="h-9 w-24 rounded-lg" />
           <Skeleton className="h-9 w-28 rounded-lg" />
         </div>
       </div>
 
-      <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         {Array.from({ length: 4 }).map((_, index) => (
-          <div key={index} className="space-y-2 px-4 py-3">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="h-6 w-16" />
-            <Skeleton className="h-3 w-28" />
+          <div key={index} className="min-w-0 space-y-2 px-4 py-3">
+            <Skeleton className="h-3 w-full max-w-[6rem]" />
+            <Skeleton className="h-6 w-full max-w-[4rem]" />
+            <Skeleton className="h-3 w-full max-w-[7rem]" />
           </div>
         ))}
       </div>
@@ -93,20 +93,20 @@ function TableSkeletonContent({
       <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--card-shadow)]">
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Skeleton className="h-9 w-56 rounded-lg" />
-            <Skeleton className="h-9 w-32 rounded-lg" />
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <Skeleton className="h-9 w-full max-w-[14rem] rounded-lg" />
+            <Skeleton className="h-9 w-full max-w-[8rem] rounded-lg" />
           </div>
-          <Skeleton className="h-9 w-24 rounded-lg" />
+          <Skeleton className="h-9 w-24 shrink-0 rounded-lg" />
         </div>
 
         {/* Column headers */}
         <div
-          className="grid gap-4 border-b border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 px-4 py-2.5"
+          className="grid gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 px-4 py-2.5"
           style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
           {Array.from({ length: columns }).map((_, index) => (
-            <Skeleton key={index} className="h-3 w-20" />
+            <Skeleton key={index} className="h-3 w-full max-w-[5rem]" />
           ))}
         </div>
 
@@ -115,28 +115,29 @@ function TableSkeletonContent({
           {Array.from({ length: rows }).map((_, rowIndex) => (
             <div
               key={rowIndex}
-              className="grid items-center gap-4 px-4 py-3"
+              className="grid items-center gap-3 px-4 py-3"
               style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
             >
               {Array.from({ length: columns }).map((_, colIndex) => (
-                <Skeleton
-                  key={colIndex}
-                  className={cn(
-                    "h-4",
-                    colIndex === 0
-                      ? "w-3/4"
-                      : colIndex === columns - 1
-                        ? "ml-auto w-16"
-                        : "w-2/3",
-                  )}
-                />
+                <div key={colIndex} className="min-w-0">
+                  <Skeleton
+                    className={cn(
+                      "h-4",
+                      colIndex === 0
+                        ? "w-3/4"
+                        : colIndex === columns - 1
+                          ? "ml-auto w-full max-w-[4rem]"
+                          : "w-2/3",
+                    )}
+                  />
+                </div>
               ))}
             </div>
           ))}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2.5">
           <Skeleton className="h-3.5 w-32" />
           <div className="flex items-center gap-1.5">
             <Skeleton className="h-7 w-16 rounded-md" />
@@ -171,28 +172,28 @@ export function DashboardSkeleton({ className }: { className?: string }) {
         {Array.from({ length: 4 }).map((_, index) => (
           <div
             key={index}
-            className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4"
+            className="min-w-0 space-y-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4"
           >
-            <div className="flex items-center justify-between">
-              <Skeleton className="h-3.5 w-28" />
-              <Skeleton className="h-4 w-4 rounded" />
+            <div className="flex items-center justify-between gap-2">
+              <Skeleton className="h-3.5 w-full max-w-[7rem]" />
+              <Skeleton className="h-4 w-4 shrink-0 rounded" />
             </div>
             <Skeleton className="h-7 w-16" />
-            <Skeleton className="h-3 w-36" />
+            <Skeleton className="h-3 w-full max-w-[9rem]" />
           </div>
         ))}
       </div>
 
       {/* Middle 12-Col Row: Execution Health Donut + Needs Attention */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-7">
+        <div className="min-w-0 space-y-4 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-7">
           <div className="space-y-1">
             <Skeleton className="h-4 w-32" />
-            <Skeleton className="h-3 w-64" />
+            <Skeleton className="h-3 w-full max-w-[16rem]" />
           </div>
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
             <Skeleton className="mx-auto h-36 w-36 shrink-0 rounded-full sm:mx-0" />
-            <div className="flex-1 space-y-2.5">
+            <div className="min-w-0 flex-1 space-y-2.5">
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-full" />
@@ -201,10 +202,10 @@ export function DashboardSkeleton({ className }: { className?: string }) {
           </div>
         </div>
 
-        <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-5">
+        <div className="min-w-0 space-y-4 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-5">
           <div className="space-y-1">
             <Skeleton className="h-4 w-32" />
-            <Skeleton className="h-3 w-56" />
+            <Skeleton className="h-3 w-full max-w-[14rem]" />
           </div>
           <div className="space-y-3">
             <Skeleton className="h-10 w-full rounded-lg" />
@@ -216,13 +217,13 @@ export function DashboardSkeleton({ className }: { className?: string }) {
 
       {/* Bottom 12-Col Row: Recent Executions Table + Recent Projects */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-8">
+        <div className="min-w-0 lg:col-span-8">
           <TableSkeletonContent showHeader={false} columns={5} rows={5} />
         </div>
-        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-4">
-          <div className="flex items-center justify-between">
-            <Skeleton className="h-4 w-28" />
-            <Skeleton className="h-3.5 w-14" />
+        <div className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 lg:col-span-4">
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-4 w-full max-w-[7rem]" />
+            <Skeleton className="h-3.5 w-14 shrink-0" />
           </div>
           <div className="space-y-2.5">
             {Array.from({ length: 5 }).map((_, index) => (
@@ -267,29 +268,29 @@ export function FormSkeleton({
 export function DetailPanelSkeleton({ className }: { className?: string }) {
   return (
     <LoadingSkeleton className={className} label="Loading details…">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
+        <div className="min-w-0 max-w-full space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <Skeleton className="h-5 w-48" />
             <Skeleton className="h-5 w-20 rounded-full" />
           </div>
           <Skeleton className="h-3.5 w-64" />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Skeleton className="h-8 w-24 rounded-lg" />
           <Skeleton className="h-8 w-28 rounded-lg" />
         </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
+        <div className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
           <Skeleton className="h-4 w-36" />
           <div className="grid grid-cols-2 gap-3">
             <Skeleton className="h-14 rounded-lg" />
             <Skeleton className="h-14 rounded-lg" />
           </div>
         </div>
-        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
+        <div className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4">
           <Skeleton className="h-4 w-36" />
           <div className="grid grid-cols-2 gap-3">
             <Skeleton className="h-14 rounded-lg" />
