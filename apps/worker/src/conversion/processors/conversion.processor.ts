@@ -1,5 +1,5 @@
 import { PipelineInputSchema, InstructionCaseSchema } from "../schemas/instruction.schema.js";
-import { normalizePlannerOutput, planTestCase, PlannerOutputError } from "../ai/planner.ts";
+import { normalizePlannerOutput, planTestCase, planTestCaseWithMeta, PlannerOutputError } from "../ai/planner.ts";
 import { validatePlan } from "../validators/instruction.validator.js";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
@@ -134,6 +134,7 @@ export async function convertPipelineData(
     sourceSheet: string;
     sourceRow: number;
     planningMode: "DETERMINISTIC" | "AI_ASSISTED" | "DETERMINISTIC_REVIEW";
+    verificationSource?: "deterministic" | "ai" | "cached";
     aiCalls: number;
     deterministicMappedSteps: number;
     unresolvedSteps: number;
@@ -205,6 +206,7 @@ export async function convertPipelineData(
         sourceSheet: testCase.sourceSheet,
         sourceRow: testCase.sourceRow,
         planningMode: "DETERMINISTIC_REVIEW",
+        verificationSource: "deterministic",
         aiCalls: 0,
         deterministicMappedSteps: 0,
         unresolvedSteps: 0,
@@ -235,6 +237,7 @@ export async function convertPipelineData(
     const needsAiForExpectedOutput = Boolean(testCase.expectedOutput?.trim()) && deterministic.expectedOutputRequiresAi;
     const shouldUseAi = !strictBrowser && aiEnabled && (needsAiForSteps || needsAiForExpectedOutput);
     let aiCallsForCase = 0;
+    let verificationSource: "deterministic" | "ai" | "cached" = "deterministic";
     let aiAssistedExpectedOutput = false;
 
     try {
@@ -267,7 +270,15 @@ export async function convertPipelineData(
         aiCallsForCase = 1;
         totalAiCalls += 1;
         aiAssistedExpectedOutput = needsAiForExpectedOutput;
-        const aiPlan = await (plannerOverride ? plannerOverride(scopedInput) : planTestCase(scopedInput, options?.signal));
+        let aiPlan: PlannerResult;
+        if (plannerOverride) {
+          aiPlan = await plannerOverride(scopedInput);
+          verificationSource = "ai";
+        } else {
+          const planned = await planTestCaseWithMeta(scopedInput, options?.signal);
+          aiPlan = planned.result;
+          verificationSource = planned.source;
+        }
         const aiQuestions = needsAiForSteps ? aiPlan.clarificationQuestions : aiPlan.clarificationQuestions.filter(question =>
           !/\b(?:test steps|source steps)\b[^.!?]*?\b(?:empty|blank|missing|not (?:provided|supplied))\b/i.test(question),
         );
@@ -384,6 +395,7 @@ export async function convertPipelineData(
         sourceSheet: testCase.sourceSheet,
         sourceRow: testCase.sourceRow,
         planningMode,
+        verificationSource,
         aiCalls: aiCallsForCase,
         deterministicMappedSteps: deterministic.mappedSteps.length,
         unresolvedSteps: deterministic.unresolvedSteps.length,
@@ -424,6 +436,7 @@ export async function convertPipelineData(
         sourceSheet: testCase.sourceSheet,
         sourceRow: testCase.sourceRow,
         planningMode: shouldUseAi ? "AI_ASSISTED" : "DETERMINISTIC_REVIEW",
+        verificationSource: "deterministic",
         aiCalls: aiCallsForCase,
         deterministicMappedSteps: deterministic.mappedSteps.length,
         unresolvedSteps: deterministic.unresolvedSteps.length,

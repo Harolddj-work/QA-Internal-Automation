@@ -1,12 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PLANNER_PROMPT_VERSION } from "../../../../apps/worker/src/conversion/ai/planner.ts";
+import { computeAiCacheKey, readAiPlanCache, writeAiPlanCache } from "../../../../apps/worker/src/conversion/ai/plan-cache.ts";
 import { PlaywrightInstructionFileSchema } from "../../../../apps/worker/src/conversion/schemas/instruction.schema.ts";
 import { buildUserScopedArtifactBase } from "@/infrastructure/supabase/api-auth-core";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
-import type { ConversionStatus } from "@/modules/workbooks/services/conversion-service";
+import type { ConversionStatus, WorkbookConversionResult } from "@/modules/workbooks/services/conversion-service";
 import { runWorkerCommand } from "@/modules/automation/services/worker-command";
 import { requireWorkbookProject, safeWorkbookName } from "@/modules/workbooks/services/workbook-project";
 import {
@@ -263,7 +265,44 @@ export async function POST(request: Request): Promise<Response> {
       .insert({ id: conversionRunId, project_id: projectId, user_id: auth.user.id, workbook_name: safeUploadName });
     if (createError) throw new Error("Unable to initialize project preparation history.");
     conversionRecorded = true;
-    await writeFile(workbookPath, new Uint8Array(await upload.arrayBuffer()));
+    const workbookBytes = new Uint8Array(await upload.arrayBuffer());
+    const workbookSha256 = createHash("sha256").update(workbookBytes).digest("hex");
+    const aiMode = (process.env.CONVERSION_AI_MODE ?? "assisted").trim().toLowerCase();
+    const browserMode = (process.env.CONVERSION_BROWSER_MODE ?? "legacy").trim().toLowerCase();
+    const aiModel = (process.env.OPENAI_MODEL ?? "").trim();
+    const workbookCacheKey = computeAiCacheKey({
+      kind: "workbook_conversion",
+      projectId,
+      workbookSha256,
+      aiMode,
+      browserMode,
+      model: aiModel,
+      promptVersion: PLANNER_PROMPT_VERSION,
+    });
+
+    const cachedWorkbook = await readAiPlanCache<WorkbookConversionResult>({
+      cacheKey: workbookCacheKey,
+      kind: "workbook_conversion",
+    });
+    if (cachedWorkbook) {
+      const { data: updated, error: updateError } = await historyClient.from("project_conversions").update({
+        status: "COMPLETED",
+        total_cases: cachedWorkbook.pipeline.totalTestCases,
+        ready_cases: cachedWorkbook.summary.convertedReady,
+      }).eq("id", conversionRunId).eq("project_id", projectId).select("id").maybeSingle();
+      if (updateError || !updated) throw new Error("Unable to update project preparation history.");
+
+      const currentAccess = await requireWorkbookProject(auth.supabase, projectId);
+      if (currentAccess.error) return currentAccess.error;
+
+      return Response.json({
+        ...cachedWorkbook,
+        sourceFileName: upload.name,
+        reusedCachedPreparation: true,
+      });
+    }
+
+    await writeFile(workbookPath, workbookBytes);
     const { pipeline, conversion, instructionCases } = await withArtifactLock(async () => {
       await runPipeline(
         workbookPath,
@@ -340,7 +379,7 @@ export async function POST(request: Request): Promise<Response> {
     const currentAccess = await requireWorkbookProject(auth.supabase, projectId);
     if (currentAccess.error) return currentAccess.error;
 
-    return Response.json({
+    const responsePayload: WorkbookConversionResult = {
       sourceFileName: upload.name,
       pipeline: {
         totalTestCases: pipeline.totalTestCases,
@@ -356,7 +395,20 @@ export async function POST(request: Request): Promise<Response> {
         conversionErrors: conversion.conversionErrors,
       },
       testCases,
-    });
+    };
+
+    if (conversion.conversionErrors === 0) {
+      await writeAiPlanCache({
+        cacheKey: workbookCacheKey,
+        kind: "workbook_conversion",
+        projectId,
+        model: aiModel || "deterministic",
+        promptVersion: PLANNER_PROMPT_VERSION,
+        payload: responsePayload,
+      });
+    }
+
+    return Response.json(responsePayload);
   } catch (error) {
     console.error("Workbook pipeline/conversion failed:", error);
     if (conversionRecorded) {

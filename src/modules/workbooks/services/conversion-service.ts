@@ -38,6 +38,7 @@ export interface WorkbookConversionResult {
     conversionErrors: number;
   };
   testCases: ConvertedTestCase[];
+  reusedCachedPreparation?: boolean;
 }
 
 export async function runWorkbookConversion(file: File, projectId: string): Promise<WorkbookConversionResult> {

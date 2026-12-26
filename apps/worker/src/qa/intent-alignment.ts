@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type { ChatCompletion } from "openai/resources/chat/completions";
+import { createJsonChatCompletion } from "../conversion/ai/model-params.ts";
 import { createUsageRecorder } from "../conversion/ai/usage.ts";
 import { isSensitiveSlotName } from "../execution/conversation-context.ts";
 import { redactEvidenceValue } from "../execution/evidence.ts";
@@ -425,6 +426,7 @@ function parseStrictAiIntentResponse(
 
 function createSafeUsageRecorder(
     customRecorder?: ((response: unknown) => Promise<void>) | undefined,
+    env: NodeJS.ProcessEnv = process.env,
 ): (response: unknown) => Promise<void> {
     if (customRecorder) {
         return async (response: unknown) => {
@@ -437,7 +439,7 @@ function createSafeUsageRecorder(
     }
     let defaultRecorder: ((response: ChatCompletion) => Promise<void>) | undefined;
     try {
-        defaultRecorder = createUsageRecorder();
+        defaultRecorder = createUsageRecorder({ env });
     } catch {
         defaultRecorder = undefined;
     }
@@ -665,7 +667,7 @@ export function createIntentAlignmentEvaluator(
     options?: CreateIntentAlignmentEvaluatorOptions,
 ): IntentAlignmentEvaluator {
     const env = options?.env ?? process.env;
-    const recordUsage = createSafeUsageRecorder(options?.recordUsage);
+    const recordUsage = createSafeUsageRecorder(options?.recordUsage, env);
 
     const envAiConfigured =
         env.QA_SEMANTIC_VALIDATION === "1"
@@ -687,9 +689,11 @@ export function createIntentAlignmentEvaluator(
         const model = env.OPENAI_MODEL;
         return {
             completeJson: async (systemPrompt, userPayload) => {
-                const response = await client.chat.completions.create({
+                const response = await createJsonChatCompletion(client, {
                     model,
-                    response_format: { type: "json_object" },
+                    maxCompletionTokens: 1200,
+                    defaultReasoningEffort: "low",
+                    env,
                     messages: [
                         { role: "system", content: systemPrompt },
                         { role: "user", content: userPayload },

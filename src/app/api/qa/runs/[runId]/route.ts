@@ -380,6 +380,106 @@ export async function POST(request: Request, { params }: Context) {
       },
       { headers },
     );
+  } else if (body.action === "bulk_classify") {
+    if (
+      !Array.isArray(body.caseIds)
+      || body.caseIds.length < 1
+      || body.caseIds.length > 200
+      || !body.caseIds.every((id) => typeof id === "string" && isValidUuid(id))
+      || !failureCategories.some((category) => category === body.category)
+    ) {
+      return fail("Select between 1 and 200 valid failed cases and a valid failure category.", 400);
+    }
+    const targetCaseIds = [...new Set(body.caseIds as string[])];
+    const targetCategory = body.category as FailureCategory;
+    const rawReason = typeof body.reason === "string" ? body.reason.trim() : "";
+    if (rawReason.length < MIN_REASON_LENGTH || rawReason.length > MAX_REASON_LENGTH) {
+      return fail("Provide a brief shared reason (3–500 characters) when bulk classifying failures.", 400);
+    }
+
+    const [jobRes, existingRes] = await Promise.all([
+      auth.supabase.from("qa_jobs").select("root_run_id,result").eq("run_id", runId).maybeSingle(),
+      auth.supabase
+        .from("qa_failure_classifications")
+        .select("case_id,category")
+        .eq("run_id", runId)
+        .in("case_id", targetCaseIds),
+    ]);
+    if (jobRes.error || existingRes.error) return fail("Unable to classify selected failures.", 500);
+    if (!jobRes.data) return fail("Run not found.", 404);
+
+    const certCheck = await isRunCertified(auth.supabase, jobRes.data.root_run_id);
+    if (certCheck.error) return fail("Unable to verify run certification status.", 500);
+    if (certCheck.certified) {
+      return fail("Certified run classifications are locked and cannot be modified.", 409);
+    }
+
+    const existingByCaseId = new Map<string, FailureCategory | null>(
+      (existingRes.data ?? []).map((row) => [
+        String(row.case_id),
+        normalizeFailureCategory(row.category),
+      ]),
+    );
+
+    const updatedAt = new Date().toISOString();
+    const auditRows: Array<Record<string, unknown>> = [];
+    const originalCategories: Record<string, FailureCategory | typeof UNCLASSIFIED_CATEGORY> = {};
+    let updatedCount = 0;
+
+    for (const caseId of targetCaseIds) {
+      const { found, autoCategory } = findResultCaseAutoClassification(jobRes.data.result, caseId);
+      if (!found) continue;
+      const { error } = await auth.supabase.rpc("qa_classify_failure", {
+        job: runId,
+        target: caseId,
+        classification: targetCategory,
+      });
+      if (error) {
+        return fail("Unable to classify one or more selected failures.", error.code === "42501" ? 403 : 500);
+      }
+      updatedCount += 1;
+      const orig = autoCategory ?? UNCLASSIFIED_CATEGORY;
+      const prev =
+        existingByCaseId.get(caseId)
+        ?? (autoCategory && autoCategory !== UNCLASSIFIED_CATEGORY ? autoCategory : UNCLASSIFIED_CATEGORY);
+      originalCategories[caseId] = orig;
+      auditRows.push({
+        actor_id: auth.user.id,
+        action: "qa.failure_classification_overridden",
+        target_type: "qa_run",
+        target_id: runId,
+        metadata: {
+          caseId,
+          originalCategory: orig,
+          previousCategory: prev,
+          effectiveCategory: targetCategory,
+          reason: rawReason,
+          bulk: true,
+          bulkCount: targetCaseIds.length,
+          actorEmail: auth.user.email ?? null,
+          updatedAt,
+        },
+      });
+    }
+
+    if (auditRows.length > 0) {
+      try {
+        await createSupabaseAdminClient().from("audit_logs").insert(auditRows);
+      } catch {
+        // Non-fatal: classifications already succeeded
+      }
+    }
+
+    return Response.json(
+      {
+        ok: true,
+        updatedCount,
+        effectiveCategory: targetCategory,
+        originalCategories,
+        updatedAt,
+      },
+      { headers },
+    );
   } else if (body.action === "reset_classification") {
     if (typeof body.caseId !== "string" || !isValidUuid(body.caseId)) {
       return fail("Select a valid test case.", 400);

@@ -91,7 +91,14 @@ import {
 import { isRunReviewCertified } from "@/modules/reviews/services/run-certification";
 import { conversationTurnLabels, type OutcomeStatus } from "../../../../apps/worker/src/qa/contracts";
 
-type StatusFilterValue = "ALL" | OutcomeStatus;
+type StatusFilterValue = "ALL" | "ISSUES" | OutcomeStatus;
+
+const ISSUE_STATUSES = new Set<OutcomeStatus>([
+  "FAIL",
+  "ERROR",
+  "NEEDS_REVIEW",
+  "BLOCKED",
+]);
 
 function outcomeToBadgeStatus(status: OutcomeStatus): StatusBadgeProps["status"] {
   if (status === "ERROR") return "EXECUTION_ERROR";
@@ -178,6 +185,11 @@ export function QaRunDetails({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [highlightedCaseId, setHighlightedCaseId] = useState<string | null>(null);
+  const [bulkClassifyIds, setBulkClassifyIds] = useState<Set<string>>(() => new Set());
+  const [bulkCategory, setBulkCategory] = useState<FailureCategory>("Environment");
+  const [bulkReason, setBulkReason] = useState("");
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const lastHandledHashRef = useRef<string>("");
 
   // Preserve exact 1.5-second polling loop (3.5s on poll error)
@@ -378,6 +390,68 @@ export function QaRunDetails({
     [url, viewerId],
   );
 
+  const handleBulkClassify = useCallback(async () => {
+    const ids = Array.from(bulkClassifyIds);
+    const trimmedReason = bulkReason.trim();
+    if (ids.length === 0) return;
+    if (trimmedReason.length < 3) {
+      setBulkNotice("Enter a short shared reason (at least 3 characters) before applying.");
+      return;
+    }
+    setBulkSaving(true);
+    setBulkNotice(null);
+    try {
+      const response = await qaRequest<{
+        ok: boolean;
+        updatedCount: number;
+        effectiveCategory: FailureCategory;
+        originalCategories?: Record<string, FailureCategory | typeof UNCLASSIFIED_CATEGORY>;
+        updatedAt?: string;
+      }>(url, {
+        action: "bulk_classify",
+        caseIds: ids,
+        category: bulkCategory,
+        reason: trimmedReason,
+      });
+      const updatedAt = response.updatedAt ?? new Date().toISOString();
+      setRun((current) => {
+        if (!current) return current;
+        const nextClassifications = { ...current.classifications };
+        const nextOverrides: Record<string, FailureClassificationOverrideRecord> = {
+          ...(current.classificationOverrides ?? {}),
+        };
+        for (const id of ids) {
+          nextClassifications[id] = bulkCategory;
+          nextOverrides[id] = {
+            effectiveCategory: bulkCategory,
+            originalCategory: response.originalCategories?.[id] ?? UNCLASSIFIED_CATEGORY,
+            source: "manual_override",
+            reason: trimmedReason,
+            actorId: viewerId ?? "",
+            updatedAt,
+            action: "override",
+          };
+        }
+        return {
+          ...current,
+          classifications: nextClassifications,
+          classificationOverrides: nextOverrides,
+        };
+      });
+      setBulkClassifyIds(new Set());
+      setBulkReason("");
+      setBulkNotice(
+        `Classified ${response.updatedCount} ${response.updatedCount === 1 ? "case" : "cases"} as ${bulkCategory}.`,
+      );
+    } catch (cause) {
+      setBulkNotice(
+        cause instanceof Error ? cause.message : "Unable to bulk classify selected failures.",
+      );
+    } finally {
+      setBulkSaving(false);
+    }
+  }, [bulkClassifyIds, bulkCategory, bulkReason, url, viewerId]);
+
   const handleResetCaseClassification = useCallback(
     async (caseId: string, reason: string) => {
       const response = await qaRequest<{
@@ -437,11 +511,18 @@ export function QaRunDetails({
     [cases],
   );
 
+  const issueCases = useMemo(
+    () => cases.filter((item) => ISSUE_STATUSES.has(item.status)),
+    [cases],
+  );
+
   const filteredCases = useMemo(() => {
     const statusFiltered =
       statusFilter === "ALL"
         ? cases
-        : cases.filter((item) => item.status === statusFilter);
+        : statusFilter === "ISSUES"
+          ? cases.filter((item) => ISSUE_STATUSES.has(item.status))
+          : cases.filter((item) => item.status === statusFilter);
     const categoryFiltered = filterCasesByFailureCategory(
       statusFiltered,
       effectiveClassifications,
@@ -461,6 +542,58 @@ export function QaRunDetails({
       );
     });
   }, [cases, statusFilter, categoryFilter, searchQuery, effectiveClassifications]);
+
+  const visibleClassifiableIds = useMemo(
+    () =>
+      filteredCases
+        .filter((item) => isClassifiableFailureStatus(item.status))
+        .map((item) => item.caseId),
+    [filteredCases],
+  );
+
+  const jumpToNextIssue = useCallback(() => {
+    if (issueCases.length === 0) return;
+    const currentIndex = selectedCaseId
+      ? issueCases.findIndex((item) => item.caseId === selectedCaseId)
+      : -1;
+    const nextIssue = issueCases[(currentIndex + 1) % issueCases.length];
+    if (!nextIssue) return;
+
+    // Ensure the target issue is visible in the current filter
+    const targetList =
+      statusFilter === "ALL" || statusFilter === "ISSUES"
+        ? (statusFilter === "ISSUES" ? issueCases : cases)
+        : issueCases;
+    if (statusFilter !== "ALL" && statusFilter !== "ISSUES") {
+      setStatusFilter("ISSUES");
+    }
+    if (categoryFilter !== "ALL") {
+      setCategoryFilter("ALL");
+    }
+    if (searchQuery.trim()) {
+      setSearchQuery("");
+    }
+    const targetIndex = targetList.findIndex((item) => item.caseId === nextIssue.caseId);
+    if (targetIndex >= 0) {
+      setCasePage(Math.floor(targetIndex / casePageSize) + 1);
+    }
+    setSelectedCaseId(nextIssue.caseId);
+    setHighlightedCaseId(nextIssue.caseId);
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      next.add(nextIssue.caseId);
+      return next;
+    });
+  }, [issueCases, selectedCaseId, statusFilter, cases, categoryFilter, searchQuery, casePageSize]);
+
+  const toggleBulkClassifyId = useCallback((caseId: string) => {
+    setBulkClassifyIds((current) => {
+      const next = new Set(current);
+      if (next.has(caseId)) next.delete(caseId);
+      else next.add(caseId);
+      return next;
+    });
+  }, []);
 
   const caseBounds = getPaginationBounds(
     casePage,
@@ -687,7 +820,7 @@ export function QaRunDetails({
                 }
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                Rerun ({canonicalCounts?.FAIL ?? 0})
+                Re-run Failed Cases ({canonicalCounts?.FAIL ?? 0})
               </Button>
             )}
             {run.result && blocked.length > 0 && canRun && (
@@ -1173,6 +1306,27 @@ export function QaRunDetails({
                 All
                 <span className="tabular-nums opacity-80">({cases.length})</span>
               </button>
+              {issueCases.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter((current) =>
+                      current === "ISSUES" ? "ALL" : "ISSUES",
+                    );
+                    setCasePage(1);
+                  }}
+                  aria-pressed={statusFilter === "ISSUES"}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    statusFilter === "ISSUES"
+                      ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]"
+                      : "border-[var(--border-subtle)] bg-[var(--surface-primary)] text-[var(--status-fail-fg)] hover:border-[var(--status-fail-border)]",
+                  )}
+                >
+                  Issues Only
+                  <span className="tabular-nums opacity-90">({issueCases.length})</span>
+                </button>
+              )}
               {outcomeStatuses.map((status) => {
                 const count = canonicalCounts?.[status] ?? 0;
                 if (count === 0 && statusFilter !== status) return null;
@@ -1203,6 +1357,39 @@ export function QaRunDetails({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {issueCases.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={jumpToNextIssue}
+                  title="Jump directly to the next failed, errored, blocked, or needs-review case"
+                  className="h-8 text-xs"
+                >
+                  Next Issue →
+                </Button>
+              )}
+              {canClassify && !isRunCertified && visibleClassifiableIds.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const allSelected = visibleClassifiableIds.every((id) =>
+                      bulkClassifyIds.has(id),
+                    );
+                    setBulkClassifyIds(
+                      allSelected ? new Set() : new Set(visibleClassifiableIds),
+                    );
+                    setBulkNotice(null);
+                  }}
+                  className="h-8 text-xs"
+                >
+                  {visibleClassifiableIds.every((id) => bulkClassifyIds.has(id))
+                    ? "Deselect Issues"
+                    : `Select Issues (${visibleClassifiableIds.length})`}
+                </Button>
+              )}
               <div className="relative min-w-[200px] sm:w-64">
                 <Search
                   className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
@@ -1249,6 +1436,64 @@ export function QaRunDetails({
               )}
             </div>
           </div>
+
+          {/* Bulk Failure Classification Bar */}
+          {canClassify && !isRunCertified && (bulkClassifyIds.size > 0 || bulkNotice) && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
+              {bulkClassifyIds.size > 0 ? (
+                <div className="flex flex-1 flex-wrap items-center gap-2">
+                  <Badge variant="gold" className="tabular-nums text-xs">
+                    {bulkClassifyIds.size} {bulkClassifyIds.size === 1 ? "case" : "cases"} selected
+                  </Badge>
+                  <SelectField
+                    aria-label="Bulk failure category"
+                    value={bulkCategory}
+                    onValueChange={(next) => setBulkCategory(next as FailureCategory)}
+                    className="h-8 w-40 text-xs"
+                    options={failureCategories.map((cat) => ({ value: cat, label: cat }))}
+                  />
+                  <Input
+                    type="text"
+                    value={bulkReason}
+                    onChange={(event) => setBulkReason(event.target.value)}
+                    placeholder="Shared reason (e.g. staging outage)..."
+                    aria-label="Shared bulk classification reason"
+                    className="h-8 min-w-[220px] flex-1 text-xs"
+                    disabled={bulkSaving}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={bulkSaving || bulkReason.trim().length < 3}
+                    onClick={() => void handleBulkClassify()}
+                    className="h-8 text-xs"
+                  >
+                    {bulkSaving
+                      ? "Applying…"
+                      : `Apply to ${bulkClassifyIds.size} ${bulkClassifyIds.size === 1 ? "Case" : "Cases"}`}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={bulkSaving}
+                    onClick={() => {
+                      setBulkClassifyIds(new Set());
+                      setBulkNotice(null);
+                    }}
+                    className="h-8 text-xs"
+                  >
+                    Clear
+                  </Button>
+                </div>
+              ) : null}
+              {bulkNotice && (
+                <p role="status" className="text-xs font-medium text-[var(--text-secondary)]">
+                  {bulkNotice}
+                </p>
+              )}
+            </div>
+          )}
 
           {filteredCases.length === 0 ? (
             <EmptyState
@@ -1375,6 +1620,16 @@ export function QaRunDetails({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-1.5">
+                            {canClassify && !isRunCertified && isClassifiableFailureStatus(item.status) && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${item.key} for bulk classification`}
+                                className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-[var(--primary)]"
+                                checked={bulkClassifyIds.has(item.caseId)}
+                                onClick={(event) => event.stopPropagation()}
+                                onChange={() => toggleBulkClassifyId(item.caseId)}
+                              />
+                            )}
                             <span className="shrink-0 text-xs font-semibold text-[var(--text-primary)]">
                               {item.key}
                             </span>

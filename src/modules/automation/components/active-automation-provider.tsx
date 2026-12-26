@@ -1,6 +1,10 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
+import { ArrowRight, CheckCircle2, AlertTriangle, X } from "lucide-react";
+import { Badge } from "@/shared/components/ui/badge";
+import { Button, IconButton } from "@/shared/components/ui/button";
 import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
 import { TwoFactorModal } from "@/modules/automation/components/two-factor-modal";
 import {
@@ -21,12 +25,22 @@ export interface ActiveAutomationRun {
   startedAt: number;
 }
 
+export interface CompletedAutomationSummary {
+  runId: string;
+  projectId: string;
+  fileName: string | null;
+  passed: number;
+  failed: number;
+  review: number;
+  other: number;
+}
+
 interface ActiveAutomationContextValue {
   activeRun: ActiveAutomationRun | null;
   progress: AutomationProgressSnapshot | null;
   challenge: AutomationTwoFactorChallenge | null;
   startActiveRun: (run: Omit<ActiveAutomationRun, "startedAt">) => void;
-  finishActiveRun: (interactionId: string) => void;
+  finishActiveRun: (interactionId: string, summary?: CompletedAutomationSummary) => void;
 }
 
 const ActiveAutomationContext = React.createContext<ActiveAutomationContextValue>({
@@ -129,6 +143,7 @@ export function ActiveAutomationProvider({
   );
   const [progress, setProgress] = React.useState<AutomationProgressSnapshot | null>(null);
   const [challenge, setChallenge] = React.useState<AutomationTwoFactorChallenge | null>(null);
+  const [completedToast, setCompletedToast] = React.useState<CompletedAutomationSummary | null>(null);
   const seenServerActiveRef = React.useRef(false);
 
   const startActiveRun = React.useCallback(
@@ -140,21 +155,28 @@ export function ActiveAutomationProvider({
       seenServerActiveRef.current = false;
       setProgress(null);
       setChallenge(null);
+      setCompletedToast(null);
       writeStoredActiveRun(next);
     },
     [],
   );
 
-  const finishActiveRun = React.useCallback((interactionId: string) => {
-    const current = readStoredActiveRun();
-    if (!current || current.interactionId !== interactionId) {
-      return;
-    }
-    writeStoredActiveRun(null);
-    seenServerActiveRef.current = false;
-    setProgress(null);
-    setChallenge(null);
-  }, []);
+  const finishActiveRun = React.useCallback(
+    (interactionId: string, summary?: CompletedAutomationSummary) => {
+      const current = readStoredActiveRun();
+      if (summary) {
+        setCompletedToast(summary);
+      }
+      if (!current || current.interactionId !== interactionId) {
+        return;
+      }
+      writeStoredActiveRun(null);
+      seenServerActiveRef.current = false;
+      setProgress(null);
+      setChallenge(null);
+    },
+    [],
+  );
 
   React.useEffect(() => {
     if (!activeRun) return;
@@ -254,6 +276,96 @@ export function ActiveAutomationProvider({
           onSubmitCode={handleSubmitTwoFactorCode}
           onCancelChallenge={handleCancelTwoFactorChallenge}
         />
+      )}
+
+      {!activeRun && completedToast && (
+        <aside
+          role="status"
+          aria-live="polite"
+          aria-label="Automation run completed"
+          className="fixed bottom-4 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 shadow-2xl"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5 min-w-0">
+              {completedToast.failed > 0 ? (
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-fail-fg)]"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CheckCircle2
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-pass-fg)]"
+                  aria-hidden="true"
+                />
+              )}
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  Test Run Complete
+                </p>
+                {completedToast.fileName ? (
+                  <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                    {completedToast.fileName}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <IconButton
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Dismiss completion notice"
+              onClick={() => setCompletedToast(null)}
+              className="h-6 w-6 rounded-md"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <Badge
+              variant="muted"
+              className="border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[11px] tabular-nums text-[var(--status-pass-fg)]"
+            >
+              {completedToast.passed} Passed
+            </Badge>
+            {completedToast.failed > 0 ? (
+              <Badge
+                variant="muted"
+                className="border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[11px] tabular-nums text-[var(--status-fail-fg)]"
+              >
+                {completedToast.failed} Failed
+              </Badge>
+            ) : null}
+            {completedToast.review > 0 ? (
+              <Badge
+                variant="muted"
+                className="border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[11px] tabular-nums text-[var(--status-flaky-fg)]"
+              >
+                {completedToast.review} Review
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="mt-3 flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setCompletedToast(null)}
+            >
+              Dismiss
+            </Button>
+            <Button
+              size="sm"
+              asChild
+              onClick={() => setCompletedToast(null)}
+            >
+              <Link href={`/projects/${completedToast.projectId}/runs/${completedToast.runId}`}>
+                View Run Report
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </Button>
+          </div>
+        </aside>
       )}
     </ActiveAutomationContext.Provider>
   );

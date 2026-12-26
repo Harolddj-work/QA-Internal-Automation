@@ -346,6 +346,81 @@ export function resolveExcelImportConflicts(
   };
 }
 
+export interface ExcelImportDiffSummary {
+  totalIncoming: number;
+  unchangedCount: number;
+  modifiedCount: number;
+  addedCount: number;
+  unchangedKeys: string[];
+  modifiedKeys: string[];
+  addedKeys: string[];
+}
+
+function normalizeImportComparableText(value: string | null | undefined): string {
+  return (value ?? "").replace(/\r\n/g, "\n").trim();
+}
+
+/**
+ * Compares resolved incoming Excel cases against existing active project cases
+ * to identify unchanged, modified, and newly added test cases before import.
+ * Rows carrying newly extracted vault credentials are treated as modified so
+ * updated secrets are never skipped.
+ */
+export function diffExcelImportAgainstExisting(
+  resolvedCases: readonly PreparedImportCase[],
+  existingCases: readonly Pick<LibraryCase, "case_key" | "retired" | "content">[],
+): ExcelImportDiffSummary {
+  const existingActiveByKey = new Map<string, Pick<LibraryCase, "case_key" | "retired" | "content">>();
+  for (const item of existingCases) {
+    if (!item.retired) {
+      existingActiveByKey.set(item.case_key.trim().toLowerCase(), item);
+    }
+  }
+
+  const unchangedKeys: string[] = [];
+  const modifiedKeys: string[] = [];
+  const addedKeys: string[] = [];
+
+  for (const entry of resolvedCases) {
+    const keyLower = entry.key.trim().toLowerCase();
+    const existing = existingActiveByKey.get(keyLower);
+    if (!existing) {
+      addedKeys.push(entry.key);
+      continue;
+    }
+    if ((entry.extractedCredentials?.length ?? 0) > 0) {
+      modifiedKeys.push(entry.key);
+      continue;
+    }
+
+    const sameFields =
+      normalizeImportComparableText(existing.content.title) === normalizeImportComparableText(entry.content.title)
+      && normalizeImportComparableText(existing.content.precondition) === normalizeImportComparableText(entry.content.precondition)
+      && normalizeImportComparableText(existing.content.testData) === normalizeImportComparableText(entry.content.testData)
+      && normalizeImportComparableText(existing.content.steps) === normalizeImportComparableText(entry.content.steps)
+      && normalizeImportComparableText(existing.content.expected) === normalizeImportComparableText(entry.content.expected)
+      && normalizeImportComparableText(existing.content.channel) === normalizeImportComparableText(entry.content.channel)
+      && normalizeImportComparableText(existing.content.actorRole) === normalizeImportComparableText(entry.content.actorRole)
+      && Boolean(existing.content.draft) === Boolean(entry.content.draft);
+
+    if (sameFields) {
+      unchangedKeys.push(entry.key);
+    } else {
+      modifiedKeys.push(entry.key);
+    }
+  }
+
+  return {
+    totalIncoming: resolvedCases.length,
+    unchangedCount: unchangedKeys.length,
+    modifiedCount: modifiedKeys.length,
+    addedCount: addedKeys.length,
+    unchangedKeys,
+    modifiedKeys,
+    addedKeys,
+  };
+}
+
 /**
  * Synchronous workbook parser (backward compatible with existing unit tests),
  * also supporting optional worksheet filtering and preserving source metadata.

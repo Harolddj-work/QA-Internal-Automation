@@ -137,6 +137,8 @@ export const reviewStatusLabels: Record<string, string> = {
 };
 export interface LibraryCase { id: string; case_key: string; current_version: number; retired: boolean; content: QaCaseContent }
 export type PreparationStatus = "READY" | "NEEDS_CLARIFICATION" | "CREDENTIAL_REVIEW" | "SKIPPED" | "UNSUPPORTED" | "INVALID" | "CONVERSION_ERROR";
+export type CaseVerificationSource = "deterministic" | "ai" | "cached";
+
 export interface CasePreparation {
   id: string;
   version: number;
@@ -146,6 +148,7 @@ export interface CasePreparation {
   assertions?: string[];
   readiness?: AutomationReadinessStatus;
   analysis?: CaseAnalysisSummary;
+  verificationSource?: CaseVerificationSource;
   browserQuestions?: import("../../../../apps/worker/src/conversion/utils/browser-authoring.js").BrowserAuthoringQuestion[];
 }
 export const preparationLabels: Record<PreparationStatus, string> = {

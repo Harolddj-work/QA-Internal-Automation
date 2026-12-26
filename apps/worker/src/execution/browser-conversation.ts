@@ -199,6 +199,8 @@ export async function runBrowserConversation(
         nluCaptureSources?: readonly NluCaptureSourceConfig[] | undefined;
         now?: (() => Date) | undefined;
         handoverEvidence?: HandoverPlatformEvidence | undefined;
+        semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>> | undefined;
+        intentCache?: Map<string, IntentAlignmentResult> | undefined;
     },
 ): Promise<ConversationExecutionTrace | undefined> {
     const hasBranching = hasBranchingConfiguration(conversation);
@@ -248,8 +250,8 @@ export async function runBrowserConversation(
         : null;
 
     const ledger = new ConversationContextLedger(conversation.contextSlots, options.sensitiveValues);
-    const semanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
-    const intentCache = new Map<string, IntentAlignmentResult>();
+    const semanticCache = options.semanticCache ?? new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
+    const intentCache = options.intentCache ?? new Map<string, IntentAlignmentResult>();
     let defaultIntentEvaluator: IntentAlignmentEvaluator | undefined;
     const getIntentEvaluator = (): IntentAlignmentEvaluator => {
         if (options.intentAlignmentEvaluator) return options.intentAlignmentEvaluator;
@@ -502,9 +504,17 @@ export async function runBrowserConversation(
                     result.score = 0;
                     replyExplanation = "Bot returned an empty or whitespace-only reply.";
                 } else {
-                    const verdict = options.semantic && safeObserved.length <= 8000
-                        ? await options.semantic(result.expected, safeObserved)
-                        : undefined;
+                    let verdict: Awaited<ReturnType<SemanticEvaluator>> | undefined;
+                    if (options.semantic && safeObserved.length <= 8000) {
+                        const turnSemanticKey = JSON.stringify(["turn_reply", result.expected, safeObserved]);
+                        const cachedVerdict = semanticCache.get(turnSemanticKey);
+                        if (cachedVerdict) {
+                            verdict = cachedVerdict;
+                        } else {
+                            verdict = await options.semantic(result.expected, safeObserved);
+                            semanticCache.set(turnSemanticKey, verdict);
+                        }
+                    }
                     if (verdict) {
                         semanticEvidence = {
                             passed: verdict.passed,

@@ -88,7 +88,7 @@ export function AutomationProgressModal({
   suspended = false,
 }: AutomationProgressModalProps) {
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
-  const [panelMode, setPanelMode] = React.useState<"open" | "minimized" | "hidden">("minimized");
+  const [panelMode, setPanelMode] = React.useState<"open" | "minimized" | "hidden">("open");
   const [confirmCloseOpen, setConfirmCloseOpen] = React.useState(false);
   const [logsExpanded, setLogsExpanded] = React.useState(false);
   const [logs, setLogs] = React.useState<LogEntry[]>([]);
@@ -119,6 +119,10 @@ export function AutomationProgressModal({
         ? currentCaseIdx - 1
         : 0;
   const pendingCases = Math.max(0, totalCases - completedCases - runningCases);
+  const passedCases = progress?.passedCases ?? 0;
+  const failedCases = progress?.failedCases ?? 0;
+  const reviewCases = progress?.reviewCases ?? 0;
+  const hasLiveOutcomes = passedCases > 0 || failedCases > 0 || reviewCases > 0;
 
   React.useEffect(() => {
     const entryText = `${phaseLabel}: ${activeDetail}`;
@@ -152,6 +156,19 @@ export function AutomationProgressModal({
         <span className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">
           Running · {percent}%
         </span>
+        {hasLiveOutcomes ? (
+          <span className="hidden items-center gap-1.5 text-[11px] font-medium tabular-nums sm:inline-flex">
+            {passedCases > 0 ? (
+              <span className="text-[var(--status-pass-fg)]">{passedCases} pass</span>
+            ) : null}
+            {failedCases > 0 ? (
+              <span className="text-[var(--status-fail-fg)]">{failedCases} fail</span>
+            ) : null}
+            {reviewCases > 0 ? (
+              <span className="text-[var(--status-flaky-fg)]">{reviewCases} review</span>
+            ) : null}
+          </span>
+        ) : null}
         <span className="hidden text-[11px] tabular-nums text-[var(--text-muted)] sm:inline">
           {formatElapsed(elapsedSeconds)}
         </span>
@@ -179,7 +196,7 @@ export function AutomationProgressModal({
               {progress?.retrying ? (
                 <Badge variant="gold" className="text-[11px]">
                   <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
-                  Retry {progress.currentAttempt ?? 2}/{progress.maxAttempts ?? 4}
+                  Retry {progress.currentAttempt ?? 2}/{progress.maxAttempts ?? 3}
                 </Badge>
               ) : null}
               <Badge variant="muted" className="font-mono text-[11px]">
@@ -284,6 +301,35 @@ export function AutomationProgressModal({
                 </dd>
               </div>
             </dl>
+          ) : null}
+
+          {/* Live Pass / Fail / Review Breakdown */}
+          {hasLiveOutcomes ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              aria-label="Live case outcomes"
+            >
+              <Badge
+                variant="muted"
+                className="border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[11px] tabular-nums text-[var(--status-pass-fg)]"
+              >
+                {passedCases} Passed
+              </Badge>
+              <Badge
+                variant="muted"
+                className="border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[11px] tabular-nums text-[var(--status-fail-fg)]"
+              >
+                {failedCases} Failed
+              </Badge>
+              {reviewCases > 0 ? (
+                <Badge
+                  variant="muted"
+                  className="border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[11px] tabular-nums text-[var(--status-flaky-fg)]"
+                >
+                  {reviewCases} Review
+                </Badge>
+              ) : null}
+            </div>
           ) : null}
 
           {/* Compact Phase Steps */}

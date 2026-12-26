@@ -2,11 +2,12 @@ import type { Metadata } from "next";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import {
   AdminAiUsageTab,
+  type AdminAiUsageBreakdownItem,
   type AdminAiUsageEvent,
   type AdminAiUsageProjectTotal,
   type AdminAiUsageSummary,
 } from "@/modules/administration/components/admin-ai-usage-tab";
-import { readAiTokenBudgetConfig } from "@/modules/administration/services/ai-token-budget";
+import { loadEffectiveAiTokenBudgetConfig } from "@/modules/administration/services/ai-token-budget";
 import { AdminAuditLogsTab } from "@/modules/administration/components/admin-audit-logs-tab";
 import { AdminInvitationsTab } from "@/modules/administration/components/admin-invitations-tab";
 import {
@@ -53,9 +54,11 @@ export default async function AdminPage({
   let aiEvents: AdminAiUsageEvent[] = [];
   let aiSummary: AdminAiUsageSummary | null = null;
   let aiProjectTotals: AdminAiUsageProjectTotal[] = [];
+  let aiActivityTotals: AdminAiUsageBreakdownItem[] = [];
+  let aiModelTotals: AdminAiUsageBreakdownItem[] = [];
   let totalRecordedEvents = 0;
   let aiLoadError = false;
-  const aiBudgetConfig = readAiTokenBudgetConfig();
+  const aiBudgetConfig = await loadEffectiveAiTokenBudgetConfig(supabase);
 
   if (activeTab === "overview") {
     const [projectsRes, runsRes, totalsRes, activityRes, topProjectsRes] =
@@ -102,7 +105,7 @@ export default async function AdminPage({
       ),
     };
   } else if (activeTab === "ai-usage") {
-    const [totalsRes, eventsRes, projectTotalsRes] = await Promise.all([
+    const [totalsRes, eventsRes, projectTotalsRes, activityTotalsRes, modelTotalsRes] = await Promise.all([
       supabase.from("ai_usage_totals").select("*").single(),
       supabase
         .from("ai_usage_events")
@@ -115,15 +118,39 @@ export default async function AdminPage({
         .select("*")
         .order("total_tokens", { ascending: false })
         .order("project_id"),
+      supabase
+        .from("ai_usage_by_activity")
+        .select("*")
+        .order("total_tokens", { ascending: false }),
+      supabase
+        .from("ai_usage_by_model")
+        .select("*")
+        .order("total_tokens", { ascending: false }),
     ]);
 
     aiLoadError = Boolean(
-      totalsRes.error || eventsRes.error || projectTotalsRes.error,
+      totalsRes.error || eventsRes.error || projectTotalsRes.error || activityTotalsRes.error,
     );
     totalRecordedEvents = eventsRes.count ?? 0;
     if (totalsRes.data) {
       aiSummary = {
         totalTokens: Number(totalsRes.data.total_tokens),
+        inputTokens:
+          totalsRes.data.input_tokens != null
+            ? Number(totalsRes.data.input_tokens)
+            : null,
+        outputTokens:
+          totalsRes.data.output_tokens != null
+            ? Number(totalsRes.data.output_tokens)
+            : null,
+        cachedInputTokens:
+          totalsRes.data.cached_input_tokens != null
+            ? Number(totalsRes.data.cached_input_tokens)
+            : null,
+        reasoningTokens:
+          totalsRes.data.reasoning_tokens != null
+            ? Number(totalsRes.data.reasoning_tokens)
+            : null,
         requests: Number(totalsRes.data.requests),
         estimatedCostUsd:
           totalsRes.data.estimated_cost_usd != null
@@ -140,6 +167,20 @@ export default async function AdminPage({
       requests: Number(row.requests),
     }));
 
+    aiActivityTotals = (activityTotalsRes.data ?? []).map((row) => ({
+      label: String(row.activity),
+      totalTokens: Number(row.total_tokens),
+      requests: Number(row.requests),
+    }));
+
+    if (!modelTotalsRes.error && modelTotalsRes.data) {
+      aiModelTotals = modelTotalsRes.data.map((row) => ({
+        label: String(row.model),
+        totalTokens: Number(row.total_tokens),
+        requests: Number(row.requests),
+      }));
+    }
+
     aiEvents = (eventsRes.data ?? []).map((row) => {
       const projectRel = Array.isArray(row.projects)
         ? row.projects[0]
@@ -153,6 +194,10 @@ export default async function AdminPage({
         inputTokens: Number(row.input_tokens),
         outputTokens: Number(row.output_tokens),
         totalTokens: Number(row.total_tokens),
+        cachedInputTokens:
+          row.cached_input_tokens != null ? Number(row.cached_input_tokens) : 0,
+        reasoningTokens:
+          row.reasoning_tokens != null ? Number(row.reasoning_tokens) : 0,
         estimatedCostUsd:
           row.estimated_cost_usd != null
             ? Number(row.estimated_cost_usd)
@@ -191,6 +236,8 @@ export default async function AdminPage({
           events={aiEvents}
           allTimeSummary={aiSummary}
           projectTotals={aiProjectTotals}
+          activityTotals={aiActivityTotals}
+          modelTotals={aiModelTotals}
           budgetConfig={aiBudgetConfig}
           totalRecordedEvents={totalRecordedEvents}
           loadError={aiLoadError}

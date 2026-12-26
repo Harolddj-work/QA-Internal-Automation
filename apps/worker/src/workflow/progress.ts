@@ -17,6 +17,9 @@ export interface WorkflowProgressSnapshot {
   totalCases?: number | undefined;
   currentTestCaseId?: string | undefined;
   completedTestCaseIds?: string[] | undefined;
+  passedCases?: number | undefined;
+  failedCases?: number | undefined;
+  reviewCases?: number | undefined;
   currentAttempt?: number | undefined;
   maxAttempts?: number | undefined;
   retrying?: boolean | undefined;
