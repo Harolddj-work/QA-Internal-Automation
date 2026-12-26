@@ -33,6 +33,7 @@ import {
 } from "@/shared/components/ui/table";
 import { ProjectMembersPanel } from "@/modules/projects/components/project-members-panel";
 import { ProjectActivityDialog } from "@/modules/projects/components/project-activity-dialog";
+import { ProjectWorkflowStepper } from "@/modules/projects/components/project-workflow-stepper";
 import { CancelRunButton } from "@/modules/automation/components/cancel-run-button";
 import { QaTemplateActivity } from "@/modules/test-cases/components/qa-template-activity";
 import { TabNav } from "@/shared/components/ui/tabs";
@@ -334,17 +335,28 @@ export default async function ProjectPage({
               </AlertDescription>
             </Alert>
           ) : (
-            <QaProjectReview
-              projectId={projectId}
-              current={currentReview.data}
-              snapshot={(snapshot.data ?? []) as QaReviewCase[]}
-              assignee={assignment.data?.qa_senior_id ?? null}
-              seniors={seniorOptions.data ?? []}
-              candidates={seniorCandidates?.data ?? []}
-              canSubmit={membership.data === true}
-              canAssign={canManage}
-              viewerId={profile.id}
-            />
+            <>
+              <ProjectWorkflowStepper
+                projectId={projectId}
+                snapshot={(snapshot.data ?? []) as QaReviewCase[]}
+                assignee={assignment.data?.qa_senior_id ?? null}
+                reviewStatus={currentReview.data?.status}
+                reviewId={currentReview.data?.id}
+              />
+              <div id="project-review" className="scroll-mt-20">
+                <QaProjectReview
+                  projectId={projectId}
+                  current={currentReview.data}
+                  snapshot={(snapshot.data ?? []) as QaReviewCase[]}
+                  assignee={assignment.data?.qa_senior_id ?? null}
+                  seniors={seniorOptions.data ?? []}
+                  candidates={seniorCandidates?.data ?? []}
+                  canSubmit={membership.data === true}
+                  canAssign={canManage}
+                  viewerId={profile.id}
+                />
+              </div>
+            </>
           )}
 
           {/* Consolidated Project Details + Compact Token Usage */}

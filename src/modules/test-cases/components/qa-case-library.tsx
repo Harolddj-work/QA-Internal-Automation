@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -68,6 +68,14 @@ import {
 } from "@/modules/test-cases/components/case-details-drawer";
 import type { CaseEnvironmentVariable } from "@/modules/projects/services/project-environment-settings";
 import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
+import {
+  filterPreparedForActiveCases,
+  getServerPreparedSnapshot,
+  mergeStoredPreparedCases,
+  readStoredPreparedCases,
+  subscribePreparedCases,
+  summarizePreparedVerificationSources,
+} from "@/modules/test-cases/services/prepared-state-storage";
 import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
 import {
   ApiValidationBadge,
@@ -561,7 +569,16 @@ export function QaCaseLibrary({
     useState<AutomationTwoFactorChallenge | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [prepared, setPrepared] = useState<Record<string, CasePreparation>>({});
+  const prepared = useSyncExternalStore(
+    subscribePreparedCases,
+    () => readStoredPreparedCases(projectId, environmentId),
+    getServerPreparedSnapshot,
+  );
+  const effectivePrepSummary = useMemo(() => {
+    if (prepVerificationSummary) return prepVerificationSummary;
+    const validPrepared = filterPreparedForActiveCases(prepared, cases);
+    return summarizePreparedVerificationSources(validPrepared);
+  }, [prepVerificationSummary, prepared, cases]);
   const [preparationReview, setPreparationReview] = useState<{ ids: string[]; runReady?: WorkbookRunRequest } | null>(null);
   const [retirement, setRetirement] = useState<{
     ids: string[];
@@ -994,12 +1011,12 @@ export function QaCaseLibrary({
       });
       const result = preparation.find(item => item.id === id);
       if (!result) throw new Error("Workbench did not return setup details for this case.");
-      setPrepared(current => ({ ...current, [id]: result }));
+      mergeStoredPreparedCases(projectId, environmentId, [result]);
       return result;
     } finally {
       router.refresh();
     }
-  }, [path, environmentId, router]);
+  }, [path, projectId, environmentId, router]);
 
   const submit = useCallback(
     async (body: Record<string, unknown> | FormData, notice: string, review?: { editId?: string; run?: WorkbookRunRequest }) => {
@@ -1029,10 +1046,7 @@ export function QaCaseLibrary({
 
         if (response.preparation) {
           const preparation = response.preparation;
-          setPrepared((current) => ({
-            ...current,
-            ...Object.fromEntries(preparation.map((item) => [item.id, item])),
-          }));
+          mergeStoredPreparedCases(projectId, environmentId, preparation);
           const summaryCounts = { deterministic: 0, ai: 0, cached: 0 };
           for (const entry of preparation) {
             if (entry.verificationSource === "ai") summaryCounts.ai += 1;
@@ -1128,10 +1142,9 @@ export function QaCaseLibrary({
               deterministicOnly: true,
               ...(environmentId ? { environmentId } : {}),
             }).then(({ preparation }) => {
-              setPrepared(current => ({
-                ...current,
-                ...Object.fromEntries(preparation.filter(item => (current[item.id]?.version ?? 0) < item.version).map(item => [item.id, item])),
-              }));
+              mergeStoredPreparedCases(projectId, environmentId, preparation, {
+                onlyIfNewerVersion: true,
+              });
               setPrepVerificationSummary({
                 deterministic: preparation.length,
                 ai: 0,
@@ -1167,7 +1180,7 @@ export function QaCaseLibrary({
         setBusy(false);
       }
     },
-    [path, router, environmentId, prepareReviewCase],
+    [path, projectId, router, environmentId, prepareReviewCase],
   );
 
   const importWorkbookFile = useCallback(
@@ -1963,7 +1976,7 @@ export function QaCaseLibrary({
       )}
 
       {/* Feedback Alerts */}
-      {(message || prepVerificationSummary) && (
+      {(message || effectivePrepSummary) && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             {message && (
@@ -1971,39 +1984,39 @@ export function QaCaseLibrary({
                 {message}
               </p>
             )}
-            {prepVerificationSummary && (
+            {effectivePrepSummary && (
               <div className="flex flex-wrap items-center gap-1.5">
-                {prepVerificationSummary.deterministic > 0 && (
+                {effectivePrepSummary.deterministic > 0 && (
                   <Badge
                     variant="muted"
                     className="border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[10.5px] text-[var(--status-pass-fg)]"
                     title="Validated deterministically using built-in rules — 0 OpenAI tokens used."
                   >
-                    {prepVerificationSummary.deterministic} Deterministic · 0 AI tokens
+                    {effectivePrepSummary.deterministic} Deterministic · 0 AI tokens
                   </Badge>
                 )}
-                {prepVerificationSummary.cached > 0 && (
+                {effectivePrepSummary.cached > 0 && (
                   <Badge
                     variant="muted"
                     className="border-sky-500/35 bg-sky-500/10 text-[10.5px] text-sky-600 dark:text-sky-300"
                     title="Reused previously verified AI preparation from cache — 0 OpenAI tokens used."
                   >
-                    {prepVerificationSummary.cached} Cached · 0 AI tokens
+                    {effectivePrepSummary.cached} Cached · 0 AI tokens
                   </Badge>
                 )}
-                {prepVerificationSummary.ai > 0 && (
+                {effectivePrepSummary.ai > 0 && (
                   <Badge
                     variant="gold"
                     className="text-[10.5px]"
                     title="Prepared using OpenAI for ambiguous or natural-language steps."
                   >
-                    {prepVerificationSummary.ai} AI-verified
+                    {effectivePrepSummary.ai} AI-verified
                   </Badge>
                 )}
               </div>
             )}
           </div>
-          {prepVerificationSummary && (
+          {effectivePrepSummary && (
             <Link
               href={`/projects/${projectId}`}
               className="shrink-0 text-xs font-medium text-[var(--link-accent)] hover:text-[var(--link-accent-hover)] hover:underline"
@@ -2083,7 +2096,7 @@ export function QaCaseLibrary({
               disabled={isBusy}
               onValueChange={(next) => {
                 setSelectedEnvironment(next);
-                setPrepared({});
+                setPrepVerificationSummary(null);
                 setError("");
               }}
               options={[

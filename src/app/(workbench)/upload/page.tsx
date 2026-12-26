@@ -3,15 +3,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import { Button } from "@/shared/components/ui/button";
-import { SelectField } from "@/shared/components/ui/select-field";
 import { QaCaseLibrary } from "@/modules/test-cases/components/qa-case-library";
+import { loadProjectWorkbookState } from "@/modules/test-cases/services/load-project-workbook-state";
+import { UploadProjectSelector } from "@/modules/workbooks/components/upload-project-selector";
 import { APP_ROUTES } from "@/shared/constants/constants";
 import { requireUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
-import type { LibraryCase, QaReviewCase } from "@/modules/reviews/services/qa-workflow";
-import { indexCaseOutcomes, type CaseOutcomeMap, type CaseRunCertifications } from "@/modules/test-cases/services/qa-case-certification";
-import { loadQaCaseCertifications } from "@/modules/test-cases/services/load-qa-case-certifications";
-import { projectCaseEnvironmentOptions, projectEnvironmentColumns } from "@/modules/projects/services/project-environment-settings";
 
 export const metadata: Metadata = {
   title: "Workbook & Test Cases",
@@ -34,56 +31,28 @@ export default async function UploadPage({
 
   const { data: projects, error } = await supabase
     .from("projects")
-    .select("id,name,qa_source_base_url")
+    .select("id,name")
     .order("name", { ascending: true });
 
   if (error) {
     console.error("Unable to load projects:", error);
   }
 
-  const availableProjects = projects ?? [];
+  const availableProjects = (projects ?? []).map((p) => ({
+    id: String(p.id),
+    name: String(p.name),
+  }));
 
   const selectedProject = availableProjects.find(
     (project) => project.id === params.projectId,
   );
 
-  let projectCases: LibraryCase[] = [];
-  let canEdit = false;
-  let initialOutcomes: CaseOutcomeMap = {};
-  let certifications: CaseRunCertifications = {};
-  let certificationsUnavailable = false;
-  let loadError = false;
-  let environmentOptions = projectCaseEnvironmentOptions([]);
-
-  if (selectedProject) {
-    const [casesRes, membershipRes, snapshotRes, runCertification, environments] = await Promise.all([
-      supabase
-        .from("qa_case_library")
-        .select("id,case_key,current_version,retired,content")
-        .eq("project_id", selectedProject.id)
-        .order("case_key"),
-      supabase.rpc("qa_project_member", { project: selectedProject.id }),
-      supabase.rpc("qa_project_review_snapshot", { project: selectedProject.id }),
-      loadQaCaseCertifications(supabase, selectedProject.id),
-      supabase.from("qa_project_environments").select(projectEnvironmentColumns).eq("project_id", selectedProject.id).order("name"),
-    ]);
-
-    if (casesRes.error || membershipRes.error || environments.error) {
-      loadError = true;
-    } else {
-      projectCases = (casesRes.data ?? []) as LibraryCase[];
-      canEdit = membershipRes.data === true;
-      environmentOptions = projectCaseEnvironmentOptions(environments.data ?? []);
-      if (!snapshotRes.error && Array.isArray(snapshotRes.data)) {
-        initialOutcomes = indexCaseOutcomes(snapshotRes.data as QaReviewCase[]);
-      }
-      certifications = runCertification.certifications;
-      certificationsUnavailable = Boolean(runCertification.error);
-    }
-  }
+  const loaded = selectedProject
+    ? await loadProjectWorkbookState(supabase, selectedProject.id)
+    : null;
 
   return (
-    <PageContainer className="space-y-8">
+    <PageContainer className="space-y-6">
       <PageHeader
         title="Workbook & Test Cases"
         description="Upload your Excel workbook, edit test cases directly, filter by file, worksheet, or status, retire or delete cases, and prepare or run browser tests inline."
@@ -100,68 +69,55 @@ export default async function UploadPage({
         }
       />
 
-      <div className="space-y-3 rounded-lg border p-5">
-        <h2 className="text-sm font-semibold">
+      <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-5">
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">
           Select Project
         </h2>
 
-        <p className="text-sm text-muted-foreground">
-          Choose the project where your workbook test cases and automation results will be saved.
+        <p className="text-xs text-[var(--text-secondary)]">
+          Choose a project to load its workbook cases, environments, certifications, and automation results immediately.
         </p>
 
         {error ? (
-          <p className="text-sm text-red-500">
+          <p className="text-sm text-[var(--status-fail-fg)]">
             Unable to load projects.
           </p>
         ) : availableProjects.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No accessible projects found. Contact your
-            administrator.
+          <p className="text-sm text-[var(--text-secondary)]">
+            No accessible projects found. Contact your administrator.
           </p>
         ) : (
-          <form method="GET" className="flex gap-3">
-            <SelectField
-              name="projectId"
-              defaultValue={selectedProject?.id ?? ""}
-              placeholder="Select a project"
-              aria-label="Select a project"
-              className="w-full"
-              required
-              options={availableProjects.map((project) => ({
-                value: project.id,
-                label: project.name,
-              }))}
-            />
-
-            <Button type="submit">
-              Select Project
-            </Button>
-          </form>
+          <UploadProjectSelector
+            projects={availableProjects}
+            selectedProjectId={selectedProject?.id ?? ""}
+          />
         )}
       </div>
 
       {selectedProject ? (
-        loadError ? (
-          <p className="text-sm text-red-500">
+        !loaded || !loaded.ok ? (
+          <p className="text-sm text-[var(--status-fail-fg)]">
             Unable to load the project workbook and test cases.
           </p>
         ) : (
           <QaCaseLibrary
             key={selectedProject.id}
             projectId={selectedProject.id}
-            cases={projectCases}
-            canEdit={canEdit}
+            cases={loaded.data.cases}
+            canEdit={loaded.data.canEdit}
+            isCertified={loaded.data.isCertified}
             initialCaseId={params.edit}
-            initialOutcomes={initialOutcomes}
-            certifications={certifications}
-            certificationsUnavailable={certificationsUnavailable}
-            {...environmentOptions}
-            requiresEnvironment={Boolean(selectedProject.qa_source_base_url)}
+            initialOutcomes={loaded.data.initialOutcomes}
+            certifications={loaded.data.certifications}
+            certificationsUnavailable={loaded.data.certificationsUnavailable}
+            environments={loaded.data.environments}
+            environmentVariables={loaded.data.environmentVariables}
+            requiresEnvironment={loaded.data.requiresEnvironment}
           />
         )
       ) : (
-        <p className="text-sm text-muted-foreground">
-          Select a project to upload workbooks and manage test cases.
+        <p className="text-sm text-[var(--text-secondary)]">
+          Select a project above to upload workbooks and manage test cases.
         </p>
       )}
     </PageContainer>
