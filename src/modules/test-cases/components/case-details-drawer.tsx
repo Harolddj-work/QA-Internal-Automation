@@ -708,7 +708,7 @@ export function CaseDetailsDrawer({
                                     )}
                                   </div>
                                   <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
-                                    {historyTimestamp(row.created_at)} UTC
+                                    {historyTimestamp(row.created_at)}
                                     {templateNote ? ` · ${templateNote}` : ""}
                                   </p>
                                 </div>

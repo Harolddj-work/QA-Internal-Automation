@@ -223,7 +223,7 @@ export function QaRunCertificationCard({
                 </div>
                 <div>
                   <dt className="text-xs text-[var(--text-muted)]">
-                    Certification Date (UTC)
+                    Certification Date
                   </dt>
                   <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
                     {latest.certifiedAt
@@ -250,9 +250,9 @@ export function QaRunCertificationCard({
                 Status: {latest.decisionLabel}
               </p>
               <p className="tabular-nums">
-                Submitted {historyTimestamp(latest.submittedAt)} UTC
+                Submitted {historyTimestamp(latest.submittedAt)}
                 {latest.reviewedAt
-                  ? ` · Senior decision ${historyTimestamp(latest.reviewedAt)} UTC`
+                  ? ` · Senior decision ${historyTimestamp(latest.reviewedAt)}`
                   : ""}
               </p>
               {latest.submissionNote ? (
@@ -311,12 +311,12 @@ export function QaRunCertificationCard({
                     className="flex flex-wrap items-center justify-between gap-2 text-[var(--text-secondary)]"
                   >
                     <span className="tabular-nums">
-                      {historyTimestamp(entry.submittedAt)} UTC ·{" "}
+                      {historyTimestamp(entry.submittedAt)} ·{" "}
                       <strong className="font-medium text-[var(--text-primary)]">
                         {entry.decisionLabel}
                       </strong>
                       {entry.certifiedByName && entry.certifiedAt
-                        ? ` by ${entry.certifiedByName} (${historyTimestamp(entry.certifiedAt)} UTC)`
+                        ? ` by ${entry.certifiedByName} (${historyTimestamp(entry.certifiedAt)})`
                         : ""}
                     </span>
                     <Link

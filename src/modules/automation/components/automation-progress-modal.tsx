@@ -1,5 +1,6 @@
 "use client";
 
+import { displayClock } from "@/shared/utils/display-time";
 import * as React from "react";
 import {
   CheckCircle2,
@@ -129,7 +130,7 @@ export function AutomationProgressModal({
     if (entryText === lastLogRef.current) return;
     lastLogRef.current = entryText;
     const now = new Date();
-    const stamp = `${String(now.getUTCHours()).padStart(2, "0")}:${String(now.getUTCMinutes()).padStart(2, "0")}:${String(now.getUTCSeconds()).padStart(2, "0")} UTC`;
+    const stamp = displayClock(now);
     setLogs((prev) => [...prev.slice(-29), { at: stamp, text: entryText }]);
   }, [phaseLabel, activeDetail]);
 

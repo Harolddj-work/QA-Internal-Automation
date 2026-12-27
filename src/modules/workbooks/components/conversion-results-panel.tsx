@@ -1,5 +1,6 @@
 "use client";
 
+import { displayTime } from "@/shared/utils/display-time";
 import * as React from "react";
 import {
   AlertTriangle,
@@ -607,7 +608,7 @@ function AutomationResults({
             Test Run Results
           </h3>
           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            Completed {new Date(result.generatedAt).toLocaleString()} ·{" "}
+            Completed {displayTime(result.generatedAt)} ·{" "}
             {result.cases.length} workbook rows processed
           </p>
         </div>

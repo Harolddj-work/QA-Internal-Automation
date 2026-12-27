@@ -104,7 +104,7 @@ export default async function ReviewQueuePage({
                   <TableHead>Project</TableHead>
                   <TableHead>Scope</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Submitted (UTC)</TableHead>
+                  <TableHead>Submitted</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>

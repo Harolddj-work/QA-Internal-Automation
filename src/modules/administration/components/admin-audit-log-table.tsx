@@ -52,7 +52,7 @@ export function AuditLogTable({
         <Table aria-label={label}>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>Date &amp; Time (UTC)</TableHead>
+              <TableHead>Date &amp; Time</TableHead>
               <TableHead>Actor</TableHead>
               <TableHead>Action</TableHead>
               <TableHead>Target</TableHead>
@@ -92,7 +92,7 @@ export function AuditLogTable({
         <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{selected ? formatAuditAction(selected.action) : "Audit event"}</DialogTitle>
-            <DialogDescription>{selected && `${historyTimestamp(selected.createdAt)} UTC · ${selected.actor}`}</DialogDescription>
+            <DialogDescription>{selected && `${historyTimestamp(selected.createdAt)} · ${selected.actor}`}</DialogDescription>
           </DialogHeader>
           {selected && (
             <div className="space-y-3 text-sm">

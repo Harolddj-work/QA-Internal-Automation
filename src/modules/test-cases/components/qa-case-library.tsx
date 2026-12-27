@@ -1,5 +1,6 @@
 "use client";
 
+import { displayTime } from "@/shared/utils/display-time";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -4101,7 +4102,7 @@ function InlineRunResultsPanel({
         <div>
           <CardTitle className="text-base">Latest Test Run Results</CardTitle>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Completed {new Date(run.generatedAt).toLocaleString()} · {run.cases.length}{" "}
+            Completed {displayTime(run.generatedAt)} · {run.cases.length}{" "}
             {run.cases.length === 1 ? "case" : "cases"} executed
           </p>
         </div>

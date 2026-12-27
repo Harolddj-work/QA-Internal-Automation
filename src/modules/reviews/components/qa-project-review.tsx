@@ -115,7 +115,7 @@ export function ProjectReviewHistoryCard({
                     className="text-xs tabular-nums text-[var(--text-muted)]"
                     dateTime={event.created_at}
                   >
-                    {historyTimestamp(event.created_at)} UTC
+                    {historyTimestamp(event.created_at)}
                   </time>
                 </div>
                 {event.action === "qa.project_reviewer_changed" ? (

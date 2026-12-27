@@ -208,9 +208,9 @@ export function QaCertificateDocument({
                   <p>
                     QA Senior
                     {readiness.senior?.signed_at
-                      ? ` · ${historyTimestamp(readiness.senior.signed_at)} UTC`
+                      ? ` · ${historyTimestamp(readiness.senior.signed_at)}`
                       : review.reviewed_at
-                        ? ` · ${historyTimestamp(review.reviewed_at)} UTC`
+                        ? ` · ${historyTimestamp(review.reviewed_at)}`
                         : ""}
                   </p>
                 </div>
@@ -244,9 +244,9 @@ export function QaCertificateDocument({
                     <p>
                       QA Manager
                       {readiness.manager?.signed_at
-                        ? ` · ${historyTimestamp(readiness.manager.signed_at)} UTC`
+                        ? ` · ${historyTimestamp(readiness.manager.signed_at)}`
                         : review.certified_at
-                          ? ` · ${historyTimestamp(review.certified_at)} UTC`
+                          ? ` · ${historyTimestamp(review.certified_at)}`
                           : ""}
                     </p>
                   </div>
@@ -278,7 +278,7 @@ export function QaCertificateDocument({
                   (QA Contributor)
                 </span>
                 <span className="tabular-nums text-[var(--text-muted)]">
-                  {historyTimestamp(review.submitted_at)} UTC
+                  {historyTimestamp(review.submitted_at)}
                 </span>
               </div>
             ) : null}
@@ -354,7 +354,7 @@ export function QaCertificateDocument({
               <dd>{statusLabel}</dd>
             </div>
             <div className="qa-cert-info-item">
-              <dt>Submission Date (UTC)</dt>
+              <dt>Submission Date</dt>
               <dd>{historyTimestamp(review.submitted_at)}</dd>
             </div>
             <div className="qa-cert-info-item">
@@ -369,7 +369,7 @@ export function QaCertificateDocument({
             ) : null}
             {review.reviewed_at ? (
               <div className="qa-cert-info-item">
-                <dt>Senior Approval Date (UTC)</dt>
+                <dt>Senior Approval Date</dt>
                 <dd>{historyTimestamp(readiness.senior?.signed_at ?? review.reviewed_at)}</dd>
               </div>
             ) : null}
@@ -381,7 +381,7 @@ export function QaCertificateDocument({
             ) : null}
             {certified && review.certified_at ? (
               <div className="qa-cert-info-item">
-                <dt>Certification Date (UTC)</dt>
+                <dt>Certification Date</dt>
                 <dd>{historyTimestamp(readiness.manager?.signed_at ?? review.certified_at)}</dd>
               </div>
             ) : null}
@@ -415,7 +415,7 @@ export function QaCertificateDocument({
               <span>
                 Test execution and report prepared by <strong>{submittedByName}</strong> (Submitting QA)
               </span>
-              <span>Submitted {historyTimestamp(review.submitted_at)} UTC</span>
+              <span>Submitted {historyTimestamp(review.submitted_at)}</span>
             </div>
           </section>
         ) : null}
@@ -598,9 +598,9 @@ export function QaCertificateDocument({
                 <p>
                   Signed:{" "}
                   {readiness.senior?.signed_at
-                    ? `${historyTimestamp(readiness.senior.signed_at)} UTC`
+                    ? `${historyTimestamp(readiness.senior.signed_at)}`
                     : review.reviewed_at
-                      ? `${historyTimestamp(review.reviewed_at)} UTC`
+                      ? `${historyTimestamp(review.reviewed_at)}`
                       : "Pending"}
                 </p>
               </div>
@@ -637,9 +637,9 @@ export function QaCertificateDocument({
                 <p>
                   Signed:{" "}
                   {readiness.manager?.signed_at
-                    ? `${historyTimestamp(readiness.manager.signed_at)} UTC`
+                    ? `${historyTimestamp(readiness.manager.signed_at)}`
                     : certified && review.certified_at
-                      ? `${historyTimestamp(review.certified_at)} UTC`
+                      ? `${historyTimestamp(review.certified_at)}`
                       : "Pending"}
                 </p>
               </div>

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   Award,
   ExternalLink,
@@ -37,9 +37,10 @@ import { getPaginationBounds, paginateItems } from "@/shared/utils/pagination";
 import { cn } from "@/shared/utils/utils";
 import {
   buildProjectsUrl,
+  parseProjectTab,
+  parseProjectPage,
   PROJECTS_PAGE_SIZE,
   type ProjectDirectoryItem,
-  type ProjectDirectoryTab,
   type ProjectScope,
   type ProjectSortOrder,
 } from "@/modules/projects/services/projects-directory";
@@ -51,7 +52,6 @@ export interface ProjectOwnerOption {
 
 export interface ProjectsWorkspaceProps {
   scope: ProjectScope;
-  activeTab: ProjectDirectoryTab;
   activeProjects: ProjectDirectoryItem[];
   certifiedProjects: ProjectDirectoryItem[];
   owners: ProjectOwnerOption[];
@@ -61,14 +61,12 @@ export interface ProjectsWorkspaceProps {
   initialFrom: string;
   initialTo: string;
   initialSort: ProjectSortOrder;
-  initialPage: number;
 }
 
 const FIXED_PAGE_SIZE_OPTIONS = [PROJECTS_PAGE_SIZE] as const;
 
 export function ProjectsWorkspace({
   scope,
-  activeTab,
   activeProjects,
   certifiedProjects,
   owners,
@@ -78,9 +76,10 @@ export function ProjectsWorkspace({
   initialFrom,
   initialTo,
   initialSort,
-  initialPage,
 }: ProjectsWorkspaceProps) {
-  const router = useRouter();
+  const params = useSearchParams();
+  const activeTab = parseProjectTab(params.get("tab") ?? undefined);
+  const initialPage = parseProjectPage(params.get("page") ?? undefined);
   const isPersonal = scope === "created";
   const isShared = scope === "shared";
 
@@ -191,7 +190,7 @@ export function ProjectsWorkspace({
       setClientPageOverride(nextPage);
       return;
     }
-    router.push(
+    window.history.pushState(null, "",
       buildProjectsUrl({
         scope,
         tab: activeTab,
@@ -300,6 +299,7 @@ export function ProjectsWorkspace({
         {/* Internal Active / Certified Tabs */}
         <div className="border-t border-[var(--border-subtle)]/70 pt-3">
           <TabNav
+            local
             items={tabItems}
             aria-label={`${pageHeading} categories`}
           />
@@ -371,7 +371,7 @@ export function ProjectsWorkspace({
 
             <div className="space-y-1.5">
               <Label htmlFor="projects-from" className="text-xs">
-                Created from (UTC)
+                Created from
               </Label>
               <Input
                 id="projects-from"
@@ -384,7 +384,7 @@ export function ProjectsWorkspace({
 
             <div className="space-y-1.5">
               <Label htmlFor="projects-to" className="text-xs">
-                Created through (UTC)
+                Created through
               </Label>
               <Input
                 id="projects-to"
@@ -452,7 +452,7 @@ export function ProjectsWorkspace({
                   <TableRow>
                     <TableHead>Project</TableHead>
                     {isShared ? <TableHead>Owner</TableHead> : null}
-                    <TableHead>Created (UTC)</TableHead>
+                    <TableHead>Created</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -477,7 +477,7 @@ export function ProjectsWorkspace({
                         </TableCell>
                       ) : null}
                       <TableCell className="whitespace-nowrap tabular-nums text-xs text-[var(--text-muted)]">
-                        {historyTimestamp(project.createdAt)} UTC
+                        {historyTimestamp(project.createdAt)}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button variant="outline" size="sm" asChild>
@@ -520,7 +520,7 @@ export function ProjectsWorkspace({
                   <TableHead>Certification Status</TableHead>
                   <TableHead>QA Senior</TableHead>
                   <TableHead>QA Manager</TableHead>
-                  <TableHead>Certified (UTC)</TableHead>
+                  <TableHead>Certified</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -566,7 +566,7 @@ export function ProjectsWorkspace({
                       </TableCell>
                       <TableCell className="whitespace-nowrap tabular-nums text-xs text-[var(--text-muted)]">
                         {cert?.certifiedAt
-                          ? `${historyTimestamp(cert.certifiedAt)} UTC`
+                          ? `${historyTimestamp(cert.certifiedAt)}`
                           : "Unavailable"}
                       </TableCell>
                       <TableCell className="text-right">

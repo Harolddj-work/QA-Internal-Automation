@@ -116,12 +116,12 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
             />
           </div>
           <label className="grid gap-1 text-sm">
-            From (UTC)
+            From
             <Input type="date" value={filters.from} max={filters.to || undefined}
               onChange={event => setFilters({ ...filters, from: event.target.value })} />
           </label>
           <label className="grid gap-1 text-sm">
-            To (UTC)
+            To
             <Input type="date" value={filters.to} min={filters.from || undefined}
               onChange={event => setFilters({ ...filters, to: event.target.value })} />
           </label>
@@ -142,7 +142,7 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
               <Table aria-label="Template activity">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead>When (UTC)</TableHead>
+                    <TableHead>When</TableHead>
                     <TableHead>Who</TableHead>
                     <TableHead>Activity</TableHead>
                   </TableRow>
@@ -209,7 +209,7 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
             <Table aria-label="Template activity">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>When (UTC)</TableHead>
+                  <TableHead>When</TableHead>
                   <TableHead>Actor</TableHead>
                   <TableHead>Action</TableHead>
                   <TableHead>Target</TableHead>
@@ -249,7 +249,7 @@ export function QaTemplateActivity({ projectId }: { projectId?: string }) {
             <Table aria-label="Template activity">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>When (UTC)</TableHead>
+                  <TableHead>When</TableHead>
                   <TableHead>Actor</TableHead>
                   <TableHead>Action</TableHead>
                   <TableHead>Target</TableHead>

@@ -529,7 +529,7 @@ export function WorkbenchOverview({ data }: WorkbenchOverviewProps) {
                     <TableHead>Project</TableHead>
                     <TableHead>Lifecycle</TableHead>
                     <TableHead>Case Outcomes</TableHead>
-                    <TableHead>Executed (UTC)</TableHead>
+                    <TableHead>Executed</TableHead>
                     <TableHead className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -661,7 +661,7 @@ export function WorkbenchOverview({ data }: WorkbenchOverviewProps) {
                           {project.name}
                         </p>
                         <p className="text-[11px] tabular-nums text-[var(--text-muted)]">
-                          {historyTimestamp(project.createdAt)} UTC
+                          {historyTimestamp(project.createdAt)}
                         </p>
                       </div>
                       <Badge

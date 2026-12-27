@@ -454,7 +454,7 @@ export function QaReviewDetails({
                 </Badge>
               </div>
               <p className="text-xs tabular-nums text-[var(--text-secondary)]">
-                Submitted {historyTimestamp(review.submitted_at)} UTC ·{" "}
+                Submitted {historyTimestamp(review.submitted_at)} ·{" "}
                 {review.snapshot.length}{" "}
                 {review.snapshot.length === 1 ? "test case" : "test cases"}
               </p>
@@ -623,7 +623,7 @@ export function QaReviewDetails({
                 ) : null}
                 <div>
                   <dt className="text-xs text-[var(--text-muted)]">
-                    Submission Date (UTC)
+                    Submission Date
                   </dt>
                   <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
                     {historyTimestamp(review.submitted_at)}
@@ -687,7 +687,7 @@ export function QaReviewDetails({
                 {review.reviewed_at ? (
                   <div>
                     <dt className="text-xs text-[var(--text-muted)]">
-                      Senior Decision (UTC)
+                      Senior Decision
                     </dt>
                     <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
                       {historyTimestamp(review.reviewed_at)}
@@ -707,7 +707,7 @@ export function QaReviewDetails({
                 {certified && review.certified_at ? (
                   <div>
                     <dt className="text-xs text-[var(--text-muted)]">
-                      Released Date (UTC)
+                      Released Date
                     </dt>
                     <dd className="mt-0.5 font-medium tabular-nums text-[var(--text-primary)]">
                       {historyTimestamp(review.certified_at)}
@@ -1243,7 +1243,7 @@ export function QaReviewDetails({
                         dateTime={event.created_at}
                         className="tabular-nums text-[var(--text-muted)]"
                       >
-                        {historyTimestamp(event.created_at)} UTC
+                        {historyTimestamp(event.created_at)}
                       </time>
                     </div>
                     {event.reason ? (

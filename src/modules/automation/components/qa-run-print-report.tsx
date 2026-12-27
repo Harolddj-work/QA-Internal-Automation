@@ -1,5 +1,6 @@
 "use client";
 
+import { displayTime } from "@/shared/utils/display-time";
 import type { RefObject } from "react";
 import { cn } from "@/shared/utils/utils";
 import { emptyComparisonMessage } from "@/modules/automation/services/run-comparison";
@@ -9,7 +10,6 @@ import {
 } from "@/modules/reviews/services/qa-workflow";
 import {
   formatReportDuration,
-  formatReportTimestampUtc,
   type RunReportModel,
 } from "@/modules/automation/services/run-report";
 import { conversationTurnLabels } from "../../../../apps/worker/src/qa/contracts";
@@ -83,12 +83,12 @@ export function QaRunPrintReport({
             </dd>
           </div>
           <div className="qa-cert-info-item">
-            <dt>Started (UTC)</dt>
-            <dd>{formatReportTimestampUtc(report.startedAt)}</dd>
+            <dt>Started</dt>
+            <dd>{displayTime(report.startedAt)}</dd>
           </div>
           <div className="qa-cert-info-item">
-            <dt>Completed (UTC)</dt>
-            <dd>{formatReportTimestampUtc(report.completedAt)}</dd>
+            <dt>Completed</dt>
+            <dd>{displayTime(report.completedAt)}</dd>
           </div>
           <div className="qa-cert-info-item">
             <dt>Duration</dt>
@@ -131,10 +131,10 @@ export function QaRunPrintReport({
                 </dd>
               </div>
               <div className="qa-cert-info-item">
-                <dt>Certification Date (UTC)</dt>
+                <dt>Certification Date</dt>
                 <dd>
                   {report.certification.certifiedAt
-                    ? formatReportTimestampUtc(report.certification.certifiedAt)
+                    ? displayTime(report.certification.certifiedAt)
                     : "Pending"}
                 </dd>
               </div>
@@ -279,7 +279,7 @@ export function QaRunPrintReport({
                   <td>
                     {entry.actorName}
                     <br />
-                    <small>{formatReportTimestampUtc(entry.updatedAt)}</small>
+                    <small>{displayTime(entry.updatedAt)}</small>
                   </td>
                 </tr>
               ))}
@@ -551,7 +551,7 @@ export function QaRunPrintReport({
         <span>{report.projectName}</span>
         <span>
           Run Ref: {report.runId.slice(0, 8)} ·{" "}
-          {formatReportTimestampUtc(report.generatedAt ?? report.completedAt)}
+          {displayTime(report.generatedAt ?? report.completedAt)}
         </span>
       </footer>
     </article>

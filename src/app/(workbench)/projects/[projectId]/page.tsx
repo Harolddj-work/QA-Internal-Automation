@@ -131,22 +131,36 @@ export default async function ProjectPage({
     return `${APP_ROUTES.projects}/${projectId}${search.size ? `?${search}` : ""}`;
   };
 
-  const [history, usage, people, reviews] = await Promise.all([
-    supabase
+  const canManage =
+    project.user_id === profile.id || profile.role === "admin";
+
+  const overview = activeTab === "overview";
+  const [
+    history, usage, people, reviews,
+    currentReview,
+    snapshot,
+    assignment,
+    seniorOptions,
+    seniorCandidates,
+    events,
+    membership,
+    budgetConfig,
+  ] = await Promise.all([
+    activeTab === "runs" ? supabase
       .from("project_activity")
       .select("*", { count: "exact" })
       .eq("project_id", projectId)
       .order("created_at", { ascending: false })
       .order("id")
       .order("activity")
-      .range(start, start + HISTORY_PAGE_SIZE - 1),
-    supabase
+      .range(start, start + HISTORY_PAGE_SIZE - 1) : null,
+    overview ? supabase
       .from("project_ai_usage_by_activity")
       .select("*")
       .eq("project_id", projectId)
-      .order("activity"),
-    supabase.rpc("project_people", { target_project: projectId }),
-    supabase
+      .order("activity") : null,
+    overview || activeTab === "access" ? supabase.rpc("project_people", { target_project: projectId }) : null,
+    activeTab === "reviews" ? supabase
       .from("qa_reviews")
       .select("id,root_run_id,status,submitted_at,manager_name,certified_at", {
         count: "exact",
@@ -157,10 +171,32 @@ export default async function ProjectPage({
       .range(
         (reviewPage - 1) * HISTORY_PAGE_SIZE,
         reviewPage * HISTORY_PAGE_SIZE - 1,
-      ),
+      ) : null,
+    overview ? supabase
+      .from("qa_reviews")
+      .select("id,status,submitted_by,decision_note")
+      .eq("project_id", projectId)
+      .is("root_run_id", null)
+      .order("submitted_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle() : null,
+    overview ? supabase.rpc("qa_project_review_snapshot", { project: projectId }) : null,
+    overview ? supabase
+      .from("projects")
+      .select("qa_senior_id")
+      .eq("id", projectId)
+      .maybeSingle() : null,
+    overview ? supabase.rpc("qa_project_seniors", { project: projectId }) : null,
+    overview && canManage
+      ? supabase.rpc("qa_project_senior_candidates", { project: projectId })
+      : null,
+    activeTab === "reviews" ? supabase.rpc("qa_project_review_events", { project: projectId }) : null,
+    overview || activeTab === "runs" ? supabase.rpc("qa_project_member", { project: projectId }) : null,
+    overview ? loadEffectiveAiTokenBudgetConfig(supabase) : null,
   ]);
 
-  const runIds = (history.data ?? [])
+  const runIds = (history?.data ?? [])
     .filter((entry) => entry.activity === "Automation run")
     .map((entry) => entry.id);
   const [jobs, runOverridesRes] = runIds.length
@@ -242,7 +278,7 @@ export default async function ProjectPage({
       if (overrideCount > 0) runOverrideCountByRunId.set(job.run_id, overrideCount);
     }
   }
-  const activeRunIds = (history.data ?? [])
+  const activeRunIds = (history?.data ?? [])
     .filter(entry => entry.activity === "Automation run" && (entry.status === "QUEUED" || entry.status === "RUNNING"))
     .map(entry => entry.id);
   const ownActiveRuns = activeTab === "runs" && activeRunIds.length
@@ -256,55 +292,17 @@ export default async function ProjectPage({
     email: string;
     display_name: string | null;
     is_owner: boolean;
-  }> = people.data ?? [];
-  const canManage =
-    project.user_id === profile.id || profile.role === "admin";
-
-  const [
-    currentReview,
-    snapshot,
-    assignment,
-    seniorOptions,
-    seniorCandidates,
-    events,
-    membership,
-    budgetConfig,
-  ] = await Promise.all([
-    supabase
-      .from("qa_reviews")
-      .select("id,status,submitted_by,decision_note")
-      .eq("project_id", projectId)
-      .is("root_run_id", null)
-      .order("submitted_at", { ascending: false })
-      .order("id", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    supabase.rpc("qa_project_review_snapshot", { project: projectId }),
-    supabase
-      .from("projects")
-      .select("qa_senior_id")
-      .eq("id", projectId)
-      .maybeSingle(),
-    supabase.rpc("qa_project_seniors", { project: projectId }),
-    canManage
-      ? supabase.rpc("qa_project_senior_candidates", { project: projectId })
-      : null,
-    supabase.rpc("qa_project_review_events", { project: projectId }),
-    supabase.rpc("qa_project_member", { project: projectId }),
-    loadEffectiveAiTokenBudgetConfig(supabase),
-  ]);
-
+  }> = people?.data ?? [];
   const workflowError = [
     currentReview,
     snapshot,
     assignment,
     seniorOptions,
     seniorCandidates,
-    events,
     membership,
   ].find((result) => result?.error)?.error;
 
-  const totals = (usage.data ?? []).reduce(
+  const totals = (usage?.data ?? []).reduce(
     (sum, row) => ({
       requests: sum.requests + Number(row.requests),
       tokens: sum.tokens + Number(row.total_tokens),
@@ -322,7 +320,7 @@ export default async function ProjectPage({
   return (
     <PageContainer className="space-y-4 pt-3">
       {/* Tab 1: Overview */}
-      {activeTab === "overview" ? (
+      {overview && budgetConfig ? (
         <>
           {workflowError ? (
             <Alert variant="destructive">
@@ -338,20 +336,20 @@ export default async function ProjectPage({
             <>
               <ProjectWorkflowStepper
                 projectId={projectId}
-                snapshot={(snapshot.data ?? []) as QaReviewCase[]}
-                assignee={assignment.data?.qa_senior_id ?? null}
-                reviewStatus={currentReview.data?.status}
-                reviewId={currentReview.data?.id}
+                snapshot={(snapshot?.data ?? []) as QaReviewCase[]}
+                assignee={assignment?.data?.qa_senior_id ?? null}
+                reviewStatus={currentReview?.data?.status}
+                reviewId={currentReview?.data?.id}
               />
               <div id="project-review" className="scroll-mt-20">
                 <QaProjectReview
                   projectId={projectId}
-                  current={currentReview.data}
-                  snapshot={(snapshot.data ?? []) as QaReviewCase[]}
-                  assignee={assignment.data?.qa_senior_id ?? null}
-                  seniors={seniorOptions.data ?? []}
+                  current={currentReview?.data ?? null}
+                  snapshot={(snapshot?.data ?? []) as QaReviewCase[]}
+                  assignee={assignment?.data?.qa_senior_id ?? null}
+                  seniors={seniorOptions?.data ?? []}
                   candidates={seniorCandidates?.data ?? []}
-                  canSubmit={membership.data === true}
+                  canSubmit={membership?.data === true}
                   canAssign={canManage}
                   viewerId={profile.id}
                 />
@@ -381,7 +379,7 @@ export default async function ProjectPage({
                 <dl className="grid grid-cols-2 gap-4 border-t border-[var(--border-subtle)]/70 pt-3">
                   <div>
                     <dt className="text-xs text-[var(--text-muted)]">
-                      Created (UTC)
+                      Created
                     </dt>
                     <dd className="mt-0.5 text-sm font-medium tabular-nums text-[var(--text-primary)]">
                       {historyTimestamp(project.created_at)}
@@ -405,7 +403,7 @@ export default async function ProjectPage({
               </CardContent>
             </Card>
 
-            {usage.error ? (
+            {usage?.error ? (
               <Alert variant="destructive">
                 <AlertDescription>
                   Unable to load project token usage.
@@ -531,9 +529,9 @@ export default async function ProjectPage({
                       ) : null}
                     </p>
                   </div>
-                  {usage.data?.length ? (
+                  {usage?.data?.length ? (
                     <ul className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-xs">
-                      {usage.data.map((row) => (
+                      {usage?.data.map((row) => (
                         <li
                           key={row.activity}
                           className="flex justify-between gap-3 py-2 text-[var(--text-secondary)]"
@@ -555,15 +553,15 @@ export default async function ProjectPage({
       ) : null}
 
       {/* Tab 3: Runs & History */}
-      {activeTab === "runs" && membership.data === true && (
+      {activeTab === "runs" && membership?.data === true && (
         <TabNav aria-label="Project history views" items={[
           { label: "Runs", href: historyHref("runs", 1, reviewPage), active: !showTemplateActivity },
           { label: "Template Activity", href: `${APP_ROUTES.projects}/${projectId}?tab=runs&view=templates`, active: showTemplateActivity },
         ]} />
       )}
-      {showTemplateActivity && membership.data === true && <QaTemplateActivity projectId={projectId} />}
-      {activeTab === "runs" && (!showTemplateActivity || membership.data !== true) ? (
-        history.error ? (
+      {showTemplateActivity && membership?.data === true && <QaTemplateActivity projectId={projectId} />}
+      {activeTab === "runs" && (!showTemplateActivity || membership?.data !== true) ? (
+        history?.error ? (
           <Alert variant="destructive">
             <AlertDescription>Unable to load project activity.</AlertDescription>
           </Alert>
@@ -582,15 +580,15 @@ export default async function ProjectPage({
                   Execution runs and workbook preparations recorded for this project.
                 </p>
               </div>
-              {(history.count ?? 0) > 0 ? (
+              {(history?.count ?? 0) > 0 ? (
                 <Badge variant="muted" className="tabular-nums">
-                  {(history.count ?? 0).toLocaleString()}{" "}
-                  {(history.count ?? 0) === 1 ? "record" : "records"}
+                  {(history?.count ?? 0).toLocaleString()}{" "}
+                  {(history?.count ?? 0) === 1 ? "record" : "records"}
                 </Badge>
               ) : null}
             </CardHeader>
             <CardContent className="space-y-4">
-              {(history.data ?? []).length === 0 ? (
+              {(history?.data ?? []).length === 0 ? (
                 <EmptyState
                   icon={<History className="h-5 w-5" aria-hidden="true" />}
                   title={
@@ -625,14 +623,14 @@ export default async function ProjectPage({
                     <TableHeader>
                       <TableRow className="hover:bg-transparent">
                         <TableHead>Test Cases &amp; Activity</TableHead>
-                        <TableHead>Date (UTC)</TableHead>
+                        <TableHead>Date</TableHead>
                         <TableHead>Status</TableHead>
                         <TableHead>Results</TableHead>
                         <TableHead className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {(history.data ?? []).map((entry) => {
+                      {(history?.data ?? []).map((entry) => {
                         const isCompletedRun =
                           entry.status === "COMPLETED" &&
                           entry.activity === "Automation run";
@@ -801,7 +799,7 @@ export default async function ProjectPage({
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right">
                               <div className="inline-flex items-center justify-end gap-1.5">
-                                {membership.data === true && cancellableRuns.has(entry.id) && (
+                                {membership?.data === true && cancellableRuns.has(entry.id) && (
                                   <CancelRunButton target={{ runId: entry.id }} label={entry.workbook_name ?? "automation"} />
                                 )}
                                 {managedRuns.has(entry.id) ? (
@@ -862,7 +860,7 @@ export default async function ProjectPage({
               )}
               <HistoryPageLinks
                 page={page}
-                count={history.count ?? 0}
+                count={history?.count ?? 0}
                 href={(value) => historyHref("runs", value, reviewPage)}
               />
             </CardContent>
@@ -873,7 +871,7 @@ export default async function ProjectPage({
       {/* Tab 4: Reviews */}
       {activeTab === "reviews" ? (
         <div className="space-y-6">
-          {reviews.error ? (
+          {reviews?.error ? (
             <Alert variant="destructive">
               <AlertDescription>Unable to load QA reviews.</AlertDescription>
             </Alert>
@@ -892,15 +890,15 @@ export default async function ProjectPage({
                     Formal QA submissions, senior reviews, and manager certifications for this project.
                   </p>
                 </div>
-                {(reviews.count ?? 0) > 0 ? (
+                {(reviews?.count ?? 0) > 0 ? (
                   <Badge variant="muted" className="tabular-nums">
-                    {(reviews.count ?? 0).toLocaleString()}{" "}
-                    {(reviews.count ?? 0) === 1 ? "review" : "reviews"}
+                    {(reviews?.count ?? 0).toLocaleString()}{" "}
+                    {(reviews?.count ?? 0) === 1 ? "review" : "reviews"}
                   </Badge>
                 ) : null}
               </CardHeader>
               <CardContent className="space-y-4">
-                {(reviews.data ?? []).length === 0 ? (
+                {(reviews?.data ?? []).length === 0 ? (
                   <EmptyState
                     icon={<ClipboardCheck className="h-5 w-5" aria-hidden="true" />}
                     title={
@@ -934,7 +932,7 @@ export default async function ProjectPage({
                     <Table aria-label="QA Reviews and Certifications">
                       <TableHeader>
                         <TableRow className="hover:bg-transparent">
-                          <TableHead>Submitted (UTC)</TableHead>
+                          <TableHead>Submitted</TableHead>
                           <TableHead>Scope</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Released By</TableHead>
@@ -942,7 +940,7 @@ export default async function ProjectPage({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {(reviews.data ?? []).map((item) => {
+                        {(reviews?.data ?? []).map((item) => {
                           const statusLabel =
                             reviewStatusLabels[item.status] ?? item.status;
                           return (
@@ -983,7 +981,7 @@ export default async function ProjectPage({
                                       {item.manager_name}
                                     </p>
                                     <p className="text-xs tabular-nums text-[var(--text-muted)]">
-                                      {historyTimestamp(item.certified_at)} UTC
+                                      {historyTimestamp(item.certified_at)}
                                     </p>
                                   </div>
                                 ) : (
@@ -1019,7 +1017,7 @@ export default async function ProjectPage({
                 )}
                 <HistoryPageLinks
                   page={reviewPage}
-                  count={reviews.count ?? 0}
+                  count={reviews?.count ?? 0}
                   href={(value) => historyHref("reviews", page, value)}
                 />
               </CardContent>
@@ -1029,7 +1027,7 @@ export default async function ProjectPage({
           {!workflowError ? (
             <ProjectReviewHistoryCard
               projectId={projectId}
-              events={(events.data ?? []) as QaProjectReviewEvent[]}
+              events={(events?.data ?? []) as QaProjectReviewEvent[]}
             />
           ) : null}
         </div>
@@ -1042,7 +1040,7 @@ export default async function ProjectPage({
           projectName={project.name}
           roster={roster}
           canManage={canManage}
-          loadError={Boolean(people.error)}
+          loadError={Boolean(people?.error)}
         />
       ) : null}
     </PageContainer>
