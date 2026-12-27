@@ -17,6 +17,8 @@ const NON_TRANSIENT_PATTERNS = [
     /2fa verification/i,
     /zendesk oauth/i,
     /signed-in zendesk account/i,
+    /authentication required/i,
+    /zendesk session is no longer valid/i,
     /zendesk api returned http (?:401|403)|html login page instead of json/i,
     /approved-origin policy/i,
     /outside the configured|unapproved|unauthorized/i,
@@ -70,7 +72,7 @@ export function shouldRetryAttempt(
     if (currentAttempt >= MAX_ATTEMPTS) return false;
     if (attempt.status === "PASS") return false;
     if (attempt.runtime?.twoFactorFailed === true || attempt.runtime?.reviewRequired === true
-        || attempt.runtime?.emailSendAttempted === true) {
+        || attempt.runtime?.emailSendAttempted === true || attempt.runtime?.authFailure === true) {
         return false;
     }
     if (attempt.status === "FAIL") return true;

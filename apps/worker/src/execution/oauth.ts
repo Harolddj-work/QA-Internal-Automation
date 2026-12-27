@@ -17,6 +17,17 @@ export class MissingZendeskAccountSessionError extends Error {
   }
 }
 
+export class ZendeskAccountSessionExpiredError extends Error {
+  readonly code = "ZENDESK_SESSION_EXPIRED" as const;
+
+  constructor(
+    message = "Authentication Required: Your Zendesk session is no longer valid. Reconnect your account in Connections before running these test cases.",
+  ) {
+    super(message);
+    this.name = "ZendeskAccountSessionExpiredError";
+  }
+}
+
 export class ZendeskOAuthAccessError extends Error {
   constructor(status: 401 | 403) {
     super(status === 401
@@ -146,7 +157,7 @@ export function isDirectZendeskApiCase(item: ApiCaseClassificationInput): boolea
   return true;
 }
 
-const LOGIN_PATH_PATTERN = /\/(?:access\/(?:normal|login|unauthenticated|two_factor)|auth\/v2\/login|verification\/|login|signin|sign-in)(?:\/|$|\?)/i;
+const LOGIN_PATH_PATTERN = /\/(?:access\/(?:normal|login|unauthenticated|two_factor|sso|jwt)|auth\/v[23]\/(?:login|signin)|verification\/|login|signin|sign-in)(?:\/|$|\?)/i;
 
 export function isExplicitLoginUrl(rawUrl: string): boolean {
   try {
@@ -155,6 +166,10 @@ export function isExplicitLoginUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isZendeskSignInRedirectUrl(rawUrl: string): boolean {
+  return isZendeskHost(rawUrl) && isExplicitLoginUrl(rawUrl);
 }
 
 /**

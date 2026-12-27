@@ -422,12 +422,28 @@ export interface DetectedConnectionUsage {
   caseCount: number;
 }
 
-const GMAIL_URL_PATTERN = /(?:https?:\/\/)?(?:mail\.google\.com|gmail\.com)(?:\/|\b)/i;
+const GMAIL_NAVIGATION_URL_PATTERN =
+  /(?:https?:\/\/(?:www\.)?(?:mail\.google\.com|gmail\.com)|(?<![@.\w-])(?:mail\.google\.com|www\.gmail\.com))(?:\/|\b)/i;
+const GMAIL_DATA_URL_PATTERN =
+  /^\s*(?:base\s*|webmail\s*)?url\s*[:=]\s*(?:https?:\/\/)?(?:mail\.google\.com|(?:www\.)?gmail\.com)(?:\/|\b)/im;
+const GMAIL_OPERATION_PATTERN =
+  /\b(?:navigate\s+to|go\s+to|open|visit|access|launch|sign\s+in\s+to|log\s+in\s+to|login\s+to)\s+(?:the\s+)?(?:https?:\/\/)?(?:mail\.google\.com|(?:www\.)?gmail\.com|(?<![@.\w-])gmail(?:\s+(?:inbox|webmail|account|mail|portal|app|page|site))?)\b|(?<![@.\w-])gmail\s+(?:inbox|webmail|compose|account|browser|session|sign[- ]?in|log[- ]?in)\b|\b(?:check|view|search|compose|read|refresh)\b[^\r\n]{0,60}(?<![@.\w-])gmail(?:\s+(?:inbox|webmail|account|mail|tab|page))?\b(?!\.)|\bin\s+(?:the\s+)?(?<![@.\w-])gmail(?:\s+(?:inbox|webmail|account|ui|browser))?\b(?!\.)/i;
 const EMAIL_SMTP_STEP_PATTERN =
   /\bsend\s+email\b|\bwait\s+for\s+(?:the\s+)?email\s+reply\b|^(?:the\s+)?email\s+reply\s+(?:contains|equals|displays)\b/im;
 const FACEBOOK_URL_PATTERN = /(?:https?:\/\/)?(?:www\.)?(?:facebook\.com|messenger\.com)(?:\/|\b)/i;
 const INSTAGRAM_URL_PATTERN = /(?:https?:\/\/)?(?:www\.)?instagram\.com(?:\/|\b)/i;
 const TIKTOK_URL_PATTERN = /(?:https?:\/\/)?(?:www\.)?tiktok\.com(?:\/|\b)/i;
+
+function requiresGmailBrowserConnection(item: CaseAuthInput): boolean {
+  const testData = item.testData ?? "";
+  const steps = item.steps ?? "";
+  const expected = item.expected ?? "";
+  const combined = `${testData}\n${steps}\n${expected}`;
+  if (GMAIL_NAVIGATION_URL_PATTERN.test(combined) || GMAIL_DATA_URL_PATTERN.test(testData)) {
+    return true;
+  }
+  return GMAIL_OPERATION_PATTERN.test(`${steps}\n${expected}`);
+}
 
 /**
  * Scans active test cases in a project to auto-detect which connections
@@ -464,7 +480,7 @@ export function detectWorkbookConnections(
 
     if (EMAIL_SMTP_STEP_PATTERN.test(combined)) {
       counts.email_smtp += 1;
-    } else if (GMAIL_URL_PATTERN.test(combined)) {
+    } else if (requiresGmailBrowserConnection(item)) {
       counts.gmail += 1;
     }
 

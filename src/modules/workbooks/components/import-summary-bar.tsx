@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileSpreadsheet,
+  Loader2,
   RefreshCw,
+  RotateCcw,
   X,
   XCircle,
 } from "lucide-react";
@@ -20,6 +22,10 @@ import {
   SelectValue,
 } from "@/shared/components/ui/select";
 import { formatFileSize } from "@/modules/workbooks/services";
+import {
+  resolveImportStatusDisplay,
+  type WorkbookImportLifecycleStatus,
+} from "@/modules/workbooks/services/import-lifecycle";
 import type { ImportProcessingResult, ParsedWorkbookResult } from "@/shared/types";
 
 export interface ImportSummaryBarProps {
@@ -30,6 +36,9 @@ export interface ImportSummaryBarProps {
   showMetrics?: boolean;
   showWorksheetSelector?: boolean;
   subtitle?: string;
+  importStatus?: WorkbookImportLifecycleStatus;
+  onRetryImport?: () => void;
+  retryDisabled?: boolean;
   onSelectSheet?: (sheetName: string) => void;
   onReplaceFile: () => void;
   onDismiss?: () => void;
@@ -44,6 +53,9 @@ export function ImportSummaryBar({
   showMetrics = true,
   showWorksheetSelector = true,
   subtitle,
+  importStatus,
+  onRetryImport,
+  retryDisabled = false,
   onSelectSheet,
   onReplaceFile,
   onDismiss,
@@ -53,29 +65,27 @@ export function ImportSummaryBar({
   const isCsv = parsed.format === "csv";
   const hasMultipleSheets = !isCsv && parsed.sheetNames.length > 1;
 
-  const parseOutcome =
-    summary.errorCount > 0
-      ? {
-          label: "Parsed with Errors",
-          icon: XCircle,
-          className:
-            "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]",
-        }
-      : summary.warningCount > 0
-        ? {
-            label: "Parsed with Warnings",
-            icon: AlertTriangle,
-            className:
-              "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[var(--status-flaky-fg)]",
-          }
-        : {
-            label: "Parsed Successfully",
-            icon: CheckCircle2,
-            className:
-              "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[var(--status-pass-fg)]",
-          };
-
-  const ParseIcon = parseOutcome.icon;
+  const statusDisplay = resolveImportStatusDisplay(importStatus, summary);
+  const statusStyles: Record<typeof statusDisplay.tone, string> = {
+    pass: "border-[var(--status-pass-border)] bg-[var(--status-pass-bg)] text-[var(--status-pass-fg)]",
+    warning: "border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)] text-[var(--status-flaky-fg)]",
+    fail: "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]",
+    info: "border-[var(--border-subtle)] bg-[var(--surface-secondary)] text-[var(--text-secondary)]",
+    neutral: "border-[var(--border-subtle)] bg-[var(--surface-secondary)] text-[var(--text-secondary)]",
+  };
+  const ParseIcon =
+    statusDisplay.tone === "fail"
+      ? XCircle
+      : statusDisplay.tone === "warning"
+        ? AlertTriangle
+        : statusDisplay.tone === "info"
+          ? Loader2
+          : CheckCircle2;
+  const parseOutcome = {
+    label: statusDisplay.label,
+    className: statusStyles[statusDisplay.tone],
+    spinning: statusDisplay.tone === "info",
+  };
 
   return (
     <Card>
@@ -96,14 +106,30 @@ export function ImportSummaryBar({
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${parseOutcome.className}`}
               >
-                <ParseIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <ParseIcon
+                  className={`h-3.5 w-3.5${parseOutcome.spinning ? " animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
                 {parseOutcome.label}
               </span>
             </div>
 
             {!showMetrics && subtitle ? (
-              <p className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" aria-hidden="true" />
+              <p
+                className={`flex items-center gap-1.5 text-xs ${
+                  importStatus === "failed"
+                    ? "text-[var(--status-fail-fg)]"
+                    : "text-[var(--text-secondary)]"
+                }`}
+              >
+                <FileSpreadsheet
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    importStatus === "failed"
+                      ? "text-[var(--status-fail-fg)]"
+                      : "text-[var(--primary)]"
+                  }`}
+                  aria-hidden="true"
+                />
                 <span>{subtitle}</span>
               </p>
             ) : null}
@@ -167,6 +193,19 @@ export function ImportSummaryBar({
                   </SelectContent>
                 </Select>
               </div>
+            ) : null}
+
+            {importStatus === "failed" && onRetryImport ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={retryDisabled}
+                onClick={onRetryImport}
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Retry Import
+              </Button>
             ) : null}
 
             <Button

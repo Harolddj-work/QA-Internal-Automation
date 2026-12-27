@@ -26,10 +26,13 @@ import {
     isExplicitLoginUrl,
     isZendeskAgentUrl,
     isZendeskApiUrl,
+    isZendeskHost,
+    isZendeskSignInRedirectUrl,
     MissingZendeskAccountSessionError,
     MissingZendeskOAuthError,
     normalizeZendeskOAuthToken,
     requiresZendeskAccountSession,
+    ZendeskAccountSessionExpiredError,
     ZendeskOAuthAccessError,
 } from "./oauth.js";
 import {
@@ -288,6 +291,7 @@ export function errorKind(error: unknown): string {
         || error instanceof TwoFactorCancelledError
         || error instanceof MissingZendeskOAuthError
         || error instanceof MissingZendeskAccountSessionError
+        || error instanceof ZendeskAccountSessionExpiredError
         || error instanceof ZendeskApiAuthError
         || error instanceof SubmittedTicketLookupError
         || error instanceof ZendeskOAuthAccessError
@@ -560,7 +564,7 @@ export async function executeAttempt(
     try {
         if (ticketNavigation && !effectiveStorageState) throw new MissingZendeskAccountSessionError();
         if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) throw new MissingZendeskAccountSessionError();
-        if (isDirectApiCase || ticketNavigation) {
+        if (usesZendeskAccountSession || isDirectApiCase || ticketNavigation) {
             result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
         }
         if (ticketNavigation && !submittedSubject) throw new SubmittedTicketLookupError("Run the linked submission case in the same run before confirming its Zendesk ticket.");
@@ -738,6 +742,14 @@ export async function executeAttempt(
                     }
                 }
                 checkPage();
+                if (usesZendeskAccountSession && effectiveStorageState && (
+                    isZendeskSignInRedirectUrl(page.url()) ||
+                    (isZendeskHost(page.url()) && await page.locator('#user_email, input[type="password"]').first().isVisible().catch(() => false))
+                )) {
+                    result.runtime.authFailure = true;
+                    result.runtime.authProvider = "zendesk_account";
+                    throw new ZendeskAccountSessionExpiredError();
+                }
                 if (browserAccountProvider && browserAccountStorageState && (
                     isBrowserAccountSignInUrl(browserAccountProvider, page.url()) ||
                     (browserAccountProviderForUrl(page.url()) === browserAccountProvider && await page.locator('input[type="password"]').first().isVisible())
@@ -824,6 +836,25 @@ export async function executeAttempt(
                         const viewsButton = await page.getByRole("button", { name: "Views", exact: true }).filter({ visible: true }).count().catch(() => null);
                         if (viewsLink || viewsButton) kind += ` Visible controls named Views at timeout: ${viewsLink ?? 0} link(s), ${viewsButton ?? 0} button(s).`;
                     }
+                }
+                if (
+                    usesZendeskAccountSession
+                    && effectiveStorageState
+                    && !(error instanceof ZendeskAccountSessionExpiredError)
+                    && page
+                    && !page.isClosed()
+                    && !crashed
+                    && (
+                        isZendeskSignInRedirectUrl(page.url())
+                        || (isZendeskHost(page.url()) && await page.locator('#user_email, input[type="password"]').first().isVisible().catch(() => false))
+                    )
+                ) {
+                    const authError = new ZendeskAccountSessionExpiredError();
+                    result.runtime.authFailure = true;
+                    result.runtime.authProvider = "zendesk_account";
+                    logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${authError.message}`, index);
+                    result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${authError.message}` });
+                    throw authError;
                 }
                 logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${kind}`, index);
                 result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${kind}` });
@@ -1147,7 +1178,19 @@ export async function executeAttempt(
             const captured = await ticketTracker.finalizeFromPage(page);
             capturedTicketByAttempt.set(result, captured);
         }
-        if (context)
+        if (context) {
+            if (
+                result.status === "PASS"
+                && usesZendeskAccountSession
+                && effectiveStorageState
+                && result.runtime.authFailure !== true
+                && page
+                && !page.isClosed()
+                && !crashed
+                && !isZendeskSignInRedirectUrl(page.url())
+            ) {
+                await context.storageState({ path: effectiveStorageState }).catch(() => undefined);
+            }
             try {
                 await context.close();
             }
@@ -1156,6 +1199,7 @@ export async function executeAttempt(
                 result.errors.push("Browser context cleanup failed.");
                 logCollector.push("error", "runner", "Browser context cleanup failed.");
             }
+        }
         if (screenshot && options.screenshotDirectory) {
             try { result.screenshot = await saveScreenshot(options.screenshotDirectory, result, screenshot.bytes, screenshot.maskedCategories); }
             catch {
@@ -1176,6 +1220,7 @@ export async function executeAttempt(
 export async function runBrowserCases(items: readonly InstructionCase[], options: RunnerOptions, progress: (message: string) => void = () => { }): Promise<CaseResult[]> {
     const results: CaseResult[] = [];
     const blockedLoginGroups = new Set<string>();
+    let invalidZendeskSession = false;
     const producers = new Map<string, InstructionCase | null>();
     for (const item of items) {
         if (ticketSubjectFill(item) && !submittedTicketNavigation(item)) {
@@ -1306,6 +1351,11 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             try {
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
+                if (invalidZendeskSession && requiresZendeskAccountSession(item)) {
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", new ZendeskAccountSessionExpiredError().message, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
                 }
@@ -1449,6 +1499,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const summary = summarize(item, attempts, evidenceContext);
                 if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
+                if (attempts.some(attempt => attempt.runtime.authFailure === true && attempt.runtime.authProvider === "zendesk_account")) {
+                    invalidZendeskSession = true;
+                }
                 if (options.screenshotDirectory) {
                     await retainScreenshots(options.screenshotDirectory, summary);
                     const refreshedEvidence = buildFailureEvidence({

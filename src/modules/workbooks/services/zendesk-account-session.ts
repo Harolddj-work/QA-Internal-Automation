@@ -1,7 +1,7 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -9,6 +9,13 @@ import {
   encryptOAuthSecret,
 } from "@/modules/oauth-library/services/oauth-crypto";
 import { isValidZendeskSubdomain } from "@/modules/workbooks/services/zendesk-oauth-store";
+import {
+  buildDomainScopedCookieHeader,
+  isAgentWorkspaceReadyUrl,
+  probeZendeskSessionLive,
+  type ZendeskSessionValidationOutcome,
+  type ZendeskSessionVerificationState,
+} from "@/modules/workbooks/services/zendesk-session-core";
 
 export interface ZendeskAccountSessionSummary {
   signedIn: true;
@@ -18,29 +25,57 @@ export interface ZendeskAccountSessionSummary {
   role: string | null;
   signedInAt: string;
   expiresAt: string;
+  lastVerifiedAt: string | null;
+  verificationState: Exclude<ZendeskSessionVerificationState, "verifying" | "disconnected">;
 }
 
 export type ZendeskAccountSessionStatus =
   | ZendeskAccountSessionSummary
-  | { signedIn: false };
+  | {
+      signedIn: false;
+      verificationState?: "expired" | "disconnected";
+      subdomain?: string;
+      reason?: string;
+    };
+
+export interface ZendeskSessionValidationResponse {
+  outcome: ZendeskSessionValidationOutcome | "disconnected";
+  session: ZendeskAccountSessionSummary | null;
+  subdomain: string | null;
+  reason?: string;
+  httpStatus?: number;
+}
+
+export interface MaterializedZendeskStorageState {
+  statePath: string;
+  subdomain: string;
+  sessionRevision: string;
+  accountEmail: string | null;
+}
 
 interface StoredEncryptedZendeskSession {
   version: 1;
   userId: string;
+  sessionRevision?: string;
   subdomain: string;
   accountName: string | null;
   accountEmail: string | null;
   role: string | null;
   signedInAt: string;
   expiresAt: string;
+  lastVerifiedAt?: string | null;
+  verificationState?: Exclude<ZendeskSessionVerificationState, "verifying" | "disconnected">;
   storageStateEncrypted: string;
 }
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours local retention policy (not proof of live auth)
+const RECENT_VERIFICATION_WINDOW_MS = 30 * 1000; // Avoid redundant live probes within 30s
 const INTERACTIVE_LOGIN_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+const WORKSPACE_SETTLE_TIMEOUT_MS = 15_000; // Bounded wait for /agent workspace readiness
 const SESSION_DIR = path.join(os.tmpdir(), "qa-zendesk-account-sessions");
 const CACHE_SYMBOL = Symbol.for("qa.zendesk.account.session.cache");
 const LOCK_SYMBOL = Symbol.for("qa.zendesk.account.login.locks");
+const WRITE_LOCK_SYMBOL = Symbol.for("qa.zendesk.account.write.locks");
 
 function getCache(): Map<string, StoredEncryptedZendeskSession> {
   const globalRecord = globalThis as Record<
@@ -65,6 +100,35 @@ function getLoginLocks(): Set<string> {
   return locks;
 }
 
+function getWriteLocks(): Map<string, Promise<void>> {
+  const globalRecord = globalThis as Record<symbol, Map<string, Promise<void>> | undefined>;
+  let locks = globalRecord[WRITE_LOCK_SYMBOL];
+  if (!locks) {
+    locks = new Map();
+    globalRecord[WRITE_LOCK_SYMBOL] = locks;
+  }
+  return locks;
+}
+
+async function withUserSessionLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const locks = getWriteLocks();
+  const previous = locks.get(userId) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  locks.set(userId, previous.then(() => current));
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (locks.get(userId) === current) {
+      locks.delete(userId);
+    }
+  }
+}
+
 function sessionFilePath(userId: string): string {
   const hash = createHash("sha256").update(userId).digest("hex");
   return path.join(SESSION_DIR, `${hash}.json`);
@@ -78,6 +142,23 @@ function normalizeSubdomain(raw: string): string {
     .split("/")[0]!
     .replace(/\.zendesk\.com$/i, "")
     .trim();
+}
+
+function toSummary(record: StoredEncryptedZendeskSession): ZendeskAccountSessionSummary {
+  const lastVerifiedAt = record.lastVerifiedAt ?? null;
+  const verificationState = record.verificationState
+    ?? (lastVerifiedAt ? "verified" : "saved");
+  return {
+    signedIn: true,
+    subdomain: record.subdomain,
+    accountName: record.accountName,
+    accountEmail: record.accountEmail,
+    role: record.role,
+    signedInAt: record.signedInAt,
+    expiresAt: record.expiresAt,
+    lastVerifiedAt,
+    verificationState,
+  };
 }
 
 async function readStoredSession(
@@ -106,7 +187,12 @@ async function readStoredSession(
       await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
       return null;
     }
-    const valid = parsed as StoredEncryptedZendeskSession;
+    const valid: StoredEncryptedZendeskSession = {
+      ...(parsed as StoredEncryptedZendeskSession),
+      sessionRevision: parsed.sessionRevision || parsed.signedInAt || "legacy",
+      lastVerifiedAt: parsed.lastVerifiedAt ?? null,
+      verificationState: parsed.verificationState ?? "saved",
+    };
     cache.set(userId, valid);
     return valid;
   } catch {
@@ -114,15 +200,17 @@ async function readStoredSession(
   }
 }
 
-async function writeStoredSession(
+async function writeStoredSessionAtomically(
   record: StoredEncryptedZendeskSession,
 ): Promise<void> {
   await mkdir(SESSION_DIR, { recursive: true, mode: 0o700 });
   const target = sessionFilePath(record.userId);
-  await writeFile(target, JSON.stringify(record), {
+  const tmpTarget = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmpTarget, JSON.stringify(record), {
     encoding: "utf8",
     mode: 0o600,
   });
+  await rename(tmpTarget, target);
   getCache().set(record.userId, record);
 }
 
@@ -130,32 +218,172 @@ export async function getZendeskAccountSessionStatus(
   userId: string,
 ): Promise<ZendeskAccountSessionStatus> {
   const stored = await readStoredSession(userId);
-  if (!stored) return { signedIn: false };
-  return {
-    signedIn: true,
-    subdomain: stored.subdomain,
-    accountName: stored.accountName,
-    accountEmail: stored.accountEmail,
-    role: stored.role,
-    signedInAt: stored.signedInAt,
-    expiresAt: stored.expiresAt,
-  };
+  if (!stored) return { signedIn: false, verificationState: "disconnected" };
+  return toSummary(stored);
 }
 
 export async function clearZendeskAccountSession(userId: string): Promise<void> {
-  getCache().delete(userId);
-  await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
+  await withUserSessionLock(userId, async () => {
+    getCache().delete(userId);
+    await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
+  });
+}
+
+export async function clearZendeskAccountSessionIfMatching(
+  userId: string,
+  expectedRevision: string,
+): Promise<boolean> {
+  return withUserSessionLock(userId, async () => {
+    const current = await readStoredSession(userId);
+    if (!current || current.sessionRevision !== expectedRevision) {
+      return false;
+    }
+    getCache().delete(userId);
+    await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
+    return true;
+  });
+}
+
+/**
+ * Performs a bounded, read-only live authentication probe against Zendesk to
+ * verify whether the user's saved session is still accepted. Preserves the
+ * saved session on temporary network/429/5xx or 403 permission responses, and
+ * clears stale credentials only when expiration/rejection is confirmed.
+ */
+export async function validateZendeskAccountSession(
+  userId: string,
+  options?: {
+    expectedSubdomain?: string | null;
+    forceRefresh?: boolean;
+    fetchFn?: typeof fetch;
+  },
+): Promise<ZendeskSessionValidationResponse> {
+  const stored = await readStoredSession(userId);
+  if (!stored) {
+    return {
+      outcome: "disconnected",
+      session: null,
+      subdomain: null,
+      reason: "No saved Zendesk Account session found.",
+    };
+  }
+
+  const expectedSubdomain = options?.expectedSubdomain
+    ? normalizeSubdomain(options.expectedSubdomain)
+    : null;
+  if (expectedSubdomain && stored.subdomain !== expectedSubdomain) {
+    return {
+      outcome: "invalid",
+      session: toSummary(stored),
+      subdomain: stored.subdomain,
+      reason: `Your saved session is for ${stored.subdomain}.zendesk.com, but this run targets ${expectedSubdomain}.zendesk.com. Reconnect in Connections.`,
+    };
+  }
+
+  // Avoid redundant probes when the session was verified within the last 30s.
+  if (
+    !options?.forceRefresh
+    && stored.verificationState === "verified"
+    && stored.lastVerifiedAt
+    && Date.now() - Date.parse(stored.lastVerifiedAt) < RECENT_VERIFICATION_WINDOW_MS
+  ) {
+    return {
+      outcome: "valid",
+      session: toSummary(stored),
+      subdomain: stored.subdomain,
+    };
+  }
+
+  let plaintextState: string;
+  try {
+    plaintextState = decryptOAuthSecret(stored.storageStateEncrypted);
+  } catch {
+    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "");
+    return {
+      outcome: "invalid",
+      session: null,
+      subdomain: stored.subdomain,
+      reason: "The saved Zendesk session could not be decrypted. Reconnect your account in Connections.",
+    };
+  }
+
+  const probe = await probeZendeskSessionLive({
+    subdomain: stored.subdomain,
+    storageStateJson: plaintextState,
+    expectedEmail: stored.accountEmail,
+    ...(options?.fetchFn ? { fetchFn: options.fetchFn } : {}),
+  });
+
+  if (probe.outcome === "valid") {
+    const updated = await withUserSessionLock(userId, async () => {
+      const current = await readStoredSession(userId);
+      if (!current || current.sessionRevision !== stored.sessionRevision) {
+        return current;
+      }
+      const next: StoredEncryptedZendeskSession = {
+        ...current,
+        accountName: probe.accountName ?? current.accountName,
+        accountEmail: probe.accountEmail ?? current.accountEmail,
+        role: probe.role ?? current.role,
+        lastVerifiedAt: probe.verifiedAt ?? new Date().toISOString(),
+        verificationState: "verified",
+      };
+      await writeStoredSessionAtomically(next);
+      return next;
+    });
+    return {
+      outcome: "valid",
+      session: updated ? toSummary(updated) : toSummary(stored),
+      subdomain: stored.subdomain,
+      httpStatus: probe.httpStatus,
+    };
+  }
+
+  if (probe.outcome === "expired" || probe.outcome === "invalid") {
+    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "");
+    return {
+      outcome: probe.outcome,
+      session: null,
+      subdomain: stored.subdomain,
+      httpStatus: probe.httpStatus,
+      reason:
+        probe.reason
+        ?? "Your Zendesk session is no longer valid. Reconnect your account in Connections before running these test cases.",
+    };
+  }
+
+  // Temporary unavailability (network, 429, 5xx) or HTTP 403 permission denial:
+  // preserve the saved session rather than deleting a potentially valid session.
+  if (probe.outcome === "unavailable") {
+    await withUserSessionLock(userId, async () => {
+      const current = await readStoredSession(userId);
+      if (!current || current.sessionRevision !== stored.sessionRevision) return;
+      await writeStoredSessionAtomically({
+        ...current,
+        verificationState: "unavailable",
+      });
+    });
+  }
+
+  const latest = await readStoredSession(userId);
+  return {
+    outcome: probe.outcome,
+    session: latest ? toSummary(latest) : toSummary(stored),
+    subdomain: stored.subdomain,
+    httpStatus: probe.httpStatus,
+    reason: probe.reason,
+  };
 }
 
 /**
  * Decrypts the user's saved Zendesk browser session (`storageState`) into a
- * temporary `0o600` JSON file inside the run's scratch directory so Playwright
- * can authenticate direct Zendesk API calls without exposing cookies to the UI.
+ * temporary `0o600` JSON file inside the run's scratch directory along with
+ * revision metadata for safe post-run refresh or invalidation.
  */
-export async function materializeZendeskStorageStateFile(
+export async function materializeZendeskStorageStateWithMeta(
   userId: string,
   targetDirectory: string,
-): Promise<string | null> {
+): Promise<MaterializedZendeskStorageState | null> {
   const stored = await readStoredSession(userId);
   if (!stored) return null;
 
@@ -163,21 +391,82 @@ export async function materializeZendeskStorageStateFile(
   try {
     plaintextState = decryptOAuthSecret(stored.storageStateEncrypted);
   } catch {
-    await clearZendeskAccountSession(userId);
+    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "");
     return null;
   }
 
   await mkdir(targetDirectory, { recursive: true, mode: 0o700 });
   const statePath = path.join(targetDirectory, "zendesk-storage-state.json");
   await writeFile(statePath, plaintextState, { encoding: "utf8", mode: 0o600 });
-  return statePath;
+  return {
+    statePath,
+    subdomain: stored.subdomain,
+    sessionRevision: stored.sessionRevision ?? stored.signedInAt,
+    accountEmail: stored.accountEmail,
+  };
+}
+
+export async function materializeZendeskStorageStateFile(
+  userId: string,
+  targetDirectory: string,
+): Promise<string | null> {
+  const materialized = await materializeZendeskStorageStateWithMeta(userId, targetDirectory);
+  return materialized?.statePath ?? null;
+}
+
+/**
+ * Securely persists rotated session cookies captured during an execution run.
+ * Guards against stale runs overwriting a newer session and refuses to restore
+ * a session that the user explicitly disconnected during the run.
+ */
+export async function refreshZendeskStorageStateFromFile(
+  userId: string,
+  statePath: string,
+  expectedSubdomain: string,
+  expectedRevision: string,
+): Promise<boolean> {
+  let refreshedJson: string;
+  try {
+    refreshedJson = await readFile(statePath, "utf8");
+  } catch {
+    return false;
+  }
+
+  const normalizedSubdomain = normalizeSubdomain(expectedSubdomain);
+  const targetHost = `${normalizedSubdomain}.zendesk.com`;
+  const { matchedCookieCount } = buildDomainScopedCookieHeader(refreshedJson, targetHost);
+  if (matchedCookieCount === 0) {
+    return false;
+  }
+
+  return withUserSessionLock(userId, async () => {
+    const current = await readStoredSession(userId);
+    // Never restore a disconnected session or overwrite a newer interactive sign-in.
+    if (
+      !current
+      || current.subdomain !== normalizedSubdomain
+      || current.sessionRevision !== expectedRevision
+    ) {
+      return false;
+    }
+
+    const sealed = encryptOAuthSecret(refreshedJson);
+    const nowIso = new Date().toISOString();
+    await writeStoredSessionAtomically({
+      ...current,
+      storageStateEncrypted: sealed.encrypted,
+      lastVerifiedAt: nowIso,
+      verificationState: "verified",
+    });
+    return true;
+  });
 }
 
 /**
  * Opens a visible Chromium window to `https://<subdomain>.zendesk.com/agent` so
- * a QA user can sign in normally (password, SSO, or 2FA). Automatically captures
- * and encrypts the authenticated Zendesk session as soon as login completes,
- * then closes the sign-in window.
+ * a QA user can sign in normally (password, SSO, or 2FA). Waits until both the
+ * authenticated user endpoint AND the Zendesk Agent Workspace page are ready
+ * before capturing and encrypting `storageState`, then closes the window.
  */
 export async function startInteractiveZendeskBrowserLogin(
   userId: string,
@@ -310,36 +599,79 @@ export async function startInteractiveZendeskBrowserLogin(
       };
     }
 
+    // Wait for Agent Workspace navigation to settle (not on /auth/ or /access/ challenge)
+    // before capturing storageState so workspace cookies and localStorage are complete.
+    const settleDeadline = Math.min(deadline, Date.now() + WORKSPACE_SETTLE_TIMEOUT_MS);
+    while (Date.now() < settleDeadline) {
+      if (closedByUser || !browser.isConnected()) {
+        return {
+          ok: false,
+          status: 400,
+          error: "Zendesk sign-in window was closed before Agent Workspace finished loading.",
+        };
+      }
+      const currentUrl = page.url();
+      const loginInputVisible = await page
+        .locator('#user_email, input[type="password"]')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (isAgentWorkspaceReadyUrl(currentUrl, subdomain) && !loginInputVisible) {
+        await page.waitForLoadState("domcontentloaded", { timeout: 3000 }).catch(() => undefined);
+        // Brief settle pause for post-redirect workspace cookies/localStorage writes.
+        await new Promise<void>((resolve) => setTimeout(resolve, 800));
+        break;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+    }
+
+    if (!isAgentWorkspaceReadyUrl(page.url(), subdomain)) {
+      return {
+        ok: false,
+        status: 408,
+        error: `Zendesk authenticated the account, but Agent Workspace (${subdomain}.zendesk.com/agent) did not finish loading. Try signing in again.`,
+      };
+    }
+
     const storageState = await context.storageState();
-    const sealed = encryptOAuthSecret(JSON.stringify(storageState));
+    const serializedState = JSON.stringify(storageState);
+    const { matchedCookieCount } = buildDomainScopedCookieHeader(
+      serializedState,
+      `${subdomain}.zendesk.com`,
+    );
+    if (matchedCookieCount === 0) {
+      return {
+        ok: false,
+        status: 500,
+        error: `No session cookies were captured for ${subdomain}.zendesk.com. Try signing in again.`,
+      };
+    }
+
+    const sealed = encryptOAuthSecret(serializedState);
     const now = new Date();
+    const nowIso = now.toISOString();
     const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
 
     const record: StoredEncryptedZendeskSession = {
       version: 1,
       userId,
+      sessionRevision: randomUUID(),
       subdomain,
       accountName: verifiedUser.name,
       accountEmail: verifiedUser.email,
       role: verifiedUser.role,
-      signedInAt: now.toISOString(),
+      signedInAt: nowIso,
       expiresAt,
+      lastVerifiedAt: nowIso,
+      verificationState: "verified",
       storageStateEncrypted: sealed.encrypted,
     };
 
-    await writeStoredSession(record);
+    await withUserSessionLock(userId, () => writeStoredSessionAtomically(record));
 
     return {
       ok: true,
-      session: {
-        signedIn: true,
-        subdomain: record.subdomain,
-        accountName: record.accountName,
-        accountEmail: record.accountEmail,
-        role: record.role,
-        signedInAt: record.signedInAt,
-        expiresAt: record.expiresAt,
-      },
+      session: toSummary(record),
     };
   } catch (error) {
     return {

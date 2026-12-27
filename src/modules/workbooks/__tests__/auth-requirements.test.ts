@@ -245,4 +245,171 @@ describe("Workbook Auth Requirements & Key Masking", () => {
       assert.equal(entry.caseCount, 0);
     }
   });
+
+  it("does not detect Gmail connection when a @gmail.com address is only used in Test Data", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "REG-S1-3-005 Verify requester details",
+        testData: [
+          "URL: https://bimb-sandbox.zendesk.com/agent/tickets/402",
+          "Requester Name: Test Customer",
+          "Requester Email: customer.test@gmail.com",
+        ].join("\n"),
+        steps: "1. Navigate to the URL in Test Data",
+        expected: 'The text "Test Customer" is displayed',
+      },
+    ]);
+
+    assert.equal(detected.zendesk_account.detected, true);
+    assert.equal(detected.zendesk_account.caseCount, 1);
+    assert.equal(detected.gmail.detected, false);
+    assert.equal(detected.gmail.caseCount, 0);
+    assert.equal(detected.email_smtp.detected, false);
+  });
+
+  it("does not detect Gmail connection when a @gmail.com address appears in Expected Result", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "Verify requester email in ticket",
+        testData: "URL: https://bimb-sandbox.zendesk.com/agent/tickets/402",
+        steps: "1. Navigate to the URL in Test Data",
+        expected: 'The text "customer.test@gmail.com" is displayed',
+      },
+    ]);
+
+    assert.equal(detected.zendesk_account.detected, true);
+    assert.equal(detected.zendesk_account.caseCount, 1);
+    assert.equal(detected.gmail.detected, false);
+    assert.equal(detected.gmail.caseCount, 0);
+  });
+
+  it("does not detect Gmail connection when a @gmail.com address appears in a Zendesk validation instruction", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "Verify requester email inside Zendesk",
+        testData: "URL: https://bimb-sandbox.zendesk.com/agent/tickets/402",
+        steps: [
+          "1. Navigate to the URL in Test Data",
+          '2. Fill [name="requester_email"] with "customer.test@gmail.com"',
+        ].join("\n"),
+        expected: '[data-test-id="requester-email"] displays "customer.test@gmail.com"',
+      },
+    ]);
+
+    assert.equal(detected.zendesk_account.detected, true);
+    assert.equal(detected.zendesk_account.caseCount, 1);
+    assert.equal(detected.gmail.detected, false);
+    assert.equal(detected.gmail.caseCount, 0);
+  });
+
+  it("detects Gmail connection for actual Gmail navigation targets", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "Navigate to mail.google.com via Test Data",
+        testData: "URL: https://mail.google.com/mail/u/0/#inbox",
+        steps: "1. Navigate to the URL in Test Data",
+      },
+      {
+        title: "Navigate to https://gmail.com in step",
+        steps: "1. Navigate to https://gmail.com",
+      },
+      {
+        title: "Navigate to www.gmail.com in step",
+        steps: "1. Go to www.gmail.com",
+      },
+      {
+        title: "Navigate to Gmail by name",
+        steps: "1. Navigate to Gmail",
+      },
+    ]);
+
+    assert.equal(detected.gmail.detected, true);
+    assert.equal(detected.gmail.caseCount, 4);
+    assert.equal(detected.email_smtp.detected, false);
+  });
+
+  it("detects Gmail connection for Gmail inbox operations", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "Open Gmail inbox and search",
+        steps: [
+          "1. Open Gmail inbox",
+          '2. Search for "Ticket #402"',
+        ].join("\n"),
+        expected: 'The text "Ticket #402" is displayed',
+      },
+      {
+        title: "Compose email in Gmail",
+        steps: [
+          "1. Sign in to Gmail",
+          '2. Click "Compose" in Gmail',
+        ].join("\n"),
+      },
+      {
+        title: "Verify reply in Gmail inbox",
+        steps: "1. Check Gmail inbox for auto-acknowledgement",
+        expected: 'The text "Terima kasih" is displayed in Gmail inbox',
+      },
+    ]);
+
+    assert.equal(detected.gmail.detected, true);
+    assert.equal(detected.gmail.caseCount, 3);
+    assert.equal(detected.email_smtp.detected, false);
+  });
+
+  it("retains SMTP and IMAP connection detection even when using @gmail.com addresses", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "SMTP send and IMAP reply wait",
+        testData: [
+          "TO: support@example.com",
+          "FROM: sender.qa@gmail.com",
+          "SUBJECT: BIMB Inquiry",
+        ].join("\n"),
+        steps: [
+          "1. Send email using Test Data",
+          "2. Wait for email reply",
+        ].join("\n"),
+        expected: 'Email reply contains "Terima kasih"',
+      },
+    ]);
+
+    assert.equal(detected.email_smtp.detected, true);
+    assert.equal(detected.email_smtp.caseCount, 1);
+    assert.equal(detected.gmail.detected, false);
+    assert.equal(detected.gmail.caseCount, 0);
+  });
+
+  it("accurately distinguishes mixed Zendesk and Gmail workflows", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "Zendesk-only case with Gmail requester data",
+        testData: [
+          "URL: https://bimb-sandbox.zendesk.com/agent/tickets/402",
+          "Requester Email: customer.test@gmail.com",
+        ].join("\n"),
+        steps: "1. Navigate to the URL in Test Data",
+        expected: 'The text "customer.test@gmail.com" is displayed',
+      },
+      {
+        title: "Combined Gmail + Zendesk workflow",
+        steps: [
+          "1. Open https://mail.google.com/mail/u/0/#inbox",
+          "2. Navigate to https://bimb-sandbox.zendesk.com/agent/tickets/402",
+        ].join("\n"),
+        expected: 'The text "Bank Islam" is displayed',
+      },
+      {
+        title: "Gmail-only inbox verification",
+        steps: "1. Open Gmail inbox",
+        expected: 'The text "Bank Islam" is displayed',
+      },
+    ]);
+
+    assert.equal(detected.zendesk_account.detected, true);
+    assert.equal(detected.zendesk_account.caseCount, 2);
+    assert.equal(detected.gmail.detected, true);
+    assert.equal(detected.gmail.caseCount, 2);
+    assert.equal(detected.email_smtp.detected, false);
+  });
 });

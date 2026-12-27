@@ -408,7 +408,24 @@ export function WorkbookConnectionsDialog({
                         <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                           {meta.label}
                         </h3>
-                        {connected ? (
+                        {id === "zendesk_account" && zendeskAccountSession ? (
+                          <Badge
+                            variant={
+                              zendeskAccountSession.verificationState === "verified"
+                                ? "emerald"
+                                : zendeskAccountSession.verificationState === "unavailable"
+                                  ? "gold"
+                                  : "muted"
+                            }
+                            className="text-[11px]"
+                          >
+                            {zendeskAccountSession.verificationState === "verified"
+                              ? "Verified"
+                              : zendeskAccountSession.verificationState === "unavailable"
+                                ? "Unavailable"
+                                : "Saved"}
+                          </Badge>
+                        ) : connected ? (
                           <Badge variant="emerald" className="text-[11px]">
                             Connected
                           </Badge>

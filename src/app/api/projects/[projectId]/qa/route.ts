@@ -29,7 +29,7 @@ import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-polic
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
 import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
-import { getZendeskAccountSessionStatus } from "@/modules/workbooks/services/zendesk-account-session";
+import { validateZendeskAccountSession } from "@/modules/workbooks/services/zendesk-account-session";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 import { browserAccountForAuthoringSource } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
@@ -311,19 +311,35 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           if (environment && (zendesk.requiresStrictBrowserSession || ((zendesk.requiresZendeskOAuth || zendesk.requiresZendeskAccountLogin) && environment.auth_mode !== "zendesk_oauth"))) {
             return problem("The selected environment does not reuse a saved Zendesk browser session. For Zendesk staff pages, clear the environment selection to use Zendesk Account Sign-In, or configure Browser login with explicit login steps. For API checks, configure Zendesk OAuth in the environment.");
           }
-          const [statuses, account] = await Promise.all([
+          const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
+          const [statuses, accountValidation] = await Promise.all([
             Promise.all(Array.from(required, async provider => ({
               provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
             }))),
-            !environment && zendesk.requiresZendeskAccountLogin ? getZendeskAccountSessionStatus(auth.user.id) : null,
+            !environment && zendesk.requiresZendeskAccountLogin
+              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
+              : null,
           ]);
-          const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
-          const hasZendeskAccount = account?.signedIn === true && (!accountSite || account.subdomain === accountSite);
+          const account = accountValidation?.session ?? null;
+          const hasZendeskAccount = Boolean(
+            accountValidation
+            && (accountValidation.outcome === "valid"
+              || accountValidation.outcome === "unavailable"
+              || accountValidation.outcome === "permission_denied")
+            && account
+            && (!accountSite || account.subdomain === accountSite),
+          );
           return Response.json({
             missing: statuses.filter(status => !status.signedIn).map(status => status.provider),
             zendesk,
-            zendeskAccount: account?.signedIn ? account : null,
+            zendeskAccount: account,
             hasZendeskAccount,
+            ...(accountValidation
+              ? {
+                  zendeskValidationOutcome: accountValidation.outcome,
+                  ...(accountValidation.reason ? { zendeskValidationReason: accountValidation.reason } : {}),
+                }
+              : {}),
           }, { headers: privateHeaders });
         }
         const { items: hydratedCases, secretValues } = environment

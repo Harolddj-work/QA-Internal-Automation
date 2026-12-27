@@ -10,11 +10,14 @@ import { getSupabaseServerConfig } from "@/config/env";
 import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { isExecutionRunCancelled, watchRunCancellation } from "./run-cancellation";
-import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
+import { detectCaseListAuthRequirements, TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
 import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
 import {
+  clearZendeskAccountSessionIfMatching,
   getZendeskAccountSessionStatus,
-  materializeZendeskStorageStateFile,
+  materializeZendeskStorageStateWithMeta,
+  refreshZendeskStorageStateFromFile,
+  validateZendeskAccountSession,
 } from "@/modules/workbooks/services/zendesk-account-session";
 import { getUserEmailConnection } from "@/modules/workbooks/services/email-connection-store";
 import {
@@ -326,10 +329,32 @@ export async function executeQaRunDirectly(input: {
       }
     }
 
-    const zendeskStorageStatePath = await materializeZendeskStorageStateFile(
-      input.userId,
-      tempDir,
-    );
+    const authReq = !environment
+      ? detectCaseListAuthRequirements(hydratedSelection.map((item) => item.content))
+      : null;
+    const expectedZendeskSubdomain =
+      input.zendeskSubdomain?.trim()
+      || authReq?.zendeskStaffSubdomain
+      || authReq?.zendeskApiSubdomain
+      || authReq?.zendeskSubdomain
+      || null;
+
+    if (!environment && authReq?.requiresZendeskAccountLogin && !input.zendeskOAuthKey) {
+      const validation = await validateZendeskAccountSession(input.userId, {
+        expectedSubdomain: expectedZendeskSubdomain,
+      });
+      if (validation.outcome === "expired" || validation.outcome === "invalid" || validation.outcome === "disconnected") {
+        throw new Error(
+          validation.reason
+          ?? "Your Zendesk session is no longer valid. Reconnect your account in Connections before running these test cases.",
+        );
+      }
+    }
+
+    const materializedZendesk = !environment
+      ? await materializeZendeskStorageStateWithMeta(input.userId, tempDir)
+      : null;
+    const zendeskStorageStatePath = materializedZendesk?.statePath ?? null;
     const browserAccountEnv = await materializeBrowserAccountSessions(input.userId, tempDir);
     const accountStatus = await getZendeskAccountSessionStatus(input.userId);
     const emailConnection = getUserEmailConnection(input.userId);
@@ -526,6 +551,29 @@ export async function executeQaRunDirectly(input: {
       cases: CaseResult[];
       environment?: TargetEnvironmentMetadata;
     };
+
+    if (materializedZendesk) {
+      const zendeskAuthFailed = rawResults.cases.some((row) =>
+        row.attempts.some(
+          (attempt) =>
+            attempt.runtime?.authFailure === true
+            && attempt.runtime?.authProvider === "zendesk_account",
+        ),
+      );
+      if (zendeskAuthFailed) {
+        await clearZendeskAccountSessionIfMatching(
+          input.userId,
+          materializedZendesk.sessionRevision,
+        ).catch(() => undefined);
+      } else if (rawResults.cases.some((row) => qaOutcome(row) === "PASS")) {
+        await refreshZendeskStorageStateFromFile(
+          input.userId,
+          materializedZendesk.statePath,
+          materializedZendesk.subdomain,
+          materializedZendesk.sessionRevision,
+        ).catch(() => undefined);
+      }
+    }
 
     const scrub = (text: string) => redactSecretValuesInText(text, secretValues);
     const sourceByKey = new Map(selection.map((item) => [item.key, item]));
