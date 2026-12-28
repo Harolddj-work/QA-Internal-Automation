@@ -1,11 +1,11 @@
 import { messagePattern } from "./message-match.js";
-import { openMatchingInstagramDm } from "./zendesk-dm-view.ts";
+import { openMatchingInstagramDm, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import { isZendeskApiUrl, resolveOAuthPlaceholders, ZendeskOAuthAccessError } from "./oauth.js";
 import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
 import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
-export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "openInstagramDmInZendesk"]);
+export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "openInstagramDmInZendesk", "openZendeskTicketEvents"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
     const exact = spec.exact === undefined ? {} : { exact: spec.exact };
@@ -49,7 +49,32 @@ export async function runAction(
         return;
     }
     if (action.type === "openInstagramDmInZendesk") {
-        await openMatchingInstagramDm(page, action.message, origins, timeout, runtimeSecrets?.signal);
+        await openMatchingInstagramDm(page, action.message, origins, timeout, runtimeSecrets?.signal, action.interaction);
+        return;
+    }
+    if (action.type === "openZendeskTicketEvents") {
+        const ticket = new URL(page.url());
+        assertApprovedUrl(ticket.href, origins);
+        const ticketId = zendeskTicketId(ticket);
+        if (!ticketId) {
+            throw new ZendeskDmViewError("Open a Zendesk Agent Workspace ticket before opening Events.");
+        }
+        const events = page.getByRole("button", { name: /^(?:show (?:all )?|view (?:ticket )?)?(?:ticket )?(?:events|event logs)$/i })
+            .or(page.locator('button[title="Events" i], button[title="Show all events" i], button[data-test-id="ticket-events-button"]'))
+            .filter({ visible: true });
+        const conversations = page.getByRole("button", { name: "Conversations", exact: true }).filter({ visible: true });
+        await events.or(conversations).first().waitFor({ state: "visible", timeout });
+        if (await events.count() > 0) {
+            if (await events.getAttribute("aria-pressed") !== "true") await events.click({ timeout });
+        } else {
+            await conversations.click({ timeout });
+            await page.getByRole("menuitem", { name: "Events", exact: true })
+                .or(page.getByRole("option", { name: "Events", exact: true })).click({ timeout });
+        }
+        const current = new URL(page.url());
+        if (current.origin !== ticket.origin || zendeskTicketId(current) !== ticketId) {
+            throw new ZendeskDmViewError("The Events control left the matched Zendesk ticket.");
+        }
         return;
     }
     if (!('locator' in action))
@@ -111,8 +136,9 @@ export async function runAction(
 
             // Iteratively scroll scrollable containers (e.g. Zendesk Agent Event Logs)
             // and the page viewport until the target element/text becomes visible.
+            let direction = 1;
             while (Date.now() < deadline) {
-                const scrolled = await page.evaluate(() => {
+                const scrolled = await page.evaluate(direction => {
                     let moved = false;
                     const candidates = Array.from(document.querySelectorAll<HTMLElement>("*")).filter((el) => {
                         const style = window.getComputedStyle(el);
@@ -126,14 +152,14 @@ export async function runAction(
                     for (const el of candidates) {
                         const before = el.scrollTop;
                         const step = Math.max(250, Math.round(el.clientHeight * 0.75));
-                        el.scrollTop = Math.min(el.scrollHeight, before + step);
-                        if (el.scrollTop > before) moved = true;
+                        el.scrollTop = before + direction * step;
+                        if (el.scrollTop !== before) moved = true;
                     }
                     const winBefore = window.scrollY;
-                    window.scrollBy(0, Math.max(300, Math.round(window.innerHeight * 0.75)));
-                    if (window.scrollY > winBefore) moved = true;
+                    window.scrollBy(0, direction * Math.max(300, Math.round(window.innerHeight * 0.75)));
+                    if (window.scrollY !== winBefore) moved = true;
                     return moved;
-                });
+                }, direction);
 
                 await page.waitForTimeout(250);
                 if (await isFound()) {
@@ -147,7 +173,8 @@ export async function runAction(
                         await visibleTarget.scrollIntoViewIfNeeded({ timeout: Math.max(500, deadline - Date.now()) });
                         return;
                     }
-                    break;
+                    if (direction === -1) break;
+                    direction = -1;
                 }
             }
 

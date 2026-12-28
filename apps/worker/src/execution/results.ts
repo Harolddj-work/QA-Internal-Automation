@@ -387,7 +387,7 @@ export function classify(attempts: readonly AttemptResult[]): CaseStatus {
     if (last.status === "PASS" && passes > 0) return "FLAKY";
     if (attempts.some(a => a.status === "ERROR")) return "CANNOT RUN";
     if (passes > 0) return "FLAKY";
-    if (last.runtime.emailSendAttempted === true || attempts.some(a => a.runtime.twoFactorFailed === true)) return "FAIL";
+    if (last.runtime.emailSendAttempted === true || last.runtime.instagramCommentAttempted === true || attempts.some(a => a.runtime.twoFactorFailed === true)) return "FAIL";
     return attempts.length >= MAX_ATTEMPTS ? "FAIL" : "CANNOT RUN";
 }
 export function blocked(
@@ -433,7 +433,9 @@ export function summarize(item: SourceIdentity, attempts: AttemptResult[], evide
     const retryPrefix = passedAfterRetry
         ? `Passed after retry (Attempt ${attempts.at(-1)?.attempt ?? attempts.length}/${attempts.length}). `
         : "";
-    const guidance = !passedAfterRetry && attempts.at(-1)?.runtime.emailSendAttempted === true
+    const guidance = !passedAfterRetry && attempts.at(-1)?.runtime.instagramCommentAttempted === true
+        ? "Automatic retry stopped after an Instagram comment was attempted. Check the post before rerunning."
+        : !passedAfterRetry && attempts.at(-1)?.runtime.emailSendAttempted === true
         ? "Automatic retry stopped after an email send was attempted. Check whether the message was delivered before rerunning."
         : status === "FAIL"
             ? "Review expected and observed UI state."

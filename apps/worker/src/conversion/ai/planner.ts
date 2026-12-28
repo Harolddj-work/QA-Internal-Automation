@@ -119,6 +119,7 @@ function actionDescription(action: JsonRecord): string {
     case "scroll": return "Scroll until the specified interface element or text is visible.";
     case "sendEmail": return "Send email via configured SMTP mailbox.";
     case "openInstagramDmInZendesk": return "Open the matching Instagram DM from Zendesk Views.";
+    case "openZendeskTicketEvents": return "Open Events on the Zendesk ticket.";
     case "waitForEmailReply": return "Wait for email reply via configured IMAP inbox.";
     case "waitFor": return "Wait for the specified element to reach the requested state.";
     case "sendMessage": return "Send the specified message through the selected conversation transport.";
@@ -160,7 +161,7 @@ function normalizeActions(
   if (!Array.isArray(value)) throw new PlannerOutputError("Planner output must include an actions array.");
   const inferredTransport = getTransport(channel);
   const browserActions = new Set(["click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
-  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "waitForEmailReply", "openInstagramDmInZendesk", "sendMessage", "expectResponse", "unsupported"]);
+  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "waitForEmailReply", "openInstagramDmInZendesk", "openZendeskTicketEvents", "sendMessage", "expectResponse", "unsupported"]);
 
   return value.flatMap((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {

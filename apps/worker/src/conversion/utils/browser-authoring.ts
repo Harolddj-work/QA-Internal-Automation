@@ -1,4 +1,5 @@
-import { browserAccountProviderForUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl } from "../../execution/browser-account-session.js";
+import { browserAccountProviderForUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl, isInstagramPostUrl } from "../../execution/browser-account-session.js";
+import { instagramCommentStep, instagramPostNavigation } from "./instagram-comment.ts";
 
 export interface BrowserAuthoringQuestion {
   field: "URL" | "Message text" | "Ticket subject" | "Expected text" | "Expected reply" | "Recipient" | "Email subject" | "Email body";
@@ -110,7 +111,7 @@ export function browserAccountForAuthoringSource(source: BrowserAuthoringSource)
   const startingStep = testSteps.split(/\r?\n/).map(stripNumber).find(Boolean)?.replace(/[.]$/, "") ?? "";
   const destination = startingStep.match(needsNavigation)?.[1];
   if (!destination) return undefined;
-  const url = /\b(?:in|from|given in|specified in) test data$/i.test(destination)
+  const url = instagramPostNavigation.test(startingStep) || /\b(?:in|from|given in|specified in) test data$/i.test(destination)
     ? fields(source.testData).get("url")
     : destination;
   if (!url) return undefined;
@@ -125,6 +126,29 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
   const result = { testSteps: originalSteps, expectedOutput: originalExpected, questions, executionChannel: source.channel };
   const channel = source.channel?.trim();
   if (!originalSteps.trim() || /^(?:\s*\d+[.)]\s*)?send chat message\s*:/im.test(originalSteps) || /^\s*customer input\s+\d+\s*:/im.test(source.testData ?? "")) return result;
+  const numberedSteps = originalSteps.split(/\r?\n/).map(stripNumber).filter(Boolean);
+  if (instagramPostNavigation.test(numberedSteps[0] ?? "")) {
+    const input = fields(source.testData);
+    if (!isInstagramPostUrl(input.get("url") ?? "")) {
+      questions.push({ field: "URL", prompt: "What is the direct Instagram URL of the post to comment on?" });
+    }
+    const messageFromData = numberedSteps.some(step => {
+      const comment = step.match(instagramCommentStep);
+      return comment && !comment[1];
+    });
+    const message = input.get("messagetext");
+    if (!message && messageFromData) {
+      questions.push({ field: "Message text", prompt: "What exact comment should Workbench post?" });
+    }
+    if (message && messageFromData) {
+      result.expectedOutput = originalExpected.split(/\r?\n/).map(line =>
+        /^(?:the )?(?:posted comment|sent message) is visible\.?$/i.test(stripNumber(line))
+          ? `The text ${JSON.stringify(message)} is visible`
+          : line,
+      ).join("\n");
+    }
+    return result;
+  }
   const widget = resolvePlainWidgetAuthoring(source);
   if (widget) return { ...result, questions: widget.questions };
   if (/^\s*chat url\s*:/im.test(source.testData ?? "")) return result;

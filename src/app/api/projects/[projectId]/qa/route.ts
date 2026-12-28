@@ -33,6 +33,7 @@ import { validateZendeskAccountSession } from "@/modules/workbooks/services/zend
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 import { browserAccountForAuthoringSource } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
+import { parseTestData } from "../../../../../../apps/worker/src/conversion/utils/explicit.grammar.ts";
 import type { BrowserAccountProvider } from "../../../../../../apps/worker/src/execution/browser-account-session.ts";
 import type { EffectiveRunConfigSnapshot, QaCaseSnapshot } from "../../../../../../apps/worker/src/qa/contracts.ts";
 
@@ -286,6 +287,15 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           return problem("Select a project environment before preparing cases that use environment variables (such as {{BASE_URL}}).");
         }
         if (body.action === "check_browser_accounts") {
+          const included = ordered.filter(item => !item.content.skipReason?.trim() && !item.content.draft);
+          for (const item of included) {
+            const sender = parseTestData(item.content.testData).find(entry => /^instagram\s+send\s+case$/i.test(entry.key))?.value;
+            if (!sender) continue;
+            const matches = included.filter(candidate => candidate !== item && candidate.case_key.trim().toLowerCase() === sender.trim().toLowerCase());
+            if (matches.length !== 1) {
+              return problem(`Select the linked Instagram sender "${sender}" with "${item.case_key}" in the same run. The sender must post successfully before the Zendesk checks can start.`);
+            }
+          }
           const contents = ordered.filter(item => !item.content.skipReason?.trim()).map(
             item => environment ? applyProjectEnvironment(item.content, environment) : item.content,
           );

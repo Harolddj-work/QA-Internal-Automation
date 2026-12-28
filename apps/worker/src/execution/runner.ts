@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
+import { captureCheckedValues, capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
 import {
     ATTEMPT_NUMBERS,
@@ -10,15 +10,17 @@ import {
     shouldRetryAttempt,
     type AttemptNumber,
 } from "./attempt-policy.js";
-import type { Browser, BrowserContext, Page, Request } from "playwright";
+import type { Browser, BrowserContext, ConsoleMessage, Locator, Page, Request, Route } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
-import { ZendeskDmViewError } from "./zendesk-dm-view.ts";
+import { locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
+import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
+import { zendeskEventExpectation } from "../conversion/utils/zendesk-events.ts";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
-    browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
+    browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl, isInstagramPostUrl,
     requiresBrowserAccountSignIn, type BrowserAccountProvider,
 } from "./browser-account-session.js";
 import {
@@ -65,6 +67,7 @@ import {
     type CapturedTicketContext,
 } from "./api-validation.js";
 import {
+    bindLinkedInstagramComment,
     generateQaRunId,
     orderCasesBySubmissionDependency,
     parseSubmissionCaseDependency,
@@ -120,6 +123,22 @@ interface TicketCaseHandoff {
     submission?: TicketSubmission;
     recordSubmission?: (submission: TicketSubmission) => void;
 }
+interface LinkedInstagramTicket {
+    url?: string;
+    session?: {
+        context: BrowserContext;
+        page: Page;
+        detach: () => Promise<void>;
+        eventsOpen: boolean;
+    };
+}
+
+function isMatchedInstagramTicket(rawUrl: string, ticketUrl: string): boolean {
+    const current = new URL(rawUrl);
+    const ticket = new URL(ticketUrl);
+    const id = zendeskTicketId(ticket);
+    return Boolean(id && current.origin === ticket.origin && zendeskTicketId(current) === id);
+}
 export interface RunnerOptions {
     origins: ReadonlySet<string>;
     conversationOrigins?: ReadonlySet<string>;
@@ -132,6 +151,7 @@ export interface RunnerOptions {
     allowRepeat: boolean;
     screenshotDirectory?: string;
     ticketSubmissionCases?: ReadonlyMap<string, string>;
+    instagramSendCases?: ReadonlyMap<string, string>;
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
     zendeskSubdomain?: string;
@@ -250,9 +270,9 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     const usesEmail = item.actions.some(a => a.type === "sendEmail" || a.type === "waitForEmailReply")
         || item.assertions.some(a => a.type === "emailReply");
     const usesBrowserNavigation = item.actions.some(a => a.type === "navigate");
-    const checksInstagramDmView = item.actions.some(action => action.type === "openInstagramDmInZendesk");
-    if (checksInstagramDmView && (item.actions[0]?.type !== "navigate" || !isZendeskAgentUrl(item.actions[0].url) || !options.storageState)) {
-        return "Use the general Zendesk Agent Workspace URL and complete Zendesk Account Sign-In before checking New (DM).";
+    const instagramViewCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+    if (instagramViewCheck && (item.actions[0]?.type !== "navigate" || !isZendeskAgentUrl(item.actions[0].url) || !options.storageState)) {
+        return `Use the general Zendesk Agent Workspace URL and complete Zendesk Account Sign-In before checking New (${instagramViewCheck.interaction === "comment" ? "Comment" : "DM"}).`;
     }
     if (usesEmail && !options.emailConfig) {
         return "Connect your test mailbox in Workbook → Connections → Email (SMTP / IMAP) before running email test cases.";
@@ -302,6 +322,7 @@ export function errorKind(error: unknown): string {
         || error instanceof ZendeskOAuthAccessError
         || error instanceof BrowserAccountSignInRequiredError
         || error instanceof MessengerThreadMismatchError
+        || error instanceof InstagramCommentUnconfirmedError
         || error instanceof ZendeskDmViewError
     ) {
         return error.message;
@@ -348,6 +369,7 @@ export async function executeAttempt(
         trackTicket?: boolean;
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
         linkedAgentTicket?: { url: string; subject: string };
+        instagramTicket?: LinkedInstagramTicket;
         semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>>;
         intentCache?: Map<string, IntentAlignmentResult>;
     },
@@ -355,6 +377,15 @@ export async function executeAttempt(
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
     let context: BrowserContext | undefined;
     let page: Page | undefined;
+    const instagramTicket = extra?.instagramTicket;
+    let detachSession: (() => Promise<void>) | undefined;
+    let eventsOpen = false;
+    const start = item.actions[0];
+    const postIndex = start?.type === "navigate" && isInstagramPostUrl(start.url)
+        ? item.actions.findIndex(action => action.type === "click" && /^post$/i.test(action.locator.name ?? action.locator.value))
+        : -1;
+    const commentFill = postIndex >= 0 ? item.actions.slice(0, postIndex).findLast(action => action.type === "fill") : undefined;
+    let postedComment: Locator | undefined;
     let blockedNavigation: { origin: string | null; signInRedirect: boolean } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
@@ -449,8 +480,13 @@ export async function executeAttempt(
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
     const openBrowserPage = async (storageState?: RunnerOptions["storageState"]) => {
         if (!browser) throw new Error("Chromium is required for this case.");
-        const nextContext = await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
-        await nextContext.route("**/*", async (route) => {
+        const previous = instagramTicket?.session;
+        const reusable = previous && !previous.page.isClosed() && instagramTicket?.url &&
+            isMatchedInstagramTicket(previous.page.url(), instagramTicket.url) ? previous : undefined;
+        if (previous && !reusable) await previous.context.close().catch(() => undefined);
+        if (instagramTicket) delete instagramTicket.session;
+        const nextContext = reusable?.context ?? await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
+        const intercept = async (route: Route) => {
             const request = route.request();
             let isMainFrame = true;
             try {
@@ -548,22 +584,34 @@ export async function executeAttempt(
                 }
             }
             await route.fallback();
-        });
-        const nextPage = await nextContext.newPage();
+        };
+        await nextContext.route("**/*", intercept);
+        await reusable?.detach();
+        const nextPage = reusable?.page ?? await nextContext.newPage();
+        eventsOpen = reusable?.eventsOpen ?? false;
         ticketTracker?.attachToPage(nextPage);
-        nextPage.on("crash", () => {
+        const onCrash = () => {
             crashed = true;
             logCollector.push("error", "runner", "Browser page crashed.", activeStepIndex);
-        });
-        nextPage.on("console", (msg) => {
+        };
+        const onConsole = (msg: ConsoleMessage) => {
             const type = msg.type();
             if (type === "error" || type === "warning") {
                 logCollector.push(type === "error" ? "error" : "warn", "console", msg.text(), activeStepIndex);
             }
-        });
-        nextPage.on("pageerror", (pageErr) => {
+        };
+        const onPageError = (pageErr: Error) => {
             logCollector.push("error", "pageerror", pageErr instanceof Error ? pageErr.message : String(pageErr), activeStepIndex);
-        });
+        };
+        nextPage.on("crash", onCrash);
+        nextPage.on("console", onConsole);
+        nextPage.on("pageerror", onPageError);
+        detachSession = async () => {
+            nextPage.off("crash", onCrash);
+            nextPage.off("console", onConsole);
+            nextPage.off("pageerror", onPageError);
+            await nextContext.unroute("**/*", intercept);
+        };
         nextPage.setDefaultTimeout(options.timeout);
         nextPage.setDefaultNavigationTimeout(options.timeout);
         return { context: nextContext, page: nextPage };
@@ -584,7 +632,10 @@ export async function executeAttempt(
         let lastSentEmail: SentEmailRecord | undefined;
         let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
-        for (const [index, action] of item.actions.entries()) {
+        for (const [index, plannedAction] of item.actions.entries()) {
+            const action = index === 0 && plannedAction.type === "navigate" && instagramTicket?.url
+                ? { ...plannedAction, url: instagramTicket.url }
+                : plannedAction;
             activeStepIndex = index;
             try {
                 options.signal?.throwIfAborted();
@@ -624,6 +675,12 @@ export async function executeAttempt(
                     continue;
                 }
                 if (!page || !context) throw new Error("Browser page closed or crashed.");
+                if (instagramTicket?.url && isMatchedInstagramTicket(page.url(), instagramTicket.url)
+                    && (index === 0 || action.type === "openInstagramDmInZendesk" || (eventsOpen && action.type === "openZendeskTicketEvents"))) {
+                    checkPage();
+                    result.actions.push({ index, status: "PASS", detail: "Reused the matched Zendesk ticket from this run." });
+                    continue;
+                }
                 if (messengerThread && action.type !== "navigate" && facebookMessengerThreadId(page.url()) !== messengerThread) {
                     throw new MessengerThreadMismatchError();
                 }
@@ -720,6 +777,13 @@ export async function executeAttempt(
                     }
                 };
                 try {
+                    if (index === postIndex && start?.type === "navigate") {
+                        if (commentFill?.type !== "fill" || !commentFill.value.trim()) throw new InstagramCommentUnconfirmedError();
+                        if (!isInstagramPostUrl(page.url()) || new URL(start.url).pathname.replace(/\/$/, "") !== new URL(page.url()).pathname.replace(/\/$/, "")) {
+                            throw new ZendeskDmViewError("Instagram did not open the intended post. Verify the post URL and saved Instagram sign-in.");
+                        }
+                        result.runtime.instagramCommentAttempted = true;
+                    }
                     await runAction(page, action, options.origins, options.timeout, {
                         ...runtimeSecrets,
                         zendeskOAuthToken: effectiveOAuthToken,
@@ -749,6 +813,18 @@ export async function executeAttempt(
                     }
                 }
                 checkPage();
+                if (index === postIndex && commentFill?.type === "fill") {
+                    postedComment = await waitForPostedInstagramComment(
+                        page, resolveLocator(page, commentFill.locator), commentFill.value, options.timeout, options.signal,
+                    );
+                    result.runtime.instagramCommentPublished = true;
+                }
+                if (instagramTicket && action.type === "openInstagramDmInZendesk") {
+                    const current = new URL(page.url());
+                    const id = zendeskTicketId(current);
+                    if (id) instagramTicket.url = new URL(`/agent/tickets/${id}`, current.origin).href;
+                }
+                if (action.type === "openZendeskTicketEvents") eventsOpen = true;
                 if (usesZendeskAccountSession && effectiveStorageState && (
                     isZendeskSignInRedirectUrl(page.url()) ||
                     (isZendeskHost(page.url()) && await page.locator('#user_email, input[type="password"]').first().isVisible().catch(() => false))
@@ -1147,9 +1223,41 @@ export async function executeAttempt(
                 checkPage();
                 screenshot = await captureWithScreenshotRetry(page!, options.timeout, async (timeout) => {
                     checkPage();
+                    if (postIndex >= 0 && (!postedComment || !(await postedComment.isVisible()))) {
+                        throw new ScreenshotWithheld("Screenshot withheld: Instagram did not display a confirmed posted comment.");
+                    }
                     if (usedEnvironmentLogin) throw new ScreenshotWithheld("Screenshot withheld for an environment login.");
                     if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
                         throw new ScreenshotWithheld("Screenshot withheld for a verification challenge.");
+                    }
+                    const checkedValues = result.assertions.flatMap(outcome => {
+                        const assertion = item.assertions[outcome.index];
+                        if (outcome.status !== "PASS" || assertion?.type !== "visible") return [];
+                        const match = assertion.sourceStep?.trim().match(zendeskEventExpectation);
+                        return match ? [{
+                            locator: resolveLocator(page!, assertion.locator),
+                            field: match[1]!,
+                            value: JSON.parse(match[2]!) as string,
+                        }] : [];
+                    });
+                    if (postedComment && commentFill?.type === "fill") {
+                        checkedValues.push({ locator: postedComment, field: "posted comment", value: commentFill.value });
+                    } else if (checkedValues.length === 0 && !eventsOpen) {
+                        const lookup = item.actions.findIndex(action => action.type === "openInstagramDmInZendesk" && action.interaction === "comment");
+                        const match = item.actions[lookup];
+                        if (match?.type === "openInstagramDmInZendesk" && result.actions.some(action => action.index === lookup && action.status === "PASS")) {
+                            const locator = locateInstagramTicketMessage(page!, match.message, "comment");
+                            if (await locator.isVisible()) {
+                                checkedValues.push({ locator, field: "matched comment", value: await locator.innerText({ timeout }) });
+                            }
+                        }
+                    }
+                    if (checkedValues.length > 0) {
+                        const capture = await captureCheckedValues(page!, timeout, screenshotSecrets, checkedValues);
+                        if (capture.missingHighlights.length) {
+                            result.screenshotIssue = `Screenshot captured. Could not highlight ${capture.missingHighlights.join(", ")}.`;
+                        }
+                        return capture;
                     }
                     if (openedSubmittedTicket && submittedTicket) {
                         const requesterId = submittedTicket.requester_id;
@@ -1198,7 +1306,11 @@ export async function executeAttempt(
             ) {
                 await context.storageState({ path: effectiveStorageState }).catch(() => undefined);
             }
-            try {
+            if (instagramTicket?.url && page && detachSession && !page.isClosed() && !crashed && !blockedNavigation
+                && !options.signal?.aborted && result.runtime.authFailure !== true
+                && isMatchedInstagramTicket(page.url(), instagramTicket.url)) {
+                instagramTicket.session = { context, page, detach: detachSession, eventsOpen };
+            } else try {
                 await context.close();
             }
             catch {
@@ -1289,8 +1401,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     options.signal?.addEventListener("abort", closeBrowserOnAbort, { once: true });
     try {
         options.signal?.throwIfAborted();
-        const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation);
+        const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation, options.instagramSendCases);
         const runToken = generateQaRunId();
+        const instagramTickets = new Map<string, LinkedInstagramTicket>();
         const referencedSubmissionIds = new Set<string>();
         for (const candidate of orderedItems) {
             const dep = parseSubmissionCaseDependency(
@@ -1356,6 +1469,15 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 return target;
             };
             try {
+                let linkedInstagramComment: string | undefined;
+                let reusableInstagramTicket: LinkedInstagramTicket | undefined;
+                const instagramCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+                const declaredSendId = options.instagramSendCases?.get(sourceKey(item))?.trim().toLowerCase();
+                if (declaredSendId && declaredSendId !== instagramCheck?.sendCaseId.trim().toLowerCase()) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", "Prepare the Zendesk verification case again with the step to open the matching Instagram ticket in Zendesk Views.", evidenceContext));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
@@ -1372,20 +1494,64 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     markCaseCompleted(item.testCaseId);
                     continue;
                 }
-                const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
-                if (dmCheck) {
-                    const sendCase = orderedItems.find(candidate => candidate.testCaseId.toLowerCase() === dmCheck.sendCaseId.toLowerCase());
-                    const sent = sendCase && browserAccountProviderForCase(sendCase.actions) === "instagram"
-                        && sendCase.actions.some(action => action.type === "fill" && action.value === dmCheck.message)
-                        && results.some(result => result.testCaseId === sendCase.testCaseId
-                            && result.disposition === "EXECUTED" && ["PASS", "FLAKY"].includes(result.status));
-                    if (!sent) {
-                        results.push(blocked(item, "PREFLIGHT_BLOCKED", "Run the linked Instagram send case successfully with the same Message text before checking New (DM).", evidenceContext));
+                if (instagramCheck) {
+                    const sendId = instagramCheck.sendCaseId.trim().toLowerCase();
+                    const matchingCases = orderedItems.filter(candidate => candidate.testCaseId.trim().toLowerCase() === sendId);
+                    const sendCase = matchingCases[0];
+                    const interaction = instagramCheck.interaction === "comment" ? "post comment" : "DM";
+                    if (matchingCases.length !== 1 || !sendCase || sendCase === item) {
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", `Select exactly one Instagram ${interaction} sender with Test Case ID "${instagramCheck.sendCaseId}" in the same run. Use the sender ID shown in Workbench.`, evidenceContext));
                         markCaseCompleted(item.testCaseId);
                         continue;
                     }
+                    const sendStart = sendCase.actions[0];
+                    const isPost = sendStart?.type === "navigate" && isInstagramPostUrl(sendStart.url);
+                    if (isPost && instagramCheck.interaction === "comment") {
+                        const comments = sendCase.actions.filter(action => action.type === "fill" && /\{\{\s*QA_RUN_ID\s*\}\}/i.test(action.value));
+                        if (comments.length === 1 && comments[0]?.type === "fill") linkedInstagramComment = comments[0].value;
+                    }
+                    const sent = browserAccountProviderForCase(sendCase.actions) === "instagram"
+                        && (instagramCheck.interaction === "comment" ? isPost : !isPost)
+                        && (isPost
+                            ? linkedInstagramComment !== undefined
+                            : sendCase.actions.some(action => action.type === "fill" && action.value === instagramCheck.message))
+                        && results.some(result => sourceKey(result) === sourceKey(sendCase)
+                            && result.disposition === "EXECUTED" && ["PASS", "FLAKY"].includes(result.status)
+                            && (!isPost || result.attempts.some(attempt => attempt.status === "PASS" && attempt.runtime.instagramCommentPublished === true)));
+                    if (!sent) {
+                        const messageRequirement = instagramCheck.interaction === "comment" ? "one comment containing {{QA_RUN_ID}}" : "the same Message text";
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", `The linked Instagram ${interaction} case "${sendCase.testCaseId}" must pass with ${messageRequirement} before checking Zendesk Views.`, evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                    if (isPost) {
+                        if (firstNavAction?.type === "navigate" && !caseContent?.conversation && !loginGroup
+                            && item.actions[1] === instagramCheck
+                            && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll")) {
+                            const key = JSON.stringify([sourceKey(sendCase), new URL(firstNavAction.url).origin]);
+                            reusableInstagramTicket = instagramTickets.get(key) ?? {};
+                            instagramTickets.set(key, reusableInstagramTicket);
+                        }
+                    }
+                    if (isPost && !reusableInstagramTicket?.url) {
+                        const detail = "Waiting 10 seconds for the Instagram comment to create a Zendesk ticket...";
+                        progress(`${item.sourceSheet}:${item.sourceRow} ${detail}`);
+                        await writeWorkflowProgress(options.interactionDirectory, {
+                            phase: "execution",
+                            phaseLabel: "Waiting for Zendesk Ticket",
+                            detail,
+                            percent: basePercent,
+                            currentCaseIndex: caseNumber,
+                            totalCases,
+                            currentTestCaseId: item.testCaseId,
+                            completedTestCaseIds: [...completedTestCaseIds],
+                            ...liveCounts(),
+                        });
+                        await delay(10_000, undefined, { signal: options.signal });
+                    }
                 }
-                let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
+                const boundItem = linkedInstagramComment === undefined ? item : bindLinkedInstagramComment(item, linkedInstagramComment);
+                let runnableItem = substituteRuntimeTokensInCase(boundItem, { runId: runToken });
                 let initialApiCache: Map<string, CachedApiResponse> | undefined;
                 let linkedAgentTicket: { url: string; subject: string } | undefined;
                 if (submissionDep) {
@@ -1483,6 +1649,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         trackTicket: isReferencedSubmission,
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
+                        ...(reusableInstagramTicket ? { instagramTicket: reusableInstagramTicket } : {}),
                         semanticCache: caseSemanticCache,
                         intentCache: caseIntentCache,
                     });

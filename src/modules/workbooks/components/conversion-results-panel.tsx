@@ -140,7 +140,9 @@ function actionDetails(action: PlannedAction): string {
     case "navigate":
       return action.url;
     case "openInstagramDmInZendesk":
-      return `Find the Instagram DM from ${action.sendCaseId} in the New (DM) view.`;
+      return `Find the Instagram ticket from ${action.sendCaseId} in the New (${action.interaction === "comment" ? "Comment" : "DM"}) view.`;
+    case "openZendeskTicketEvents":
+      return "Open Events on the matched Zendesk ticket.";
     case "click":
     case "check":
     case "uncheck":

@@ -71,11 +71,15 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
     const screenshotDirectory = path.join(dir, "screenshots");
     await fs.mkdir(screenshotDirectory, { mode: 0o700 });
     const ticketSubmissionCases = new Map<string, string>();
+    const instagramSendCases = new Map<string, string>();
     for (const item of prepared.cases) {
-        const submission = parseTestData(item.testData).find(({ key }) => key.toLowerCase() === "submission case");
+        const testData = parseTestData(item.testData);
+        const submission = testData.find(({ key }) => key.toLowerCase() === "submission case");
         if (submission) ticketSubmissionCases.set(sourceKey(item), submission.value);
+        const instagramSend = testData.find(({ key }) => /^instagram\s+send\s+case$/i.test(key));
+        if (instagramSend) instagramSendCases.set(sourceKey(item), instagramSend.value);
     }
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, ...validation, evidenceSecrets, ...(signal ? { signal } : {}) };
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, instagramSendCases, ...validation, evidenceSecrets, ...(signal ? { signal } : {}) };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",

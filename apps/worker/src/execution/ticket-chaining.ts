@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { QaCaseContent } from "../qa/contracts.ts";
 import type { InstructionCase } from "./runner.js";
+import { sourceKey } from "./results.js";
 import {
   readZendeskCookiesFromStorageState,
   type CapturedTicketContext,
@@ -61,17 +62,18 @@ export function parseSubmissionCaseDependency(
 }
 
 /**
- * Stably reorders cases so any case declaring `Submission case: <SOURCE_ID>`
- * executes AFTER `<SOURCE_ID>` when both are selected in the same run (even
- * when `<AGENT_CASE>` sorts alphabetically before `<SUBMIT_CASE>`).
+ * Stably runs linked form submissions and Instagram senders before their
+ * verification cases, regardless of the selected worksheet order.
  */
 export function orderCasesBySubmissionDependency(
   items: readonly InstructionCase[],
   caseValidation?: ReadonlyMap<string, QaCaseContent>,
+  instagramSendCases?: ReadonlyMap<string, string>,
 ): InstructionCase[] {
-  const byId = new Map<string, InstructionCase>();
+  const byId = new Map<string, InstructionCase | null>();
   for (const item of items) {
-    byId.set(item.testCaseId.trim().toLowerCase(), item);
+    const id = item.testCaseId.trim().toLowerCase();
+    byId.set(id, byId.has(id) ? null : item);
   }
 
   const ordered: InstructionCase[] = [];
@@ -79,12 +81,12 @@ export function orderCasesBySubmissionDependency(
   const visiting = new Set<string>();
 
   const visit = (item: InstructionCase) => {
-    const key = item.testCaseId.trim().toLowerCase();
+    const key = sourceKey(item);
     if (visited.has(key) || visiting.has(key)) return;
     visiting.add(key);
 
-    const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
-    const depId = dmCheck?.sendCaseId ?? parseSubmissionCaseDependency(
+    const instagramCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+    const depId = instagramSendCases?.get(key) ?? instagramCheck?.sendCaseId ?? parseSubmissionCaseDependency(
       caseValidation?.get(item.testCaseId),
       item,
     );
@@ -118,6 +120,21 @@ export function replaceRuntimeChainingTokens(
     out = out.replace(/\{\{\s*QA_TICKET_SUBJECT\s*\}\}/gi, vars.ticketSubject);
   }
   return out;
+}
+
+export function bindLinkedInstagramComment(item: InstructionCase, comment: string): InstructionCase {
+  const copiedMessages = new Set<string>();
+  const actions = item.actions.map(action => {
+    if (action.type !== "openInstagramDmInZendesk" || action.interaction !== "comment") return action;
+    copiedMessages.add(action.message);
+    return { ...action, message: comment };
+  });
+  // Existing sheets can repeat the agent's old Message text in Expected Result.
+  // The linked action now verifies the sender's comment inside the conversation.
+  const assertions = item.assertions.filter(assertion =>
+    !(assertion.type === "visible" && assertion.locator.strategy === "text" && copiedMessages.has(assertion.locator.value)),
+  );
+  return { ...item, actions, assertions };
 }
 
 export function substituteRuntimeTokensInCase(

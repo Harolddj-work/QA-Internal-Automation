@@ -1,6 +1,9 @@
 /** Strict browser authoring contract v1; independent of the legacy heuristics. */
 import type { DeterministicMapping } from "./deterministic.mapper.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
+import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
+import { instagramCommentActions, instagramCommentStep, instagramPostNavigation, linkedInstagramCommentStep } from "./instagram-comment.ts";
+import { openZendeskEventsStep, scrollZendeskEventStep, zendeskEventExpectation, zendeskEventField } from "./zendesk-events.ts";
 
 type Input = {
   testSteps?: string | null | undefined;
@@ -82,17 +85,47 @@ function fillValue(raw: string, data: Map<string, string>): string {
   const ref = raw.match(/^([A-Za-z][A-Za-z0-9 _-]*) from Test Data$/i);
   return ref ? dataValue(data, ref[1]!) : literal(raw);
 }
-type Rule = { syntax: string; pattern: RegExp; parse: (m: RegExpMatchArray, data: Map<string, string>) => Item };
+type Rule<Result = Item> = { syntax: string; pattern: RegExp; parse: (m: RegExpMatchArray, data: Map<string, string>) => Result };
 const locAction = (type: string, locator: Locator, extra: Item = {}): Item => ({ type, locator, ...extra });
+function instagramPostUrl(data: Map<string, string>): string {
+  const target = url(dataValue(data, 'URL'));
+  if (!isInstagramPostUrl(target)) fail('Provide an Instagram post URL in Test Data.');
+  return target;
+}
 /** Registry is executable: full-line patterns and builders are colocated. */
-export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule[] }> = {
+export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule<Item | Item[]>[] }> = {
+  go: { method: 'page.goto', rules: [{
+    syntax: 'Go to post URL',
+    pattern: instagramPostNavigation,
+    parse: (_, data) => ({ type: 'navigate', url: instagramPostUrl(data) }),
+  }] },
+  leave: { method: 'Instagram post comment', rules: [{
+    syntax: 'Leave a comment "TEXT" / Leave a comment using Message text from Test Data',
+    pattern: instagramCommentStep,
+    parse: (match, data) => {
+      instagramPostUrl(data);
+      const message = match[1] ? literal(match[1]) : dataValue(data, 'Message text');
+      if (!message.trim()) fail('Provide a nonempty Instagram comment.');
+      return instagramCommentActions(message);
+    },
+  }] },
   open: { method: 'Agent Workspace', rules: [{
-    syntax: 'Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data',
-    pattern: /^Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data$/i,
-    parse: (_, data) => {
+    syntax: 'Open ticket Events',
+    pattern: openZendeskEventsStep,
+    parse: () => ({ type: 'openZendeskTicketEvents' }),
+  }, {
+    syntax: 'Open matching Instagram post comment ticket in Zendesk Views using the linked sender',
+    pattern: linkedInstagramCommentStep,
+    parse: (_, data) => ({ type: 'openInstagramDmInZendesk', interaction: 'comment',
+      message: TICKET_RUN_ID, sendCaseId: dataValue(data, 'Instagram send case') }),
+  }, {
+    syntax: 'Open matching Instagram DM or post comment ticket in Zendesk Views using Message text from Test Data',
+    pattern: /^Open matching Instagram (DM|post comment) ticket in Zendesk Views using Message text from Test Data$/i,
+    parse: (match, data) => {
       const message = dataValue(data, 'Message text');
       if (!message.includes('{{QA_RUN_ID}}')) fail('Include {{QA_RUN_ID}} in the shared Message text.');
-      return { type: 'openInstagramDmInZendesk', message, sendCaseId: dataValue(data, 'Instagram send case') };
+      return { type: 'openInstagramDmInZendesk', message, sendCaseId: dataValue(data, 'Instagram send case'),
+        ...(match[1]?.toLowerCase() === 'post comment' ? { interaction: 'comment' } : {}) };
     },
   }] },
   navigate: {
@@ -129,6 +162,7 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   uncheck: { method: 'locator.uncheck', rules: [{ syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) }] },
   hover: { method: 'locator.hover', rules: [{ syntax: 'Hover over SELECTOR', pattern: /^Hover over (.+)$/i, parse: m => locAction('hover', css(m[1]!)) }] },
   scroll: { method: 'locator.scrollIntoViewIfNeeded', rules: [
+    { syntax: 'Scroll to "FIELD" in ticket Events', pattern: scrollZendeskEventStep, parse: m => locAction('scroll', zendeskEventField(m[1]!)) },
     { syntax: 'Scroll until "TEXT" is visible', pattern: new RegExp(`^Scroll(?:\\s+down|\\s+up)?(?:\\s+(?:the\\s+|in\\s+the\\s+|through\\s+the\\s+)?[^"'“”]+?)?\\s+(?:until|till)\\s+(?:the\\s+text\\s+)?(${quoted})(?:\\s+(?:is|becomes)\\s+(?:visible|displayed|shown|found))?$`, 'i'), parse: m => locAction('scroll', { strategy: 'text', value: literal(m[1]!), exact: false }) },
     { syntax: 'Scroll to "TEXT"', pattern: new RegExp(`^Scroll\\s+(?:down\\s+)?to\\s+(?:the\\s+text\\s+)?(${quoted})$`, 'i'), parse: m => locAction('scroll', { strategy: 'text', value: literal(m[1]!), exact: false }) },
     { syntax: 'Scroll to SELECTOR', pattern: /^Scroll(?:\s+down)?\s+to\s+(.+)$/i, parse: m => locAction('scroll', css(m[1]!)) },
@@ -196,6 +230,7 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   },
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },
   { syntax: 'URL contains URL', pattern: /^URL contains (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'contains' }) },
+  { syntax: 'In ticket Events, "FIELD" equals "VALUE"', pattern: zendeskEventExpectation, parse: m => ({ type: 'visible', locator: zendeskEventField(m[1]!, literal(m[2]!)), anyMatch: true }) },
   { syntax: 'The text "TEXT" is displayed', pattern: new RegExp(`^The text (${quoted}) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', named('text', m[1]!)) },
   { syntax: 'The NAME ROLE is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}|[A-Za-z0-9][A-Za-z0-9 _-]*) (heading|button|link|tab|checkbox|dialog|banner|alert) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[3]!.toLowerCase(), role(m[2]!, m[1]!.startsWith('"') ? m[1]! : JSON.stringify(m[1]!))) },
   { syntax: '"LABEL" field is visible|hidden|enabled|disabled', pattern: new RegExp(`^(?:The )?(${quoted}) field is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[2]!.toLowerCase(), named('label', m[1]!)) },
@@ -204,7 +239,7 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   { syntax: 'SELECTOR displays "TEXT" / SUBJECT displays "TEXT"', pattern: new RegExp(`^(.+?) (displays|contains) (${quoted})$`, 'i'), parse: (m, d) => { let locator: Locator; if (keyName.test(m[1]!)) locator = css(dataValue(d, `${m[1]} selector`)); else locator = css(m[1]!); const expected = literal(m[3]!); if (!expected.length) fail('Text assertion must be nonempty.'); return locAction('text', locator, { expected, match: m[2]!.toLowerCase() === 'contains' ? 'contains' : 'exact' }); } },
   { syntax: 'SELECTOR has value "VALUE"', pattern: new RegExp(`^(.+?) has value (${quoted})$`, 'i'), parse: m => locAction('value', css(m[1]!), { expected: literal(m[2]!) }) },
 ];
-function parseRule(rules: Rule[], line: string, data: Map<string, string>): Item {
+function parseRule<Result>(rules: Rule<Result>[], line: string, data: Map<string, string>): Result {
   for (const rule of rules) { const match = line.match(rule.pattern); if (match) return rule.parse(match, data); }
   return fail('Instruction does not match a registered syntax.');
 }
@@ -220,8 +255,13 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
       if (!numbered || Number(numbered[1]) !== index + 1) fail(`Use consecutive numbering; expected ${index + 1}. Verb ...`);
       const body = numbered[2]!, verb = body.split(/\s+/)[0]!.toLowerCase();
       if (!Object.hasOwn(STRICT_BROWSER_ACTIONS, verb)) fail(`Unknown or unsupported verb: ${verb}.`);
-      const action = parseRule(STRICT_BROWSER_ACTIONS[verb]!.rules, body, data);
-      actions.push({ ...action, description: `Registered ${verb} action from step ${index + 1}.`, sourceStep, mappingSource: 'DETERMINISTIC' });
+      if (verb === 'leave' && actions.filter(action => action.type === 'navigate').at(-1)?.url !== instagramPostUrl(data)) {
+        fail('Open the Instagram post URL from Test Data before leaving the comment.');
+      }
+      const mapped = parseRule(STRICT_BROWSER_ACTIONS[verb]!.rules, body, data);
+      for (const action of Array.isArray(mapped) ? mapped : [mapped]) {
+        actions.push({ ...action, description: action.description ?? `Registered ${verb} action from step ${index + 1}.`, sourceStep, mappingSource: 'DETERMINISTIC' });
+      }
       mappedSteps.push(sourceStep); stepDispositions.push({ sourceStep, disposition: 'MAPPED' });
     } catch (e) { recordError(sourceStep, (e as Error).message); }
   }

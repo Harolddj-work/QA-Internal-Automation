@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Frame, Page } from "playwright";
+import type { Frame, Locator, Page } from "playwright";
 import { isAttemptNumber, type AttemptNumber } from "./attempt-policy.ts";
 import { sourceKey, type AttemptResult, type CaseResult, type SourceIdentity, type StepStatus } from "./results.ts";
 import { markScreenshotRedactions, type ScreenshotMaskCategory } from "./screenshot-redaction.ts";
@@ -211,6 +211,59 @@ export async function captureZendeskUatPage(page: Page, timeout: number, ticket?
 }
 
 type TicketScreenshotContext = { id: number; status?: unknown; priority?: unknown; type?: unknown };
+
+export async function captureCheckedValues(
+    page: Page, timeout: number, sensitiveValues: readonly string[],
+    checks: readonly { locator: Locator; value: string; field: string }[],
+): Promise<{ bytes: Buffer; maskedCategories: ScreenshotMaskCategory[]; missingHighlights: string[] }> {
+    const marker = `data-qa-checked-value-${randomUUID()}`;
+    const deadline = Date.now() + Math.min(timeout, 10_000);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const missingHighlights: string[] = [];
+    try {
+        const first = checks[0]?.locator.filter({ visible: true }).first();
+        if (first && await first.count() > 0) await first.scrollIntoViewIfNeeded({ timeout: remaining() });
+        for (const check of checks) {
+            const marked = await check.locator.filter({ visible: true }).evaluateAll((elements, { marker, value }) => {
+                const text = { normalize(value: string | null) { return (value ?? "").trim().replace(/\s+/g, " "); } };
+                for (const element of elements) {
+                    const candidates = [element, ...element.querySelectorAll("*")].reverse();
+                    for (const candidate of candidates) {
+                        if (candidate.closest("s, del") || getComputedStyle(candidate).visibility !== "visible") continue;
+                        const textNode = Array.from(candidate.childNodes).find(node =>
+                            node.nodeType === Node.TEXT_NODE && text.normalize(node.textContent) === value,
+                        );
+                        if (!textNode && text.normalize(candidate.textContent) !== value) continue;
+                        const range = document.createRange();
+                        range.selectNodeContents(textNode ?? candidate);
+                        const bounds = range.getBoundingClientRect();
+                        if (!bounds.width || !bounds.height || bounds.top < 0 || bounds.bottom > innerHeight
+                            || bounds.left < 0 || bounds.right > innerWidth) continue;
+                        const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+                        if (!hit || !candidate.contains(hit)) continue;
+                        const outline = document.createElement("div");
+                        outline.setAttribute(marker, "");
+                        outline.setAttribute("aria-hidden", "true");
+                        Object.assign(outline.style, {
+                            position: "fixed", pointerEvents: "none", zIndex: "2147483647",
+                            left: `${bounds.left}px`, top: `${bounds.top}px`,
+                            width: `${bounds.width}px`, height: `${bounds.height}px`,
+                        });
+                        document.body.append(outline);
+                        return true;
+                    }
+                }
+                return false;
+            }, { marker, value: check.value.trim().replace(/\s+/g, " ") });
+            if (!marked) missingHighlights.push(check.field);
+        }
+        const evidence = await captureMaskedScreenshot(page, remaining, sensitiveValues,
+            `[${marker}] { outline: 3px solid #e56000 !important; outline-offset: 3px !important; border-radius: 2px !important; }`);
+        return { ...evidence, missingHighlights };
+    } finally {
+        if (!page.isClosed()) await page.locator(`[${marker}]`).evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => undefined);
+    }
+}
 
 export async function capturePage(page: Page, timeout: number, sensitiveValues: readonly string[] = [], expectedText?: string, highlight = false, ticket?: TicketScreenshotContext): Promise<{
     bytes: Buffer;

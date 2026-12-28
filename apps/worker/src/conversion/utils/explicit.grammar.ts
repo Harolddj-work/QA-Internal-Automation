@@ -1,13 +1,16 @@
 import type { z } from "zod";
 import type { PipelineCaseSchema } from "../schemas/instruction.schema.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
+import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
+import { instagramCommentActions, instagramCommentStep, instagramPostNavigation, linkedInstagramCommentStep } from "./instagram-comment.ts";
+import { openZendeskEventsStep, scrollZendeskEventStep, zendeskEventExpectation, zendeskEventField } from "./zendesk-events.ts";
 
 /**
  * Explicit-source grammar (deterministic, no AI).
  *
  * Everything produced here is *grounded*: every selector, value, URL and expected
- * string is copied from Test Steps, Test Data or Expected Output. Nothing is
- * invented. Anything the grammar cannot classify is reported as UNKNOWN so the
+ * string is supplied by the case or a registered browser flow.
+ * Anything the grammar cannot classify is reported as UNKNOWN so the
  * existing AI fallback (or a clarification) handles it exactly as before.
  */
 
@@ -208,11 +211,44 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   const testData = testCase.testData;
   let match: RegExpMatchArray | null;
 
-  if (/^Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data$/i.test(step)) {
-    const message = testDataValue(testData, /^message\s*text$/i);
+  if (openZendeskEventsStep.test(step)) {
+    return [{ type: "openZendeskTicketEvents", description: "Open the Events view on the Zendesk ticket.", sourceStep }];
+  }
+  const scrollEvent = step.match(scrollZendeskEventStep);
+  if (scrollEvent) {
+    return [{ type: "scroll", locator: zendeskEventField(scrollEvent[1]!), description: "Scroll to the ticket event field.", sourceStep }];
+  }
+  if (instagramPostNavigation.test(step)) {
+    const target = testDataValue(testData, /^url$/i);
+    return target && isInstagramPostUrl(target)
+      ? [{ type: "navigate", url: target, description: "Open the Instagram post from Test Data.", sourceStep }]
+      : null;
+  }
+  const comment = step.match(instagramCommentStep);
+  if (comment) {
+    const target = testDataValue(testData, /^url$/i);
+    const start = (testCase.testSteps ?? "").split(/\r?\n/).find(line => line.trim());
+    if (!target || !isInstagramPostUrl(target) || !instagramPostNavigation.test(stripPrefix(start ?? ""))) return null;
+    let message: string | null;
+    try {
+      message = comment[1] ? JSON.parse(comment[1]) as string : testDataValue(testData, /^message\s+text$/i);
+    } catch {
+      return null;
+    }
+    return message?.trim() && !findPlaceholder(message)
+      ? instagramCommentActions(message).map(action => ({ ...action, sourceStep }))
+      : null;
+  }
+
+  const instagramView = step.match(/^Open matching Instagram (DM|post comment) ticket in Zendesk Views using Message text from Test Data$/i);
+  const linkedComment = linkedInstagramCommentStep.test(step);
+  if (instagramView || linkedComment) {
+    const message = linkedComment ? TICKET_RUN_ID : testDataValue(testData, /^message\s*text$/i);
     const sendCaseId = testDataValue(testData, /^instagram\s+send\s+case$/i);
     if (message?.includes("{{QA_RUN_ID}}") && sendCaseId) {
-      return [{ type: "openInstagramDmInZendesk", message, sendCaseId, description: "Open the exact Instagram DM in the Zendesk New (DM) view.", sourceStep }];
+      const isComment = linkedComment || instagramView?.[1]?.toLowerCase() === "post comment";
+      return [{ type: "openInstagramDmInZendesk", message, sendCaseId, ...(isComment ? { interaction: "comment" } : {}),
+        description: `Open the matching Instagram ticket in New (${isComment ? "Comment" : "DM"}).`, sourceStep }];
     }
     return null;
   }
@@ -779,10 +815,11 @@ function classifyClause(
   }
 
   // 8) Quoted text that must be visible
+  const jsonText = text.match(/^(?:the\s+)?(?:text|message|label|heading)?\s*("(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})+")\s+(?:is|are|should be)\s+(?:displayed|shown|visible)$/iu);
   match = text.match(/^(?:the\s+)?(?:text|message|label|heading)?\s*["“](.+?)["”]\s+(?:is|are|should be)\s+(?:displayed|shown|visible)$/i);
   if (match?.[1]) {
     return { kind: "ASSERT", subject: [], notes: [], assertions: [{
-      type: "visible", locator: { strategy: "text", value: match[1], exact: true },
+      type: "visible", locator: { strategy: "text", value: jsonText ? JSON.parse(jsonText[1]!) as string : match[1], exact: true },
       description: "Verify that the explicitly quoted text is visible.",
     }] };
   }
@@ -822,6 +859,15 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   const expectedLines = expected.split(/\r?\n/);
   const explicitLineAssertions: JsonRecord[] = [];
   const remainingExpected = expectedLines.filter(line => {
+    const event = line.trim().match(zendeskEventExpectation);
+    if (event) {
+      const value = JSON.parse(event[2]!) as string;
+      explicitLineAssertions.push({
+        type: "visible", locator: zendeskEventField(event[1]!, value), anyMatch: true,
+        description: `Verify the ${event[1]} event shows "${value}".`, sourceStep: line,
+      });
+      return false;
+    }
     const anyVisible = line.trim().match(/^At least one element matching (.+) is visible$/i);
     const locator = anyVisible?.[1] ? parseSelector(anyVisible[1]) : null;
     if (locator && !findPlaceholder(locator.value)) {
