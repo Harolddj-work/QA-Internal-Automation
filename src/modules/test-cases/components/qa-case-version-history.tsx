@@ -379,7 +379,7 @@ export function QaCaseVersionHistory({
           }}
           options={versions.map((row) => ({
             value: String(row.version),
-            label: `v${row.version} — Version ${row.version}${row.version === currentVersion ? " (Current)" : ""} · ${historyTimestamp(row.created_at)} UTC`,
+            label: `v${row.version} — Version ${row.version}${row.version === currentVersion ? " (Current)" : ""} · ${historyTimestamp(row.created_at)}`,
           }))}
         />
       </div>
@@ -442,7 +442,7 @@ export function QaCaseVersionHistory({
                     )}
                   </div>
                   <span className="text-[11.5px] tabular-nums text-[var(--text-secondary)]">
-                    {historyTimestamp(row.created_at)} UTC
+                    {historyTimestamp(row.created_at)}
                   </span>
                   {rowProvenance && (
                     <span className="w-full truncate text-[11px] text-[var(--text-muted)]">
@@ -484,7 +484,7 @@ export function QaCaseVersionHistory({
                 )}
               </div>
               <p className="text-xs tabular-nums text-[var(--text-secondary)]">
-                Saved {historyTimestamp(selectedRow.created_at)} UTC
+                Saved {historyTimestamp(selectedRow.created_at)}
                 {selectedProvenance ? ` · ${selectedProvenance}` : ""}
               </p>
             </div>
@@ -596,9 +596,9 @@ export function QaCaseVersionHistory({
                     </h4>
                     <dl className="space-y-2 rounded-lg bg-[var(--surface-secondary)]/40 p-3.5 text-xs">
                       <div className="flex items-center justify-between gap-3">
-                        <dt className="text-[var(--text-secondary)]">Saved (UTC)</dt>
+                        <dt className="text-[var(--text-secondary)]">Saved</dt>
                         <dd className="font-medium tabular-nums text-[var(--text-primary)]">
-                          {historyTimestamp(selectedRow.created_at)} UTC
+                          {historyTimestamp(selectedRow.created_at)}
                         </dd>
                       </div>
                       <div className="flex items-center justify-between gap-3">

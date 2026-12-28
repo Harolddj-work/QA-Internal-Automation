@@ -293,7 +293,7 @@ export function AdminUsersTab() {
             onClick={() => void loadUsers()}
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              className="h-3.5 w-3.5"
               aria-hidden="true"
             />
             Refresh
@@ -420,7 +420,7 @@ export function AdminUsersTab() {
                       <TableHead>System Role</TableHead>
                       <TableHead>QA Role</TableHead>
                       <TableHead>Status</TableHead>
-                      <TableHead>Created (UTC)</TableHead>
+                      <TableHead>Created</TableHead>
                       <TableHead className="w-[72px] text-right">
                         Actions
                       </TableHead>

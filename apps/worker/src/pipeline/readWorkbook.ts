@@ -52,6 +52,66 @@ async function normalizeNoteRelationships(bytes: Buffer): Promise<Buffer | undef
   return changed ? zip.generateAsync({ type: "nodebuffer" }) : undefined;
 }
 
+const SPREADSHEETML_MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const SPREADSHEETML_PART_PATTERN =
+  /^xl\/(?:workbook|sharedStrings|styles|calcChain|comments\d+|worksheets\/sheet\d+|tables\/table\d+)\.xml$/i;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeSpreadsheetMlXml(xml: string): string {
+  // Locate the root opening tag (skipping XML declaration, BOM, comments, and whitespace).
+  const rootTagMatch = xml.match(/^(?:\uFEFF)?(?:\s*<\?[\s\S]*?\?>|\s*<!--[\s\S]*?-->)*\s*(<[^!?][^>]*>)/);
+  if (!rootTagMatch?.[1]) return xml;
+
+  const rootTag = rootTagMatch[1];
+  const nsDeclRegex = new RegExp(
+    `\\sxmlns:([A-Za-z_][\\w.-]*)\\s*=\\s*(['"])${escapeRegExp(SPREADSHEETML_MAIN_NS)}\\2`,
+  );
+  const nsMatch = rootTag.match(nsDeclRegex);
+  if (!nsMatch?.[1]) return xml;
+
+  const prefix = nsMatch[1];
+  const quote = nsMatch[2] ?? '"';
+  const hasDefaultSpreadsheetNs = new RegExp(
+    `\\sxmlns\\s*=\\s*(['"])${escapeRegExp(SPREADSHEETML_MAIN_NS)}\\1`,
+  ).test(rootTag);
+
+  const updatedRootTag = hasDefaultSpreadsheetNs
+    ? rootTag.replace(nsDeclRegex, "")
+    : rootTag.replace(nsDeclRegex, ` xmlns=${quote}${SPREADSHEETML_MAIN_NS}${quote}`);
+
+  const rootStart = rootTagMatch.index! + rootTagMatch[0].length - rootTag.length;
+  const withDefaultNs =
+    xml.slice(0, rootStart) + updatedRootTag + xml.slice(rootStart + rootTag.length);
+
+  // Strip only the SpreadsheetML main namespace prefix from XML element tag names,
+  // preserving CDATA sections, XML comments, text nodes, attributes, and other namespaces.
+  const tagNamePrefixRegex = new RegExp(`^<(\\/?)${escapeRegExp(prefix)}:([A-Za-z_][\\w.-]*)(?=[\\s/>])`);
+  return withDefaultNs.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\/?[^>]+>/g, (token) => {
+    if (token.startsWith("<![CDATA[") || token.startsWith("<!--")) return token;
+    return token.replace(tagNamePrefixRegex, "<$1$2");
+  });
+}
+
+export async function normalizeSpreadsheetMlNamespaces(bytes: Buffer): Promise<Buffer | undefined> {
+  const zip = await JSZip.loadAsync(bytes);
+  let changed = false;
+
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir || !SPREADSHEETML_PART_PATTERN.test(entry.name)) continue;
+    const original = await entry.async("string");
+    const normalized = normalizeSpreadsheetMlXml(original);
+    if (normalized !== original) {
+      zip.file(entry.name, normalized);
+      changed = true;
+    }
+  }
+
+  return changed ? zip.generateAsync({ type: "nodebuffer" }) : undefined;
+}
+
 export async function readWorkbook(bytes: Buffer): Promise<ExcelJS.Workbook> {
   const load = async (input: Buffer) => {
     const workbook = new ExcelJS.Workbook();
@@ -59,12 +119,40 @@ export async function readWorkbook(bytes: Buffer): Promise<ExcelJS.Workbook> {
     return workbook;
   };
 
-  try {
-    return await load(bytes);
-  } catch (error) {
-    if (!(error instanceof TypeError) || !error.message.includes("reading 'comments'")) throw error;
-    const normalized = await normalizeNoteRelationships(bytes);
-    if (!normalized) throw new Error("Unable to read Excel notes because the workbook references a missing or unsupported note file.", { cause: error });
-    return load(normalized);
+  let current = bytes;
+  let normalizedNotes = false;
+  let normalizedNamespaces = false;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await load(current);
+    } catch (error) {
+      if (
+        !normalizedNotes
+        && error instanceof TypeError
+        && error.message.includes("reading 'comments'")
+      ) {
+        normalizedNotes = true;
+        const normalized = await normalizeNoteRelationships(current);
+        if (!normalized) {
+          throw new Error("Unable to read Excel notes because the workbook references a missing or unsupported note file.", { cause: error });
+        }
+        current = normalized;
+        continue;
+      }
+
+      if (!normalizedNamespaces) {
+        normalizedNamespaces = true;
+        const normalized = await normalizeSpreadsheetMlNamespaces(current).catch(() => undefined);
+        if (normalized) {
+          current = normalized;
+          continue;
+        }
+      }
+
+      throw error;
+    }
   }
+
+  return load(current);
 }

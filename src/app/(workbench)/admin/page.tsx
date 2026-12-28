@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { DetailPanelSkeleton } from "@/shared/components/ui/skeletons";
 import type { Metadata } from "next";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import {
@@ -8,17 +10,12 @@ import {
   type AdminAiUsageSummary,
 } from "@/modules/administration/components/admin-ai-usage-tab";
 import { loadEffectiveAiTokenBudgetConfig } from "@/modules/administration/services/ai-token-budget";
-import { AdminAuditLogsTab } from "@/modules/administration/components/admin-audit-logs-tab";
-import { AdminInvitationsTab } from "@/modules/administration/components/admin-invitations-tab";
 import {
   AdminOverviewTab,
   type AdminAiOverviewData,
 } from "@/modules/administration/components/admin-overview-tab";
-import { AdminUsersTab } from "@/modules/administration/components/admin-users-tab";
-import { AdminWorkspaceTabs, readAdminTab } from "@/modules/administration/components/admin-workspace-tabs";
-import { TeamCaseTemplates } from "@/modules/test-cases/components/qa-case-templates";
-import { QaTemplateActivity } from "@/modules/test-cases/components/qa-template-activity";
-import { TabNav } from "@/shared/components/ui/tabs";
+import { readAdminTab } from "@/modules/administration/services/admin-tab";
+import { AdminWorkspaceTabs } from "@/modules/administration/components/admin-workspace-tabs";
 import { requireAdminUser } from "@/infrastructure/supabase/require-user";
 import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 
@@ -35,8 +32,27 @@ export default async function AdminPage({
   await requireAdminUser();
   const params = await searchParams;
   const activeTab = readAdminTab(params.tab);
-  const showTemplateActivity = params.view === "templates";
 
+  return (
+    <PageContainer className="space-y-6">
+      <div className="space-y-4">
+        <PageHeader
+          title="Administration"
+          description="Manage employee accounts, invitations, team templates, OpenAI token usage, and audit trails."
+        />
+      </div>
+      <AdminWorkspaceTabs>
+        {activeTab === "overview" || activeTab === "ai-usage" ? (
+          <Suspense key={activeTab} fallback={<DetailPanelSkeleton />}>
+            <AdminMetrics activeTab={activeTab} />
+          </Suspense>
+        ) : null}
+      </AdminWorkspaceTabs>
+    </PageContainer>
+  );
+}
+
+async function AdminMetrics({ activeTab }: { activeTab: "overview" | "ai-usage" }) {
   const supabase = await createSupabaseServerClient();
 
   let projectsCount: number | null = null;
@@ -58,7 +74,7 @@ export default async function AdminPage({
   let aiModelTotals: AdminAiUsageBreakdownItem[] = [];
   let totalRecordedEvents = 0;
   let aiLoadError = false;
-  const aiBudgetConfig = await loadEffectiveAiTokenBudgetConfig(supabase);
+  let aiBudgetConfig;
 
   if (activeTab === "overview") {
     const [projectsRes, runsRes, totalsRes, activityRes, topProjectsRes] =
@@ -105,7 +121,8 @@ export default async function AdminPage({
       ),
     };
   } else if (activeTab === "ai-usage") {
-    const [totalsRes, eventsRes, projectTotalsRes, activityTotalsRes, modelTotalsRes] = await Promise.all([
+    const [budget, totalsRes, eventsRes, projectTotalsRes, activityTotalsRes, modelTotalsRes] = await Promise.all([
+      loadEffectiveAiTokenBudgetConfig(supabase),
       supabase.from("ai_usage_totals").select("*").single(),
       supabase
         .from("ai_usage_events")
@@ -128,6 +145,7 @@ export default async function AdminPage({
         .order("total_tokens", { ascending: false }),
     ]);
 
+    aiBudgetConfig = budget;
     aiLoadError = Boolean(
       totalsRes.error || eventsRes.error || projectTotalsRes.error || activityTotalsRes.error,
     );
@@ -208,15 +226,7 @@ export default async function AdminPage({
   }
 
   return (
-    <PageContainer className="space-y-6">
-      <div className="space-y-4">
-        <PageHeader
-          title="Administration"
-          description="Manage employee accounts, invitations, team templates, OpenAI token usage, and audit trails."
-        />
-        <AdminWorkspaceTabs activeTab={activeTab} />
-      </div>
-
+    <>
       {activeTab === "overview" ? (
         <AdminOverviewTab
           projectsCount={projectsCount}
@@ -224,12 +234,6 @@ export default async function AdminPage({
           aiOverview={aiOverview}
         />
       ) : null}
-
-      {activeTab === "users" ? <AdminUsersTab /> : null}
-
-      {activeTab === "invitations" ? <AdminInvitationsTab /> : null}
-
-      {activeTab === "templates" ? <TeamCaseTemplates /> : null}
 
       {activeTab === "ai-usage" ? (
         <AdminAiUsageTab
@@ -243,16 +247,6 @@ export default async function AdminPage({
           loadError={aiLoadError}
         />
       ) : null}
-
-      {activeTab === "audit-logs" && (
-        <>
-          <TabNav aria-label="Audit log views" items={[
-            { label: "All events", href: "/admin?tab=audit-logs", active: !showTemplateActivity },
-            { label: "Template Activity", href: "/admin?tab=audit-logs&view=templates", active: showTemplateActivity },
-          ]} />
-          {showTemplateActivity ? <QaTemplateActivity /> : <AdminAuditLogsTab />}
-        </>
-      )}
-    </PageContainer>
+    </>
   );
 }

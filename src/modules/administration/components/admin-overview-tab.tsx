@@ -496,7 +496,7 @@ export function AdminOverviewTab({
                       dateTime={entry.created_at}
                       className="shrink-0 text-xs tabular-nums text-[var(--text-muted)]"
                     >
-                      {historyTimestamp(entry.created_at)} UTC
+                      {historyTimestamp(entry.created_at)}
                     </time>
                   </li>
                 ))}
@@ -528,7 +528,7 @@ export function AdminOverviewTab({
               title="Re-check system connection"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${statusLoading ? "animate-spin" : ""}`}
+                className="h-3.5 w-3.5"
                 aria-hidden="true"
               />
               Refresh

@@ -3,6 +3,7 @@ import {
   clearZendeskAccountSession,
   getZendeskAccountSessionStatus,
   startInteractiveZendeskBrowserLogin,
+  validateZendeskAccountSession,
 } from "@/modules/workbooks/services/zendesk-account-session";
 
 export const runtime = "nodejs";
@@ -10,9 +11,40 @@ export const maxDuration = 240;
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
   const auth = await requireApiUser();
   if (!auth.ok) return auth.response;
+
+  const url = new URL(request.url);
+  const shouldVerify = url.searchParams.get("verify") === "1" || url.searchParams.get("verify") === "true";
+  const expectedSubdomain = url.searchParams.get("subdomain")?.trim() || null;
+
+  if (shouldVerify) {
+    const validation = await validateZendeskAccountSession(auth.user.id, {
+      expectedSubdomain,
+      forceRefresh: true,
+    });
+    if (validation.session) {
+      return Response.json(
+        {
+          ...validation.session,
+          verificationOutcome: validation.outcome,
+          ...(validation.reason ? { verificationMessage: validation.reason } : {}),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+    return Response.json(
+      {
+        signedIn: false,
+        verificationState: validation.outcome === "disconnected" ? "disconnected" : "expired",
+        verificationOutcome: validation.outcome,
+        ...(validation.subdomain ? { subdomain: validation.subdomain } : {}),
+        ...(validation.reason ? { reason: validation.reason } : {}),
+      },
+      { headers: NO_STORE_HEADERS },
+    );
+  }
 
   const status = await getZendeskAccountSessionStatus(auth.user.id);
   return Response.json(status, { headers: NO_STORE_HEADERS });
@@ -46,5 +78,5 @@ export async function DELETE(): Promise<Response> {
   if (!auth.ok) return auth.response;
 
   await clearZendeskAccountSession(auth.user.id);
-  return Response.json({ signedIn: false }, { headers: NO_STORE_HEADERS });
+  return Response.json({ signedIn: false, verificationState: "disconnected" }, { headers: NO_STORE_HEADERS });
 }

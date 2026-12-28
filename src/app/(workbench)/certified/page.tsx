@@ -1,10 +1,11 @@
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import { readQaRole } from "../workbench-queries";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import { CertifiedProjectsWorkspace } from "@/modules/certification/components/certified-projects-workspace";
 import type { CertifiedProjectRecord } from "@/modules/certification/services/certified-projects";
 import { requireUser } from "@/infrastructure/supabase/require-user";
-import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import type { QaReviewCase } from "@/modules/reviews/services/qa-workflow";
 
 export const metadata: Metadata = {
@@ -26,8 +27,7 @@ interface CertifiedReviewRow {
 
 export default async function CertifiedProjectsPage() {
   const { user } = await requireUser();
-  const db = await createSupabaseServerClient();
-  const role = await db.rpc("qa_role");
+  const [db, role] = await Promise.all([createSupabaseServerClient(), readQaRole()]);
   if (role.error) throw new Error("Unable to verify certification permissions.");
   if (role.data !== "qa_manager") {
     redirect("/projects");

@@ -15,7 +15,11 @@ import {
   resolveBrowserConversation,
 } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { parseCaseContent, type LibraryCase, type QaCaseContent } from "../../reviews/services/qa-workflow.ts";
-import { parseWorkbookBuffer, processParsedWorksheet } from "../../workbooks/services/workbook-parser.ts";
+import {
+  parseWorkbookBuffer,
+  processParsedWorksheet,
+  WorkbookImportError,
+} from "../../workbooks/services/workbook-parser.ts";
 
 const EXCLUDED_SHEET_NAMES = new Set(["faqs", "terms registry"]);
 
@@ -477,85 +481,163 @@ export function prepareCaseWorkbook(
   });
 }
 
+class RequestedWorksheetNotFoundError extends Error {
+  constructor(sheetName: string, fileName: string) {
+    super(`Worksheet "${sheetName}" was not found in ${fileName}.`);
+    this.name = "RequestedWorksheetNotFoundError";
+  }
+}
+
+function prepareCaseWorkbookFallback(
+  bytes: ArrayBuffer | Uint8Array,
+  fileName: string,
+  fileSize: number,
+  options: { sheetName?: string; extractCredentials?: boolean },
+  requestedSheet: string | null,
+  availableSheetsHint: string[] = [],
+): PreparedWorkbookImport {
+  const parsed = parseWorkbookBuffer(bytes, fileName, fileSize);
+  const sheetJsAvailable = parsed.sheetNames.filter(
+    (name) => !EXCLUDED_SHEET_NAMES.has(name.trim().toLowerCase()),
+  );
+  if (
+    requestedSheet
+    && !parsed.sheetNames.some((name) => name.trim().toLowerCase() === requestedSheet.toLowerCase())
+  ) {
+    throw new RequestedWorksheetNotFoundError(requestedSheet, fileName);
+  }
+
+  const fallbackCases = prepareCaseWorkbook(bytes, fileName, fileSize, options);
+  const fallbackSheets = Array.from(
+    new Set(
+      fallbackCases
+        .map((item) => item.content.sourceSheet)
+        .filter((name): name is string => Boolean(name)),
+    ),
+  );
+  return {
+    cases: fallbackCases,
+    availableSheets: availableSheetsHint.length
+      ? availableSheetsHint
+      : sheetJsAvailable.length
+        ? sheetJsAvailable
+        : fallbackSheets,
+    sheetsProcessed: fallbackSheets,
+  };
+}
+
 /**
  * Parses an Excel workbook using the exact same ExcelJS pipeline header/row
  * logic as Workbook Preview (`apps/worker/src/pipeline/normalize.ts`),
  * preserving worksheet name, source filename, channel, and actor role.
- * Falls back to `prepareCaseWorkbook` if ExcelJS standard headers are absent.
+ * Falls back safely to `prepareCaseWorkbook` (SheetJS) if ExcelJS standard
+ * headers are absent or ExcelJS encounters a recoverable compatibility error.
  */
 export async function prepareCaseWorkbookFromExcel(
   bytes: ArrayBuffer | Uint8Array,
   fileName: string,
   fileSize: number,
-  options?: { sheetName?: string; extractCredentials?: boolean },
+  options?: {
+    sheetName?: string;
+    extractCredentials?: boolean;
+    readWorkbookFn?: typeof readWorkbook;
+  },
 ): Promise<PreparedWorkbookImport> {
   const extractCredentials = options?.extractCredentials ?? true;
+  const loadWorkbook = options?.readWorkbookFn ?? readWorkbook;
   const buffer = bytes instanceof Uint8Array ? Buffer.from(bytes) : Buffer.from(bytes);
   const requestedSheet =
     options?.sheetName && options.sheetName.trim() && options.sheetName !== "__all__"
       ? options.sheetName.trim()
       : null;
 
-  const workbook = await readWorkbook(buffer);
-
-  const availableSheets = workbook.worksheets
-    .map((sheet) => sheet.name)
-    .filter((name) => !EXCLUDED_SHEET_NAMES.has(name.trim().toLowerCase()));
-
-  const targetWorksheets = requestedSheet
-    ? workbook.worksheets.filter(
-        (sheet) => sheet.name.trim().toLowerCase() === requestedSheet.toLowerCase(),
-      )
-    : workbook.worksheets.filter(
-        (sheet) => !EXCLUDED_SHEET_NAMES.has(sheet.name.trim().toLowerCase()),
-      );
-
-  if (requestedSheet && targetWorksheets.length === 0) {
-    throw new Error(`Worksheet "${requestedSheet}" was not found in ${fileName}.`);
-  }
-
+  let availableSheets: string[] = [];
   const imported: PreparedImportCase[] = [];
   const sheetsProcessed: string[] = [];
+  let excelJsFailure: unknown = null;
 
-  for (const worksheet of targetWorksheets) {
-    const headerMap = findHeaderMap(worksheet, true);
-    if (!headerMap) continue;
-    const rows = extractWorksheetCases(worksheet, headerMap, true);
-    if (!rows.length) continue;
-    sheetsProcessed.push(worksheet.name);
+  try {
+    const workbook = await loadWorkbook(buffer);
 
-    imported.push(...prepareWorksheetCases(rows.map(row => ({
-      key: row.testCaseId,
-      rowNumber: row.sourceRow,
-      title: row.testScenario ?? "",
-      precondition: row.preCondition ?? "",
-      testData: row.testData ?? "",
-      steps: row.testSteps ?? "",
-      expected: row.expectedOutput ?? "",
-      sourceFile: fileName,
-      sourceSheet: worksheet.name,
-      channel: row.channel,
-      actorRole: row.actorRole,
-    })), worksheet.name, extractCredentials));
+    availableSheets = workbook.worksheets
+      .map((sheet) => sheet.name)
+      .filter((name) => !EXCLUDED_SHEET_NAMES.has(name.trim().toLowerCase()));
+
+    const targetWorksheets = requestedSheet
+      ? workbook.worksheets.filter(
+          (sheet) => sheet.name.trim().toLowerCase() === requestedSheet.toLowerCase(),
+        )
+      : workbook.worksheets.filter(
+          (sheet) => !EXCLUDED_SHEET_NAMES.has(sheet.name.trim().toLowerCase()),
+        );
+
+    if (requestedSheet && targetWorksheets.length === 0) {
+      throw new RequestedWorksheetNotFoundError(requestedSheet, fileName);
+    }
+
+    for (const worksheet of targetWorksheets) {
+      const headerMap = findHeaderMap(worksheet, true);
+      if (!headerMap) continue;
+      const rows = extractWorksheetCases(worksheet, headerMap, true);
+      if (!rows.length) continue;
+      sheetsProcessed.push(worksheet.name);
+
+      imported.push(...prepareWorksheetCases(rows.map(row => ({
+        key: row.testCaseId,
+        rowNumber: row.sourceRow,
+        title: row.testScenario ?? "",
+        precondition: row.preCondition ?? "",
+        testData: row.testData ?? "",
+        steps: row.testSteps ?? "",
+        expected: row.expectedOutput ?? "",
+        sourceFile: fileName,
+        sourceSheet: worksheet.name,
+        channel: row.channel,
+        actorRole: row.actorRole,
+      })), worksheet.name, extractCredentials));
+    }
+  } catch (error) {
+    if (error instanceof RequestedWorksheetNotFoundError) {
+      throw error;
+    }
+    excelJsFailure = error;
+    console.warn(
+      `[qa-case-import] ExcelJS failed for "${fileName}"; attempting SheetJS fallback.`,
+      error instanceof Error ? error.message : error,
+    );
   }
 
   if (imported.length === 0) {
-    const fallbackCases = prepareCaseWorkbook(bytes, fileName, fileSize, {
-      ...options,
-      extractCredentials,
-    });
-    const fallbackSheets = Array.from(
-      new Set(
-        fallbackCases
-          .map((item) => item.content.sourceSheet)
-          .filter((name): name is string => Boolean(name)),
-      ),
-    );
-    return {
-      cases: fallbackCases,
-      availableSheets: availableSheets.length ? availableSheets : fallbackSheets,
-      sheetsProcessed: fallbackSheets,
-    };
+    try {
+      return prepareCaseWorkbookFallback(
+        bytes,
+        fileName,
+        fileSize,
+        {
+          ...(options?.sheetName ? { sheetName: options.sheetName } : {}),
+          extractCredentials,
+        },
+        requestedSheet,
+        availableSheets,
+      );
+    } catch (fallbackError) {
+      if (fallbackError instanceof RequestedWorksheetNotFoundError) {
+        throw fallbackError;
+      }
+      if (fallbackError instanceof WorkbookImportError) {
+        throw new Error(fallbackError.message, { cause: fallbackError });
+      }
+      if (excelJsFailure) {
+        console.error(
+          `[qa-case-import] Both ExcelJS and SheetJS failed for "${fileName}".`,
+          { excelJsFailure, fallbackError },
+        );
+      }
+      throw new Error(
+        `Unable to read "${fileName}" as a valid Excel workbook. Verify the file is an unencrypted .xlsx workbook with readable worksheets and try again.`,
+        { cause: fallbackError },
+      );
+    }
   }
 
   return {

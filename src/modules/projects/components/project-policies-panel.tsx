@@ -201,7 +201,7 @@ function buildPolicyPayload(
   if (hasAnyScheduleInput) {
     if (!timezone) {
       return {
-        error: "Support hours require an IANA timezone (for example, UTC or Asia/Manila).",
+        error: "Support hours require an IANA timezone (for example, Asia/Singapore).",
       };
     }
     if (form.days.length === 0) {
@@ -718,11 +718,11 @@ export function ProjectPoliciesPanel({ projectId }: ProjectPoliciesPanelProps) {
                         onChange={(event) =>
                           setForm((prev) => ({ ...prev, timezone: event.target.value }))
                         }
-                        placeholder="Asia/Manila"
+                        placeholder="Asia/Singapore"
                         autoComplete="off"
                       />
                       <p className="text-xs text-[var(--text-secondary)]">
-                        Examples: <code>UTC</code>, <code>Asia/Manila</code>, <code>America/New_York</code>.
+                        Examples: <code>Asia/Singapore</code>, <code>America/New_York</code>.
                       </p>
                     </div>
 

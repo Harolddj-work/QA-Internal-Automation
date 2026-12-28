@@ -1,5 +1,6 @@
 "use client";
 
+import { displayDay } from "@/shared/utils/display-time";
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -475,7 +476,7 @@ export function AdminAiUsageTab({
       mod.requests += 1;
       byModel.set(e.model, mod);
 
-      const dayKey = e.createdAt.slice(0, 10);
+      const dayKey = displayDay(e.createdAt);
       byDay.set(dayKey, (byDay.get(dayKey) ?? 0) + e.totalTokens);
     }
 
@@ -1060,7 +1061,7 @@ export function AdminAiUsageTab({
                 Usage by Project &amp; Daily Trend
               </CardTitle>
               <CardDescription>
-                Top projects and daily UTC token totals
+                Top projects and daily token totals
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1113,7 +1114,7 @@ export function AdminAiUsageTab({
               {aggregated.days.length > 0 ? (
                 <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                    Daily Trend (UTC)
+                    Daily Trend
                   </p>
                   <div
                     className="flex h-24 items-end gap-1.5 pt-2"
@@ -1176,7 +1177,7 @@ export function AdminAiUsageTab({
             <Table aria-label="AI usage events">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>Date (UTC)</TableHead>
+                  <TableHead>Date</TableHead>
                   <TableHead>Project</TableHead>
                   <TableHead>Activity</TableHead>
                   <TableHead>Model</TableHead>

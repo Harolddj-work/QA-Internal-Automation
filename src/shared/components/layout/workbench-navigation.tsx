@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import { NavigationLink } from "@/shared/components/layout/navigation-link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   Award,
@@ -262,7 +262,7 @@ function WorkbenchNavigationInner({
     const Icon = item.icon;
 
     const linkElement = (
-      <Link
+      <NavigationLink
         key={item.href}
         href={item.href}
         onClick={handleOtherTabClick}
@@ -297,7 +297,7 @@ function WorkbenchNavigationInner({
         />
         {!(isVertical && collapsed) ? <span className="truncate">{item.label}</span> : null}
         <NavigationPending />
-      </Link>
+      </NavigationLink>
     );
 
     if (isVertical && collapsed) {
@@ -362,7 +362,7 @@ function WorkbenchNavigationInner({
                 return (
                   <Tooltip key={sub.scope}>
                     <TooltipTrigger asChild>
-                      <Link
+                      <NavigationLink
                         href={sub.href}
                         onClick={() => {
                           setCollapsedScopeKey(null);
@@ -380,7 +380,7 @@ function WorkbenchNavigationInner({
                       >
                         <SubIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <NavigationPending />
-                      </Link>
+                      </NavigationLink>
                     </TooltipTrigger>
                     <TooltipContent side="right" sideOffset={10}>
                       {sub.label}
@@ -458,7 +458,7 @@ function WorkbenchNavigationInner({
                 const SubIcon = sub.icon;
 
                 return (
-                  <Link
+                  <NavigationLink
                     key={sub.scope}
                     href={sub.href}
                     tabIndex={isProjectsExpanded ? undefined : -1}
@@ -486,7 +486,7 @@ function WorkbenchNavigationInner({
                     />
                     <span className="truncate">{sub.label}</span>
                     <NavigationPending />
-                  </Link>
+                  </NavigationLink>
                 );
               })}
             </div>

@@ -313,7 +313,7 @@ function RecentTemplateActivity({ revision }: { revision: number }) {
               ? entry.metadata.templateName : "Template"}
           </p>
           <p className="break-words text-xs text-muted-foreground">
-            {entry.actor_email ?? "Unknown actor"} · {historyTimestamp(entry.created_at)} UTC
+            {entry.actor_email ?? "Unknown actor"} · {historyTimestamp(entry.created_at)}
           </p>
         </li>
       ))}

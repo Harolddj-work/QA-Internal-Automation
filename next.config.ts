@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Reuse recent page segments during quick switches between workbench views.
+  experimental: { staleTimes: { dynamic: 15, static: 30 } },
   reactStrictMode: true,
   devIndicators: false,
 
