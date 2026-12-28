@@ -1,5 +1,6 @@
 "use client";
 
+import { displayTime } from "@/shared/utils/display-time";
 import * as React from "react";
 import {
   AlertTriangle,
@@ -138,8 +139,10 @@ function actionDetails(action: PlannedAction): string {
   switch (action.type) {
     case "navigate":
       return action.url;
-    case "socialTicket":
+case "socialTicket":
       return action.operation + " ? " + action.searchUrl;
+    case "openInstagramDmInZendesk":
+      return `Find the Instagram DM from ${action.sendCaseId} in the New (DM) view.`;
     case "click":
     case "check":
     case "uncheck":
@@ -609,7 +612,7 @@ function AutomationResults({
             Test Run Results
           </h3>
           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            Completed {new Date(result.generatedAt).toLocaleString()} ·{" "}
+            Completed {displayTime(result.generatedAt)} ·{" "}
             {result.cases.length} workbook rows processed
           </p>
         </div>

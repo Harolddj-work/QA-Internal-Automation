@@ -1,3 +1,4 @@
+import { displayDay, displayClock } from "../../../shared/utils/display-time.ts";
 import type { RunStatus } from "../../../shared/types/automation.ts";
 import type {
   DerivedOutcomeSummary,
@@ -29,7 +30,7 @@ export const DEFAULT_HISTORY_SORT: HistorySortConfig = {
 };
 
 /**
- * Formats an ISO 8601 timestamp into a concise UTC date-time string
+ * Formats an ISO 8601 timestamp into a concise local date-time string
  * for consistent cross-environment display. Returns "—" when unavailable.
  */
 export function formatHistoryTimestamp(iso?: string): string {
@@ -40,12 +41,7 @@ export function formatHistoryTimestamp(iso?: string): string {
   if (Number.isNaN(date.getTime())) {
     return "—";
   }
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  const hours = String(date.getUTCHours()).padStart(2, "0");
-  const minutes = String(date.getUTCMinutes()).padStart(2, "0");
-  return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
+  return displayDay(iso) + " " + displayClock(date).slice(0, 5);
 }
 
 /**
@@ -191,10 +187,10 @@ export function filterHistoryRuns(
   const hasFrom = Boolean(filters.dateFrom && filters.dateFrom.trim().length > 0);
   const hasTo = Boolean(filters.dateTo && filters.dateTo.trim().length > 0);
   const fromMs = hasFrom
-    ? new Date(`${filters.dateFrom!.trim()}T00:00:00.000Z`).getTime()
+    ? new Date(`${filters.dateFrom!.trim()}T00:00:00.000+08:00`).getTime()
     : null;
   const toMs = hasTo
-    ? new Date(`${filters.dateTo!.trim()}T23:59:59.999Z`).getTime()
+    ? new Date(`${filters.dateTo!.trim()}T23:59:59.999+08:00`).getTime()
     : null;
 
   return runs.filter((run) => {

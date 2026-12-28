@@ -16,6 +16,7 @@ import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessagesUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl,
@@ -27,10 +28,13 @@ import {
     isExplicitLoginUrl,
     isZendeskAgentUrl,
     isZendeskApiUrl,
+    isZendeskHost,
+    isZendeskSignInRedirectUrl,
     MissingZendeskAccountSessionError,
     MissingZendeskOAuthError,
     normalizeZendeskOAuthToken,
     requiresZendeskAccountSession,
+    ZendeskAccountSessionExpiredError,
     ZendeskOAuthAccessError,
 } from "./oauth.js";
 import {
@@ -269,6 +273,10 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     const usesEmail = item.actions.some(a => a.type === "sendEmail" || a.type === "waitForEmailReply")
         || item.assertions.some(a => a.type === "emailReply");
     const usesBrowserNavigation = item.actions.some(a => a.type === "navigate");
+    const checksInstagramDmView = item.actions.some(action => action.type === "openInstagramDmInZendesk");
+    if (checksInstagramDmView && (item.actions[0]?.type !== "navigate" || !isZendeskAgentUrl(item.actions[0].url) || !options.storageState)) {
+        return "Use the general Zendesk Agent Workspace URL and complete Zendesk Account Sign-In before checking New (DM).";
+    }
     if (usesEmail && !options.emailConfig) {
         return "Connect your test mailbox in Workbook → Connections → Email (SMTP / IMAP) before running email test cases.";
     }
@@ -311,11 +319,13 @@ export function errorKind(error: unknown): string {
         || error instanceof TwoFactorCancelledError
         || error instanceof MissingZendeskOAuthError
         || error instanceof MissingZendeskAccountSessionError
+        || error instanceof ZendeskAccountSessionExpiredError
         || error instanceof ZendeskApiAuthError
         || error instanceof SubmittedTicketLookupError
         || error instanceof ZendeskOAuthAccessError
         || error instanceof BrowserAccountSignInRequiredError
         || error instanceof MessengerThreadMismatchError
+        || error instanceof ZendeskDmViewError
     ) {
         return error.message;
     }
@@ -418,11 +428,13 @@ export async function executeAttempt(
     let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
     let openedSubmittedTicket = false;
     let agentTicket = extra?.linkedAgentTicket;
-    const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) && a.field?.startsWith("view")) || item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
+const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) && a.field?.startsWith("view")) ||
+        item.actions.some(action => action.type === "openInstagramDmInZendesk") ||
+        (item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
         item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
         item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
         item.assertions.some(assertion => assertion.type === "url" && isZendeskAgentUrl(assertion.expected) &&
-            new URL(assertion.expected).pathname.startsWith("/agent/filters/"));
+            new URL(assertion.expected).pathname.startsWith("/agent/filters/")));
     const ticketTracker =
         validation?.apiValidation?.enabled || extra?.trackTicket
             ? new TicketCaptureTracker(validation)
@@ -439,7 +451,7 @@ export async function executeAttempt(
     const effectiveOAuthToken = isDirectApiCase
         ? (effectiveStorageState ? undefined : options.zendeskOAuthToken)
         : options.zendeskOAuthToken;
-    const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
+    const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment, signal: options.signal };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
     const screenshotSecrets = [...sensitiveValues];
     if (effectiveOAuthToken) {
@@ -620,7 +632,7 @@ export async function executeAttempt(
     try {
         if (ticketNavigation && !effectiveStorageState) throw new MissingZendeskAccountSessionError();
         if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) throw new MissingZendeskAccountSessionError();
-        if (isDirectApiCase || ticketNavigation) {
+        if (usesZendeskAccountSession || isDirectApiCase || ticketNavigation) {
             result.runtime.authMode = effectiveStorageState ? "zendesk_account_session" : "zendesk_oauth";
         }
         if (ticketNavigation && !submittedSubject) throw new SubmittedTicketLookupError("Run the linked submission case in the same run before confirming its Zendesk ticket.");
@@ -814,6 +826,14 @@ export async function executeAttempt(
                     }
                 }
                 checkPage();
+if (usesZendeskAccountSession && effectiveStorageState && (
+                    isZendeskSignInRedirectUrl(page.url()) ||
+                    (isZendeskHost(page.url()) && await page.locator('#user_email, input[type="password"]').first().isVisible().catch(() => false))
+                )) {
+                    result.runtime.authFailure = true;
+                    result.runtime.authProvider = "zendesk_account";
+                    throw new ZendeskAccountSessionExpiredError();
+                }
                 const requestedThread = action.type === "navigate" ? facebookMessengerThreadId(action.url) : undefined;
                 const nextSocialAction = item.actions[index + 1];
                 if (requestedThread && browserAccountStorageState && nextSocialAction?.type === "socialTicket"
@@ -906,6 +926,25 @@ export async function executeAttempt(
                         const viewsButton = await page.getByRole("button", { name: "Views", exact: true }).filter({ visible: true }).count().catch(() => null);
                         if (viewsLink || viewsButton) kind += ` Visible controls named Views at timeout: ${viewsLink ?? 0} link(s), ${viewsButton ?? 0} button(s).`;
                     }
+                }
+                if (
+                    usesZendeskAccountSession
+                    && effectiveStorageState
+                    && !(error instanceof ZendeskAccountSessionExpiredError)
+                    && page
+                    && !page.isClosed()
+                    && !crashed
+                    && (
+                        isZendeskSignInRedirectUrl(page.url())
+                        || (isZendeskHost(page.url()) && await page.locator('#user_email, input[type="password"]').first().isVisible().catch(() => false))
+                    )
+                ) {
+                    const authError = new ZendeskAccountSessionExpiredError();
+                    result.runtime.authFailure = true;
+                    result.runtime.authProvider = "zendesk_account";
+                    logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${authError.message}`, index);
+                    result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${authError.message}` });
+                    throw authError;
                 }
                 logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${kind}`, index);
                 result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${kind}` });
@@ -1237,7 +1276,19 @@ export async function executeAttempt(
             const captured = await ticketTracker.finalizeFromPage(page);
             capturedTicketByAttempt.set(result, captured);
         }
-        if (context)
+        if (context) {
+            if (
+                result.status === "PASS"
+                && usesZendeskAccountSession
+                && effectiveStorageState
+                && result.runtime.authFailure !== true
+                && page
+                && !page.isClosed()
+                && !crashed
+                && !isZendeskSignInRedirectUrl(page.url())
+            ) {
+                await context.storageState({ path: effectiveStorageState }).catch(() => undefined);
+            }
             try {
                 await context.close();
             }
@@ -1246,6 +1297,7 @@ export async function executeAttempt(
                 result.errors.push("Browser context cleanup failed.");
                 logCollector.push("error", "runner", "Browser context cleanup failed.");
             }
+        }
         if (screenshot && options.screenshotDirectory) {
             try { result.screenshot = await saveScreenshot(options.screenshotDirectory, result, screenshot.bytes, screenshot.maskedCategories); }
             catch {
@@ -1266,6 +1318,7 @@ export async function executeAttempt(
 export async function runBrowserCases(items: readonly InstructionCase[], options: RunnerOptions, progress: (message: string) => void = () => { }): Promise<CaseResult[]> {
     const results: CaseResult[] = [];
     const blockedLoginGroups = new Set<string>();
+    let invalidZendeskSession = false;
     const producers = new Map<string, InstructionCase | null>();
     for (const item of items) {
         if (ticketSubjectFill(item) && !submittedTicketNavigation(item)) {
@@ -1404,11 +1457,29 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     markCaseCompleted(item.testCaseId);
                     continue;
                 }
+                if (invalidZendeskSession && requiresZendeskAccountSession(item)) {
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", new ZendeskAccountSessionExpiredError().message, evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
                 const reason = preflight(item, options);
                 if (reason) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
+                }
+                const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+                if (dmCheck) {
+                    const sendCase = orderedItems.find(candidate => candidate.testCaseId.toLowerCase() === dmCheck.sendCaseId.toLowerCase());
+                    const sent = sendCase && browserAccountProviderForCase(sendCase.actions) === "instagram"
+                        && sendCase.actions.some(action => action.type === "fill" && action.value === dmCheck.message)
+                        && results.some(result => result.testCaseId === sendCase.testCaseId
+                            && result.disposition === "EXECUTED" && ["PASS", "FLAKY"].includes(result.status));
+                    if (!sent) {
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", "Run the linked Instagram send case successfully with the same Message text before checking New (DM).", evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
                 }
                 let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
                 const ticketSource = ticketCheckSource(item);
@@ -1583,6 +1654,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const summary = summarize(item, attempts, evidenceContext);
                 if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
+                if (attempts.some(attempt => attempt.runtime.authFailure === true && attempt.runtime.authProvider === "zendesk_account")) {
+                    invalidZendeskSession = true;
+                }
                 if (options.screenshotDirectory) {
                     await retainScreenshots(options.screenshotDirectory, summary);
                     const refreshedEvidence = buildFailureEvidence({

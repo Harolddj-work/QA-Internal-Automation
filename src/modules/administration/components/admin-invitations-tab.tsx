@@ -353,7 +353,7 @@ export function AdminInvitationsTab() {
             onClick={() => void loadPending()}
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              className="h-3.5 w-3.5"
               aria-hidden="true"
             />
             Refresh
@@ -391,7 +391,7 @@ export function AdminInvitationsTab() {
                     <TableHead>Employee</TableHead>
                     <TableHead>Onboarding Status</TableHead>
                     <TableHead>Account</TableHead>
-                    <TableHead>Account Created (UTC)</TableHead>
+                    <TableHead>Account Created</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>

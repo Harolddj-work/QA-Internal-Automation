@@ -115,7 +115,8 @@ export function orderCasesBySubmissionDependency(
     if (visited.has(key) || visiting.has(key)) return;
     visiting.add(key);
 
-    const depId = ticketCheckSource(item) ?? socialLink(item, items) ?? parseSubmissionCaseDependency(
+const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+    const depId = ticketCheckSource(item) ?? socialLink(item, items) ?? dmCheck?.sendCaseId ?? parseSubmissionCaseDependency(
       caseValidation?.get(item.testCaseId),
       item,
     );

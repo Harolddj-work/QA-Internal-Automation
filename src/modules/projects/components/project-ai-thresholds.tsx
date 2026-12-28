@@ -1,5 +1,6 @@
 "use client";
 
+import { displayTime } from "@/shared/utils/display-time";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Alert, AlertDescription } from "@/shared/components/ui/alert";
@@ -14,7 +15,6 @@ import {
   type QaThresholdAuditEntry,
   type QaThresholdConfig,
 } from "@/modules/reviews/services/qa-workflow";
-import { formatReportTimestampUtc } from "@/modules/automation/services/run-report";
 
 export function ProjectAiThresholds({
   projectId,
@@ -264,7 +264,7 @@ export function ProjectAiThresholds({
               <table className="w-full text-left text-xs">
                 <thead className="bg-[var(--surface-secondary)]/60 text-[var(--text-secondary)]">
                   <tr>
-                    <th className="px-3 py-2 font-medium">When (UTC)</th>
+                    <th className="px-3 py-2 font-medium">When</th>
                     <th className="px-3 py-2 font-medium">Changed by</th>
                     <th className="px-3 py-2 font-medium">Previous → New</th>
                     <th className="px-3 py-2 font-medium">Reason</th>
@@ -274,7 +274,7 @@ export function ProjectAiThresholds({
                   {history.map((entry) => (
                     <tr key={entry.id}>
                       <td className="whitespace-nowrap px-3 py-2 tabular-nums text-[var(--text-secondary)]">
-                        {formatReportTimestampUtc(entry.createdAt)}
+                        {displayTime(entry.createdAt)}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 font-medium text-[var(--text-primary)]">
                         {entry.actorName}

@@ -79,6 +79,4 @@ export function HistoryPageLinks({ page, count, pageSize = HISTORY_PAGE_SIZE, hr
   );
 }
 
-export function historyTimestamp(value: string) {
-  return new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(value));
-}
+export { displayTime as historyTimestamp } from "@/shared/utils/display-time";

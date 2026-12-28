@@ -1,10 +1,10 @@
+import { readQaRole } from "../workbench-queries";
 import type { Metadata } from "next";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import { ChangePasswordForm } from "@/modules/auth/components/change-password-form";
 import { AppearanceSettings } from "@/modules/auth/components/appearance-settings";
 import { ChangeUsernameForm } from "@/modules/auth/components/change-username-form";
 import { requireUser } from "@/infrastructure/supabase/require-user";
-import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/components/ui/card";
 import { qaRoles, qaRoleLabels } from "@/modules/reviews/services/qa-workflow";
 
@@ -14,8 +14,7 @@ export const metadata: Metadata = {
 
 export default async function SettingsPage() {
   const { profile } = await requireUser();
-  const supabase = await createSupabaseServerClient();
-  const { data: qaRole } = await supabase.rpc("qa_role");
+  const { data: qaRole } = await readQaRole();
   const displayedRole = qaRoles.find(role => role === qaRole);
 
   return (

@@ -889,7 +889,7 @@ export function BehaviorCheckEditor({
                         <Input
                           id={`${cardId}-tz`}
                           disabled={disabled}
-                          placeholder="e.g. Asia/Manila or UTC"
+                          placeholder="e.g. Asia/Singapore"
                           value={schedule.timezone}
                           onChange={(event) =>
                             updateCheck(index, (cur) => ({

@@ -103,12 +103,12 @@ export default async function ProjectsPage({
     query = query.eq("user_id", ownerId);
   }
   if (from) {
-    query = query.gte("created_at", `${from}T00:00:00Z`);
+    query = query.gte("created_at", `${from}T00:00:00+08:00`);
   }
   if (to) {
     query = query.lt(
       "created_at",
-      new Date(Date.parse(`${to}T00:00:00Z`) + 86_400_000).toISOString(),
+      new Date(Date.parse(`${to}T00:00:00+08:00`) + 86_400_000).toISOString(),
     );
   }
 
@@ -290,7 +290,6 @@ export default async function ProjectsPage({
       ) : (
         <ProjectsWorkspace
           scope={scope}
-          activeTab={tab}
           activeProjects={activeProjects}
           certifiedProjects={certifiedProjects}
           owners={ownerSelectOptions}
@@ -300,7 +299,6 @@ export default async function ProjectsPage({
           initialFrom={from}
           initialTo={to}
           initialSort={sort}
-          initialPage={page}
         />
       )}
     </PageContainer>

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import { NavigationLink } from "@/shared/components/layout/navigation-link";
 import { NavigationPending } from "@/shared/components/layout/navigation-pending";
 import { cn } from "@/shared/utils/utils";
 
@@ -210,6 +210,7 @@ export function TabsContent({
 }
 
 export interface TabNavItem {
+  local?: boolean;
   href: string;
   label: string;
   active?: boolean;
@@ -217,6 +218,7 @@ export interface TabNavItem {
 }
 
 export interface TabNavProps {
+  local?: boolean;
   items: readonly TabNavItem[];
   "aria-label": string;
   className?: string;
@@ -227,6 +229,7 @@ export interface TabNavProps {
  * for URL-driven sub-navigation.
  */
 export function TabNav({
+  local = false,
   items,
   "aria-label": ariaLabel,
   className,
@@ -240,9 +243,14 @@ export function TabNav({
       )}
     >
       {items.map((item) => (
-        <Link
+        <NavigationLink
           key={item.href}
           href={item.href}
+          prefetch={local || item.local ? false : undefined}
+          onNavigate={local || item.local ? (event) => {
+            event.preventDefault();
+            if (!item.active) window.history.pushState(null, "", item.href);
+          } : undefined}
           aria-current={item.active ? "page" : undefined}
           className={cn(
             "inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-midnight)]",
@@ -254,7 +262,7 @@ export function TabNav({
           <span>{item.label}</span>
           {item.badge}
           <NavigationPending />
-        </Link>
+        </NavigationLink>
       ))}
     </nav>
   );

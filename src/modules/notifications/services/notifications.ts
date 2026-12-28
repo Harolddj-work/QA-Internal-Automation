@@ -82,6 +82,7 @@ export function formatRelativeTimestamp(
   }
 
   return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Manila",
     month: "short",
     day: "numeric",
     year: "numeric",

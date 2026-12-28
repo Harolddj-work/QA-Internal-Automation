@@ -145,7 +145,7 @@ export function AdminAuditLogsTab() {
             onClick={() => void loadLogs()}
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              className="h-3.5 w-3.5"
               aria-hidden="true"
             />
             Refresh

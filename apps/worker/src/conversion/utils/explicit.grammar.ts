@@ -208,6 +208,15 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   const testData = testCase.testData;
   let match: RegExpMatchArray | null;
 
+  if (/^Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data$/i.test(step)) {
+    const message = testDataValue(testData, /^message\s*text$/i);
+    const sendCaseId = testDataValue(testData, /^instagram\s+send\s+case$/i);
+    if (message?.includes("{{QA_RUN_ID}}") && sendCaseId) {
+      return [{ type: "openInstagramDmInZendesk", message, sendCaseId, description: "Open the exact Instagram DM in the Zendesk New (DM) view.", sourceStep }];
+    }
+    return null;
+  }
+
   // Navigate to "the URL in Test Data" (including "Open the ticket URL in Test Data").
   match = step.match(/^(?:navigate to|go to|open|visit)\s+(?:the\s+)?(?:ticket\s+)?(?:url|site|page|application|app|link|ticket)?\s*(?:from|in|given in|specified in)\s+test data$/i);
   if (match) {

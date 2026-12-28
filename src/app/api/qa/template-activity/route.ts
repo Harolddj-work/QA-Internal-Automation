@@ -5,14 +5,14 @@ import { templateActivityActions } from "@/modules/test-cases/services/qa-templa
 const headers = { "Cache-Control": "private, no-store" };
 const problem = (error: string, status: number) => Response.json({ error }, { status, headers });
 
-function utcDay(value: string | null, end = false): string | null {
+function manilaDay(value: string | null, end = false): string | null {
   if (!value) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("Enter a valid date.");
   const timestamp = Date.parse(`${value}T00:00:00.000Z`);
   if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== value) {
     throw new Error("Enter a valid date.");
   }
-  return new Date(timestamp + (end ? 86400000 : 0)).toISOString();
+  return new Date(Date.parse(`${value}T00:00:00+08:00`) + (end ? 86400000 : 0)).toISOString();
 }
 
 export async function GET(request: Request) {
@@ -37,8 +37,8 @@ export async function GET(request: Request) {
   let fromTime;
   let untilTime;
   try {
-    fromTime = utcDay(params.get("from"));
-    untilTime = utcDay(params.get("to"), true);
+    fromTime = manilaDay(params.get("from"));
+    untilTime = manilaDay(params.get("to"), true);
     if (fromTime && untilTime && fromTime >= untilTime) return problem("The end date must be on or after the start date.", 400);
   } catch (error) {
     return problem(error instanceof Error ? error.message : "Invalid date range.", 400);

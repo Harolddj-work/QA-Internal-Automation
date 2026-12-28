@@ -1,3 +1,5 @@
+import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
+import { readQaRole } from "../workbench-queries";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -22,7 +24,6 @@ import {
   TableRow,
 } from "@/shared/components/ui/table";
 import { requireUser } from "@/infrastructure/supabase/require-user";
-import { createSupabaseServerClient } from "@/infrastructure/supabase/server";
 
 export const metadata: Metadata = {
   title: "Review Queue",
@@ -36,8 +37,7 @@ export default async function ReviewQueuePage({
   searchParams: Promise<{ page?: string }>;
 }) {
   await requireUser();
-  const db = await createSupabaseServerClient();
-  const role = await db.rpc("qa_role");
+  const [db, role] = await Promise.all([createSupabaseServerClient(), readQaRole()]);
   if (role.error) throw new Error("Unable to verify review permissions.");
   if (role.data !== "qa_senior" && role.data !== "qa_manager") {
     redirect("/projects");
@@ -104,7 +104,7 @@ export default async function ReviewQueuePage({
                   <TableHead>Project</TableHead>
                   <TableHead>Scope</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Submitted (UTC)</TableHead>
+                  <TableHead>Submitted</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>

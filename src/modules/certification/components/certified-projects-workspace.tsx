@@ -216,7 +216,7 @@ export function CertifiedProjectsWorkspace({
                 <TableHead>Scope</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Certified By</TableHead>
-                <TableHead>Certified (UTC)</TableHead>
+                <TableHead>Certified</TableHead>
                 <TableHead>Test Cases</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>

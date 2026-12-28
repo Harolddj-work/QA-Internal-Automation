@@ -1,3 +1,4 @@
+import { readQaRole } from "../workbench-queries";
 import type { Metadata } from "next";
 import { PageContainer } from "@/shared/components/layout/page-container";
 import {
@@ -34,16 +35,27 @@ export default async function DashboardPage() {
   const { profile } = await requireUser();
   const supabase = await createSupabaseServerClient();
 
-  const qaRoleResult = await supabase.rpc("qa_role");
-  const qaRole: QaRole | null =
-    !qaRoleResult.error &&
-    (qaRoleResult.data === "qa" ||
-      qaRoleResult.data === "qa_senior" ||
-      qaRoleResult.data === "qa_manager")
-      ? qaRoleResult.data
-      : null;
-  const isReviewQueueRole =
-    qaRole === "qa_senior" || qaRole === "qa_manager";
+  async function loadReviews() {
+    const qaRoleResult = await readQaRole();
+    const qaRole: QaRole | null =
+      !qaRoleResult.error &&
+      (qaRoleResult.data === "qa" ||
+        qaRoleResult.data === "qa_senior" ||
+        qaRoleResult.data === "qa_manager")
+        ? qaRoleResult.data
+        : null;
+    const isReviewQueueRole =
+      qaRole === "qa_senior" || qaRole === "qa_manager";
+    const reviewsRes = await (isReviewQueueRole
+      ? supabase
+          .from("qa_review_queue")
+          .select("id", { count: "exact", head: true })
+      : supabase
+          .from("qa_reviews")
+          .select("id", { count: "exact", head: true })
+          .in("status", ["submitted", "in_review", "approved"]));
+    return { qaRole, isReviewQueueRole, reviewsRes };
+  }
 
   const [
     totalProjectsRes,
@@ -54,7 +66,7 @@ export default async function DashboardPage() {
     totalRunsRes,
     completedRunsRes,
     recentRunsRes,
-    reviewsRes,
+    { qaRole, isReviewQueueRole, reviewsRes },
   ] = await Promise.all([
     supabase.from("projects").select("id", { count: "exact", head: true }),
     supabase
@@ -91,41 +103,29 @@ export default async function DashboardPage() {
       )
       .order("created_at", { ascending: false })
       .limit(5),
-    isReviewQueueRole
-      ? supabase
-          .from("qa_review_queue")
-          .select("id", { count: "exact", head: true })
-      : supabase
-          .from("qa_reviews")
-          .select("id", { count: "exact", head: true })
-          .in("status", ["submitted", "in_review", "approved"]),
+    loadReviews(),
   ]);
 
   const memberProjectIds = new Set(
     (membershipsRes.data ?? []).map((row) => row.project_id as string),
   );
 
-  // Count shared projects strictly excluding projects owned by the user
-  let sharedProjectsCount = 0;
-  if (!membershipsRes.error && memberProjectIds.size > 0) {
-    const sharedRes = await supabase
-      .from("projects")
-      .select("id", { count: "exact", head: true })
-      .in("id", Array.from(memberProjectIds))
-      .neq("user_id", profile.id);
-    sharedProjectsCount = sharedRes.count ?? 0;
-  }
-
   const recentRunIds = (recentRunsRes.data ?? []).map(
     (run) => run.id as string,
   );
-  const managedJobsRes =
+  const [sharedRes, managedJobsRes] = await Promise.all([
+    !membershipsRes.error && memberProjectIds.size > 0
+      ? supabase
+          .from("projects")
+          .select("id", { count: "exact", head: true })
+          .in("id", Array.from(memberProjectIds))
+          .neq("user_id", profile.id)
+      : null,
     recentRunIds.length > 0
-      ? await supabase
-          .from("qa_jobs")
-          .select("run_id")
-          .in("run_id", recentRunIds)
-      : null;
+      ? supabase.from("qa_jobs").select("run_id").in("run_id", recentRunIds)
+      : null,
+  ]);
+  const sharedProjectsCount = sharedRes?.count ?? 0;
   const managedRunIds = new Set(
     (managedJobsRes?.data ?? []).map((job) => job.run_id as string),
   );

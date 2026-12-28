@@ -88,6 +88,15 @@ type Rule = { syntax: string; pattern: RegExp; parse: (m: RegExpMatchArray, data
 const locAction = (type: string, locator: Locator, extra: Item = {}): Item => ({ type, locator, ...extra });
 /** Registry is executable: full-line patterns and builders are colocated. */
 export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule[] }> = {
+  open: { method: 'Agent Workspace', rules: [{
+    syntax: 'Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data',
+    pattern: /^Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data$/i,
+    parse: (_, data) => {
+      const message = dataValue(data, 'Message text');
+      if (!message.includes('{{QA_RUN_ID}}')) fail('Include {{QA_RUN_ID}} in the shared Message text.');
+      return { type: 'openInstagramDmInZendesk', message, sendCaseId: dataValue(data, 'Instagram send case') };
+    },
+  }] },
   navigate: {
     method: 'page.goto', rules: [
       { syntax: 'Navigate to the URL in Test Data', pattern: /^Navigate to the URL in Test Data$/i, parse: (_, d) => ({ type: 'navigate', url: url(dataValue(d, 'URL')) }) },

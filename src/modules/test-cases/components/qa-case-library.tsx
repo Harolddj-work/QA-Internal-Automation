@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { displayTime } from "@/shared/utils/display-time";
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -93,6 +94,11 @@ import { currentCaseOutcome, type CaseOutcomeMap, type CaseRunCertifications } f
 import { ColumnMappingPanel } from "@/modules/workbooks/components/column-mapping-panel";
 import { FileDropzone } from "@/modules/workbooks/components/file-dropzone";
 import { ImportSummaryBar } from "@/modules/workbooks/components/import-summary-bar";
+import {
+  createInitialImportLifecycleState,
+  resolveImportLifecycleSubtitle,
+  transitionImportLifecycle,
+} from "@/modules/workbooks/services/import-lifecycle";
 import { TwoFactorModal } from "@/modules/automation/components/two-factor-modal";
 import {
   UploadedFileCard,
@@ -552,6 +558,12 @@ export function QaCaseLibrary({
   }, [worksheetMenuOpen]);
 
   // Unified Workbook Upload & Preview state
+  const uploadSeqRef = useRef(0);
+  const [importLifecycle, dispatchImportLifecycle] = useReducer(
+    transitionImportLifecycle,
+    undefined,
+    createInitialImportLifecycleState,
+  );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedFileMeta, setSelectedFileMeta] = useState<{ name: string; size: number } | null>(null);
   const [parsingPhase, setParsingPhase] = useState<
@@ -1112,6 +1124,8 @@ export function QaCaseLibrary({
   const needsAutomaticMappingFix = Boolean(processingResult?.needsMappingConfirmation);
 
   const resetWorkbookPreview = useCallback(() => {
+    uploadSeqRef.current += 1;
+    dispatchImportLifecycle({ type: "RESET" });
     setSelectedFile(null);
     setSelectedFileMeta(null);
     setParsingPhase("idle");
@@ -1163,7 +1177,12 @@ export function QaCaseLibrary({
   }, [requestPreparation, projectId, environmentId, router]);
 
   const submit = useCallback(
-    async (body: Record<string, unknown> | FormData, notice: string, review?: { editId?: string; run?: WorkbookRunRequest }) => {
+async (
+      body: Record<string, unknown> | FormData,
+      notice: string,
+      review?: { editId?: string; run?: WorkbookRunRequest; uploadSeq?: number },
+    ) => {
+      const importSeq = body instanceof FormData ? (review?.uploadSeq ?? uploadSeqRef.current) : undefined;
       const selection = !(body instanceof FormData) && body.action === "prepare" && Array.isArray(body.selected)
         ? new Set(body.selected) : null;
       const activity = selection
@@ -1252,6 +1271,18 @@ export function QaCaseLibrary({
         }
 
         if (typeof response.data === "number") {
+          if (importSeq !== undefined && uploadSeqRef.current !== importSeq) {
+            return;
+          }
+          if (importSeq !== undefined) {
+            dispatchImportLifecycle({
+              type: "SAVE_SUCCEEDED",
+              uploadSeq: importSeq,
+              importedCount: response.data,
+              skippedUnchangedCount: response.skippedUnchangedCount,
+              sheetsProcessed: response.sheetsProcessed,
+            });
+          }
           const sheetsNote = response.sheetsProcessed?.length
             ? ` (${response.sheetsProcessed.join(", ")})`
             : "";
@@ -1335,12 +1366,20 @@ export function QaCaseLibrary({
         setInitialFocusRequirement(undefined);
         setRetirement(null);
       } catch (cause) {
-        if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError"))) {
+if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError"))) {
           setPreparationActivity({ ...activity, outcome: { cancelled: true } });
           setMessage("Preparation cancelled.");
           return;
         }
         const errorMessage = cause instanceof Error ? cause.message : "Unable to update the case library.";
+        if (importSeq !== undefined) {
+          if (uploadSeqRef.current !== importSeq) return;
+          dispatchImportLifecycle({
+            type: "SAVE_FAILED",
+            uploadSeq: importSeq,
+            error: errorMessage,
+          });
+        }
         if (activity) setPreparationActivity({ ...activity, outcome: { error: errorMessage } });
         setError(errorMessage);
       } finally {
@@ -1374,11 +1413,13 @@ export function QaCaseLibrary({
     async (
       file: File,
       sheetName?: string,
-      options?: { skipPreview?: boolean; skipUnchanged?: boolean },
+      options?: { skipPreview?: boolean; skipUnchanged?: boolean; uploadSeq?: number },
     ) => {
+      const seq = options?.uploadSeq ?? uploadSeqRef.current;
       if (!options?.skipPreview && cases.length > 0) {
         setBusy(true);
         setError("");
+        dispatchImportLifecycle({ type: "SAVE_STARTED", uploadSeq: seq });
         try {
           const previewForm = new FormData();
           previewForm.set("workbook", file);
@@ -1399,10 +1440,13 @@ export function QaCaseLibrary({
             };
           }>(path, previewForm);
 
+          if (uploadSeqRef.current !== seq) return;
+
           if (
             preview.diff
             && (preview.diff.unchangedCount > 0 || preview.diff.modifiedCount > 0)
           ) {
+            dispatchImportLifecycle({ type: "PREVIEW_PENDING", uploadSeq: seq });
             setPendingImportPreview({
               file,
               ...(sheetName ? { sheetName } : {}),
@@ -1416,13 +1460,18 @@ export function QaCaseLibrary({
             return;
           }
         } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "Unable to preview workbook changes.");
+          if (uploadSeqRef.current !== seq) return;
+          const errorMessage = cause instanceof Error ? cause.message : "Unable to preview workbook changes.";
+          dispatchImportLifecycle({ type: "SAVE_FAILED", uploadSeq: seq, error: errorMessage });
+          setError(errorMessage);
           return;
         } finally {
           setBusy(false);
         }
       }
 
+      if (uploadSeqRef.current !== seq) return;
+      dispatchImportLifecycle({ type: "SAVE_STARTED", uploadSeq: seq });
       const formData = new FormData();
       formData.set("workbook", file);
       if (sheetName) {
@@ -1431,13 +1480,16 @@ export function QaCaseLibrary({
       if (options?.skipUnchanged) {
         formData.set("skipUnchanged", "1");
       }
-      await submit(formData, "Workbook cases loaded.");
+      await submit(formData, "Workbook cases loaded.", { uploadSeq: seq });
     },
     [cases.length, path, submit],
   );
 
   const handleWorkbookSelected = useCallback(
     async (file: File) => {
+      const seq = uploadSeqRef.current + 1;
+      uploadSeqRef.current = seq;
+      dispatchImportLifecycle({ type: "FILE_SELECTED", uploadSeq: seq });
       setSelectedFile(file);
       setSelectedFileMeta({ name: file.name, size: file.size });
       setParseError(null);
@@ -1449,17 +1501,24 @@ export function QaCaseLibrary({
       setMappingOverride(undefined);
       setReadProgress(0);
       setParsingPhase("reading");
+      dispatchImportLifecycle({ type: "PARSE_STARTED", uploadSeq: seq });
 
       try {
         const parsed = await parseBrowserWorkbookFile(file, {
-          onReadProgress: (percent) => setReadProgress(percent),
-          onStageChange: (stage) => setParsingPhase(stage),
+          onReadProgress: (percent) => {
+            if (uploadSeqRef.current === seq) setReadProgress(percent);
+          },
+          onStageChange: (stage) => {
+            if (uploadSeqRef.current === seq) setParsingPhase(stage);
+          },
         });
+        if (uploadSeqRef.current !== seq) return;
 
         setParsingPhase("validating");
         processParsedWorksheet(parsed, { sheetName: parsed.selectedSheetName });
         setParsedWorkbook(parsed);
         setSelectedSheetName(parsed.selectedSheetName);
+        dispatchImportLifecycle({ type: "PARSE_SUCCEEDED", uploadSeq: seq });
 
         const detectedOrigins = extractWorkbookOrigins(parsed);
         if (detectedOrigins.length > 0) {
@@ -1468,9 +1527,10 @@ export function QaCaseLibrary({
 
         if (canEdit && file.name.toLocaleLowerCase().endsWith(".xlsx")) {
           setParsingPhase("importing");
-          await importWorkbookFile(file);
+          await importWorkbookFile(file, undefined, { uploadSeq: seq });
         }
       } catch (err) {
+        if (uploadSeqRef.current !== seq) return;
         if (err instanceof WorkbookImportError) {
           const nonRecoverableCodes = new Set([
             "UNSUPPORTED_EXTENSION",
@@ -1480,21 +1540,26 @@ export function QaCaseLibrary({
             "MALFORMED_XLSX",
             "MALFORMED_XLS",
           ]);
+          dispatchImportLifecycle({ type: "PARSE_FAILED", uploadSeq: seq, error: err.message });
           setParseError({
             message: err.message,
             remediation: err.remediation,
             recoverable: !nonRecoverableCodes.has(err.code),
           });
         } else {
+          const fallbackMsg = "The selected file could not be read as a valid Excel or CSV workbook.";
+          dispatchImportLifecycle({ type: "PARSE_FAILED", uploadSeq: seq, error: fallbackMsg });
           setParseError({
-            message: "The selected file could not be read as a valid Excel or CSV workbook.",
+            message: fallbackMsg,
             remediation: "Verify the file is not corrupted or password-protected and try again.",
             recoverable: true,
           });
         }
       } finally {
-        setParsingPhase("idle");
-        setReadProgress(null);
+        if (uploadSeqRef.current === seq) {
+          setParsingPhase("idle");
+          setReadProgress(null);
+        }
       }
     },
     [canEdit, importWorkbookFile],
@@ -2088,13 +2153,17 @@ export function QaCaseLibrary({
                 result={processingResult}
                 showMetrics={false}
                 showWorksheetSelector={false}
-                subtitle={
-                  isXlsxFile
-                    ? parsedWorkbook.sheetNames.length > 1
-                      ? `All ${parsedWorkbook.sheetNames.length} worksheets imported — filter, edit, prepare, or run cases below.`
-                      : "Workbook cases saved into this project — edit, prepare, or run them below."
+                importStatus={importLifecycle.status}
+                subtitle={resolveImportLifecycleSubtitle(importLifecycle, {
+                  isXlsxFile,
+                  sheetCount: parsedWorkbook.sheetNames.length,
+                })}
+                onRetryImport={
+                  selectedFile && isXlsxFile && canEdit
+                    ? () => void importWorkbookFile(selectedFile, undefined, { uploadSeq: uploadSeqRef.current })
                     : undefined
                 }
+                retryDisabled={isBusy}
                 onReplaceFile={handleReplaceFileAction}
                 onDismiss={resetWorkbookPreview}
                 dismissDisabled={isBusy}
@@ -3851,7 +3920,10 @@ export function QaCaseLibrary({
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => setPendingImportPreview(null)}
+              onClick={() => {
+                setPendingImportPreview(null);
+                dispatchImportLifecycle({ type: "PREVIEW_CANCELLED", uploadSeq: uploadSeqRef.current });
+              }}
             >
               Cancel
             </Button>
@@ -3865,6 +3937,7 @@ export function QaCaseLibrary({
                   void importWorkbookFile(pending.file, pending.sheetName, {
                     skipPreview: true,
                     skipUnchanged: pending.skipUnchanged,
+                    uploadSeq: uploadSeqRef.current,
                   });
                 }}
               >
@@ -4207,7 +4280,7 @@ function InlineRunResultsPanel({
         <div>
           <CardTitle className="text-base">Latest Test Run Results</CardTitle>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Completed {new Date(run.generatedAt).toLocaleString()} · {run.cases.length}{" "}
+            Completed {displayTime(run.generatedAt)} · {run.cases.length}{" "}
             {run.cases.length === 1 ? "case" : "cases"} executed
           </p>
         </div>

@@ -1,3 +1,4 @@
+import { readWorkspaceProject } from "../../workbench-queries";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -22,11 +23,7 @@ export default async function ProjectWorkspaceLayout({
 
   const supabase = await createSupabaseServerClient();
   const [{ data: project, error }, { data: certifiedReview }] = await Promise.all([
-    supabase
-      .from("projects")
-      .select("name, user_id")
-      .eq("id", projectId)
-      .maybeSingle(),
+    readWorkspaceProject(projectId),
     supabase
       .from("qa_reviews")
       .select("id")

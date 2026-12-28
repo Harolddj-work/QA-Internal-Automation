@@ -1,5 +1,6 @@
 "use client";
 
+import { displayClock, displayTime } from "@/shared/utils/display-time";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -48,7 +49,6 @@ import { emptyComparisonMessage } from "@/modules/automation/services/run-compar
 import {
   buildRunReportModel,
   formatReportDuration,
-  formatReportTimestampUtc,
 } from "@/modules/automation/services/run-report";
 import { formatFriendlyCaseSummary } from "@/modules/automation/services/case-summary-formatter";
 import { FriendlyCaseSummaryCard } from "@/modules/automation/components/friendly-case-summary";
@@ -947,7 +947,7 @@ export function QaRunDetails({
                     Cancel
                   </Button>
                   <p className="basis-full text-xs text-[var(--text-secondary)]">
-                    Expires at {new Date(challenge.expiresAt).toLocaleTimeString()}.
+                    Expires at {displayClock(new Date(challenge.expiresAt))}.
                   </p>
                 </form>
               )}
@@ -960,13 +960,13 @@ export function QaRunDetails({
                 <span>
                   Started:{" "}
                   <strong className="font-medium text-[var(--text-primary)]">
-                    {formatReportTimestampUtc(reportModel.startedAt)}
+                    {displayTime(reportModel.startedAt)}
                   </strong>
                 </span>
                 <span>
                   Completed:{" "}
                   <strong className="font-medium text-[var(--text-primary)]">
-                    {formatReportTimestampUtc(reportModel.completedAt)}
+                    {displayTime(reportModel.completedAt)}
                   </strong>
                 </span>
                 <span>
@@ -2258,7 +2258,7 @@ function QaVerdictOverridePanel({
             <strong>Override reason:</strong> {formatCredentialsForDisplay(override.reason)}
           </p>
           <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-            Recorded by <strong>{override.actorName}</strong> on {formatReportTimestampUtc(override.updatedAt)}
+            Recorded by <strong>{override.actorName}</strong> on {displayTime(override.updatedAt)}
           </p>
         </div>
       )}
