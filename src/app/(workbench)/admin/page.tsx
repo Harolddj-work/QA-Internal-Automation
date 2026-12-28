@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { DetailPanelSkeleton } from "@/shared/components/ui/skeletons";
 import type { Metadata } from "next";
 import { PageContainer, PageHeader } from "@/shared/components/layout/page-container";
 import {
@@ -31,6 +33,26 @@ export default async function AdminPage({
   const params = await searchParams;
   const activeTab = readAdminTab(params.tab);
 
+  return (
+    <PageContainer className="space-y-6">
+      <div className="space-y-4">
+        <PageHeader
+          title="Administration"
+          description="Manage employee accounts, invitations, team templates, OpenAI token usage, and audit trails."
+        />
+      </div>
+      <AdminWorkspaceTabs>
+        {activeTab === "overview" || activeTab === "ai-usage" ? (
+          <Suspense key={activeTab} fallback={<DetailPanelSkeleton />}>
+            <AdminMetrics activeTab={activeTab} />
+          </Suspense>
+        ) : null}
+      </AdminWorkspaceTabs>
+    </PageContainer>
+  );
+}
+
+async function AdminMetrics({ activeTab }: { activeTab: "overview" | "ai-usage" }) {
   const supabase = await createSupabaseServerClient();
 
   let projectsCount: number | null = null;
@@ -204,35 +226,27 @@ export default async function AdminPage({
   }
 
   return (
-    <PageContainer className="space-y-6">
-      <div className="space-y-4">
-        <PageHeader
-          title="Administration"
-          description="Manage employee accounts, invitations, team templates, OpenAI token usage, and audit trails."
+    <>
+      {activeTab === "overview" ? (
+        <AdminOverviewTab
+          projectsCount={projectsCount}
+          runsCount={runsCount}
+          aiOverview={aiOverview}
         />
-      </div>
-      <AdminWorkspaceTabs>
-        {activeTab === "overview" ? (
-          <AdminOverviewTab
-            projectsCount={projectsCount}
-            runsCount={runsCount}
-            aiOverview={aiOverview}
-          />
-        ) : null}
+      ) : null}
 
-        {activeTab === "ai-usage" ? (
-          <AdminAiUsageTab
-            events={aiEvents}
-            allTimeSummary={aiSummary}
-            projectTotals={aiProjectTotals}
-            activityTotals={aiActivityTotals}
-            modelTotals={aiModelTotals}
-            budgetConfig={aiBudgetConfig}
-            totalRecordedEvents={totalRecordedEvents}
-            loadError={aiLoadError}
-          />
-        ) : null}
-      </AdminWorkspaceTabs>
-    </PageContainer>
+      {activeTab === "ai-usage" ? (
+        <AdminAiUsageTab
+          events={aiEvents}
+          allTimeSummary={aiSummary}
+          projectTotals={aiProjectTotals}
+          activityTotals={aiActivityTotals}
+          modelTotals={aiModelTotals}
+          budgetConfig={aiBudgetConfig}
+          totalRecordedEvents={totalRecordedEvents}
+          loadError={aiLoadError}
+        />
+      ) : null}
+    </>
   );
 }

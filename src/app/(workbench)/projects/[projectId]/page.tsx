@@ -1,3 +1,6 @@
+import { Suspense } from "react";
+import { DetailPanelSkeleton } from "@/shared/components/ui/skeletons";
+import { readWorkspaceProject } from "../../workbench-queries";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -87,10 +90,7 @@ function readProjectTab(value: string | string[] | undefined): ProjectTab {
   return "overview";
 }
 
-export default async function ProjectPage({
-  params,
-  searchParams,
-}: {
+type ProjectPageProps = {
   params: Promise<{ projectId: string }>;
   searchParams: Promise<{
     tab?: string | string[];
@@ -98,17 +98,26 @@ export default async function ProjectPage({
     page?: string | string[];
     reviewPage?: string | string[];
   }>;
-}) {
+};
+
+export default async function ProjectPage(props: ProjectPageProps) {
+  const query = await props.searchParams;
+  const tab = readProjectTab(query.tab);
+  const key = tab === "runs" && query.view === "templates" ? "templates" : tab;
+  return (
+    <Suspense key={key} fallback={<DetailPanelSkeleton />}>
+      <ProjectTabContent {...props} />
+    </Suspense>
+  );
+}
+
+async function ProjectTabContent({ params, searchParams }: ProjectPageProps) {
   const { profile } = await requireUser();
   const { projectId } = await params;
   if (!isValidUuid(projectId)) notFound();
 
   const supabase = await createSupabaseServerClient();
-  const { data: project, error: projectError } = await supabase
-    .from("projects")
-    .select("name, description, user_id, created_at")
-    .eq("id", projectId)
-    .maybeSingle();
+  const { data: project, error: projectError } = await readWorkspaceProject(projectId);
   if (projectError) throw new Error("Unable to load the workbook project.");
   if (!project) notFound();
 
@@ -134,6 +143,10 @@ export default async function ProjectPage({
   const canManage =
     project.user_id === profile.id || profile.role === "admin";
 
+  // Members viewing template activity do not need run history or job payloads.
+  const templateMember = showTemplateActivity
+    ? await supabase.rpc("qa_project_member", { project: projectId })
+    : null;
   const overview = activeTab === "overview";
   const [
     history, usage, people, reviews,
@@ -146,7 +159,7 @@ export default async function ProjectPage({
     membership,
     budgetConfig,
   ] = await Promise.all([
-    activeTab === "runs" ? supabase
+    activeTab === "runs" && templateMember?.data !== true ? supabase
       .from("project_activity")
       .select("*", { count: "exact" })
       .eq("project_id", projectId)
@@ -192,22 +205,29 @@ export default async function ProjectPage({
       ? supabase.rpc("qa_project_senior_candidates", { project: projectId })
       : null,
     activeTab === "reviews" ? supabase.rpc("qa_project_review_events", { project: projectId }) : null,
-    overview || activeTab === "runs" ? supabase.rpc("qa_project_member", { project: projectId }) : null,
+    templateMember ?? (overview || activeTab === "runs" ? supabase.rpc("qa_project_member", { project: projectId }) : null),
     overview ? loadEffectiveAiTokenBudgetConfig(supabase) : null,
   ]);
 
   const runIds = (history?.data ?? [])
     .filter((entry) => entry.activity === "Automation run")
     .map((entry) => entry.id);
-  const [jobs, runOverridesRes] = runIds.length
+  const activeRunIds = (history?.data ?? [])
+    .filter(entry => entry.activity === "Automation run" && (entry.status === "QUEUED" || entry.status === "RUNNING"))
+    .map(entry => entry.id);
+  const [jobs, runOverridesRes, ownActiveRuns] = runIds.length
     ? await Promise.all([
         supabase.from("qa_jobs").select("run_id,selection,result").in("run_id", runIds),
         supabase
           .from("qa_verdict_overrides")
           .select("run_id,case_id,override_status")
           .in("run_id", runIds),
+        activeRunIds.length
+          ? supabase.from("execution_runs").select("id").in("id", activeRunIds)
+              .eq("user_id", profile.id).in("status", ["QUEUED", "RUNNING"])
+          : null,
       ])
-    : [null, null];
+    : [null, null, null];
   const managedRuns = new Set((jobs?.data ?? []).map((job) => job.run_id));
   const overridesByRun = new Map<string, Map<string, string>>();
   if (runOverridesRes && !runOverridesRes.error && Array.isArray(runOverridesRes.data)) {
@@ -278,13 +298,6 @@ export default async function ProjectPage({
       if (overrideCount > 0) runOverrideCountByRunId.set(job.run_id, overrideCount);
     }
   }
-  const activeRunIds = (history?.data ?? [])
-    .filter(entry => entry.activity === "Automation run" && (entry.status === "QUEUED" || entry.status === "RUNNING"))
-    .map(entry => entry.id);
-  const ownActiveRuns = activeTab === "runs" && activeRunIds.length
-    ? await supabase.from("execution_runs").select("id").in("id", activeRunIds)
-        .eq("user_id", profile.id).in("status", ["QUEUED", "RUNNING"])
-    : null;
   const cancellableRuns = new Set((ownActiveRuns?.data ?? []).map(run => run.id));
 
   const roster: Array<{
