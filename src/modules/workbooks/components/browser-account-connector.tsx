@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button } from "@/shared/components/ui/button";
 import { browserAccountProviders, type BrowserAccountProvider } from "../../../../apps/worker/src/execution/browser-account-session";
@@ -23,6 +23,8 @@ export function BrowserAccountConnector({
   const [session, setSession] = useState<SessionStatus | null>(null);
   const [busy, setBusy] = useState<"POST" | "DELETE" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [provider]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -40,18 +42,24 @@ export function BrowserAccountConnector({
   }, [endpoint, label, onStatusChange, provider]);
 
   async function update(method: "POST" | "DELETE") {
+    const controller = new AbortController();
+    pending.current = controller;
     setBusy(method);
     setError(null);
     try {
-      const response = await fetch(endpoint, { method });
+      const response = await fetch(endpoint, { method, signal: controller.signal });
       const result = await response.json() as SessionStatus & { error?: string };
+      if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(result.error ?? `Could not update ${label} sign-in.`);
       setSession(result);
       onStatusChange?.(provider, result.signedIn);
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not update ${label} sign-in.`);
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : `Could not update ${label} sign-in.`);
     } finally {
-      setBusy(null);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(null);
+      }
     }
   }
 

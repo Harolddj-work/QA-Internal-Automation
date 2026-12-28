@@ -1,4 +1,7 @@
 import type { ParsedWorkbookResult } from "@/shared/types";
+import { resolveBrowserAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.js";
+import { isTicketCheck } from "../../../../apps/worker/src/conversion/utils/zendesk-ticket-check.js";
+import { isSocialWorkflow } from "../../../../apps/worker/src/conversion/utils/social-ticket.js";
 
 export const TWO_FACTOR_TIMEOUT_MS = 120_000;
 export const PROTECTED_KEY_VISIBLE_PREFIX = 5;
@@ -63,6 +66,7 @@ export interface WorkbookAuthRequirements {
 }
 
 export interface CaseAuthInput {
+  channel?: string | null;
   title?: string | null;
   precondition?: string | null;
   testData?: string | null;
@@ -93,6 +97,12 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
   zendeskApiSubdomain: string | null;
   zendeskStaffSubdomain: string | null;
 } {
+  const authored = resolveBrowserAuthoring({
+    channel: item.channel, testSteps: item.steps, testData: item.testData, expectedOutput: item.expected,
+  });
+  if ((isSocialWorkflow(authored.testSteps) || isTicketCheck(authored.expectedOutput) || authored.sessionProvider === "zendesk") && !authored.questions.length) {
+    item = { ...item, steps: authored.testSteps, testData: authored.testData ?? "", expected: authored.expectedOutput };
+  }
   const fields = [
     item.title ?? "",
     item.precondition ?? "",

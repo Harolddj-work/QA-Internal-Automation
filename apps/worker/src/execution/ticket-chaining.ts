@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { QaCaseContent } from "../qa/contracts.ts";
 import type { InstructionCase } from "./runner.js";
+import { isTicketCheckAssertion } from "./zendesk-ticket-check.js";
 import {
   readZendeskCookiesFromStorageState,
   type CapturedTicketContext,
@@ -40,6 +41,7 @@ export function parseSubmissionCaseDependency(
   caseContent?: QaCaseContent,
   item?: Pick<InstructionCase, "assertions" | "preCondition" | "sourceTestSteps">,
 ): string | null {
+  if (item?.assertions.some(isTicketCheckAssertion)) return null;
   const testData = caseContent?.testData ?? "";
   const dataMatch = testData.match(/^\s*submission\s+case\s*[:=]\s*([^\r\n]+)$/im);
   if (dataMatch?.[1]?.trim()) {
@@ -58,6 +60,36 @@ export function parseSubmissionCaseDependency(
     }
   }
   return null;
+}
+
+export function ticketCheckSource(item: InstructionCase) {
+  return item.assertions.find(isTicketCheckAssertion)?.correlation?.match(/^case:(.+)$/)?.[1]?.trim();
+}
+
+type SocialAction = Extract<InstructionCase["actions"][number], { type: "socialTicket" }>;
+
+export function socialLink(item: InstructionCase, items: readonly InstructionCase[]): string | undefined {
+  const check = item.actions.find(action => action.type === "socialTicket");
+  if (!check || check.operation !== "Find social ticket" || check.data["ticket id"] || check.data["dedicated ticket"] === "yes") return;
+  const explicit = check.data["social source case"]?.trim();
+  if (explicit) return explicit;
+  if (!check.searchUrl.includes("{{QA_RUN_ID}}")) return;
+  const matches = items.filter(source => source.actions.some(action => action.type === "socialTicket"
+    && (action.operation === "Send Messenger message" || action.operation === "Post Facebook comment")
+    && action.searchUrl === check.searchUrl && action.message === check.message && action.data.platform === check.data.platform));
+  if (matches.length === 1) return matches[0]!.testCaseId;
+}
+
+export function bindSocialTicket(item: InstructionCase, source: SocialAction, id: number): InstructionCase | undefined {
+  const check = item.actions.find(action => action.type === "socialTicket");
+  if (!check || check.operation !== "Find social ticket" || !Number.isSafeInteger(id) || id < 1
+    || (source.operation !== "Send Messenger message" && source.operation !== "Post Facebook comment")
+    || !item.assertions.length
+    || check.data["ticket id"] || check.data["dedicated ticket"] === "yes"
+    || source.message !== check.message || source.searchUrl !== check.searchUrl || source.data.platform !== check.data.platform
+    || !item.assertions.every(a => a.type === "socialCheck" && ["Brand", "Form", "Requester", "Group", "Channel", "View", "Skills", "Assignment", "SLA"].includes(a.check))) return;
+  return { ...item, actions: item.actions.map(action => action === check
+    ? { ...check, data: { ...check.data, "ticket id": String(id) } } : action) };
 }
 
 /**
@@ -83,7 +115,7 @@ export function orderCasesBySubmissionDependency(
     if (visited.has(key) || visiting.has(key)) return;
     visiting.add(key);
 
-    const depId = parseSubmissionCaseDependency(
+    const depId = ticketCheckSource(item) ?? socialLink(item, items) ?? parseSubmissionCaseDependency(
       caseValidation?.get(item.testCaseId),
       item,
     );
@@ -127,6 +159,10 @@ export function substituteRuntimeTokensInCase(
 
   const actions = item.actions.map((action) => {
     const next = { ...action } as Record<string, unknown>;
+    if (action.type === "socialTicket") {
+      next.searchUrl = sub(action.searchUrl);
+      next.data = Object.fromEntries(Object.entries(action.data).map(([key, value]) => [key, sub(value)]));
+    }
     if (typeof next.url === "string") next.url = sub(next.url);
     if (typeof next.value === "string") next.value = sub(next.value);
     if (typeof next.to === "string") next.to = sub(next.to);

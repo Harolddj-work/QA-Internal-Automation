@@ -42,6 +42,7 @@ export interface AnalysisCacheKeyInput {
 }
 
 export interface GetOrComputeCaseAnalysisParams extends AnalysisCacheKeyInput {
+  signal?: AbortSignal | undefined;
   compute: () => CaseAnalysisSummary | Promise<CaseAnalysisSummary>;
   maxEntriesPerProject?: number | undefined;
 }
@@ -193,6 +194,7 @@ export function computeAnalysisCacheKey(input: AnalysisCacheKeyInput): string {
 export async function getOrComputeCaseAnalysis(
   params: GetOrComputeCaseAnalysisParams,
 ): Promise<CaseAnalysisSummary> {
+  params.signal?.throwIfAborted();
   const projectId = params.projectId || "__default__";
   const cacheKey = computeAnalysisCacheKey({ ...params, projectId });
   const maxEntries = params.maxEntriesPerProject ?? DEFAULT_MAX_ENTRIES_PER_PROJECT;
@@ -212,7 +214,8 @@ export async function getOrComputeCaseAnalysis(
   }
 
   const inFlightKey = `${projectId}\0${cacheKey}`;
-  const existingInFlight = inFlightRequests.get(inFlightKey);
+  // A cancellable request must not abort other callers sharing this cache key.
+  const existingInFlight = params.signal ? undefined : inFlightRequests.get(inFlightKey);
   if (existingInFlight) {
     const resolved = await existingInFlight;
     return {
@@ -226,6 +229,7 @@ export async function getOrComputeCaseAnalysis(
   const pending = Promise.resolve()
     .then(() => params.compute())
     .then((computed) => {
+      params.signal?.throwIfAborted();
       const enriched: CaseAnalysisSummary = {
         ...computed,
         cacheKey,
@@ -244,10 +248,10 @@ export async function getOrComputeCaseAnalysis(
       return safeForStorage;
     })
     .finally(() => {
-      inFlightRequests.delete(inFlightKey);
+      if (!params.signal) inFlightRequests.delete(inFlightKey);
     });
 
-  inFlightRequests.set(inFlightKey, pending);
+  if (!params.signal) inFlightRequests.set(inFlightKey, pending);
   const result = await pending;
   return {
     ...cloneSummary(result),

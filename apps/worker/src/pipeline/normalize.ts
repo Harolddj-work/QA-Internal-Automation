@@ -18,6 +18,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
 export interface HeaderMap {
   headerRow: number;
   columns: Partial<Record<keyof typeof HEADER_ALIASES, number>>;
+  moduleColumn?: number;
 }
 
 export function cellText(cell: Cell | undefined): string | null {
@@ -51,9 +52,11 @@ export function findHeaderMap(worksheet: Worksheet, allowMissingIdentity = false
     const row = worksheet.getRow(rowNumber);
     const found: Partial<Record<keyof typeof HEADER_ALIASES, number>> = {};
     let regressionId: number | undefined;
+    let moduleColumn: number | undefined;
     row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
       if (cell.isMerged && cell.master !== cell) return;
       const header = normalizeHeader(cellText(cell));
+      if (header === "module") moduleColumn = columnNumber;
       if (header === "regression id") {
         regressionId = columnNumber;
         return;
@@ -69,7 +72,7 @@ export function findHeaderMap(worksheet: Worksheet, allowMissingIdentity = false
       (found.testCaseId && found.testScenario) || (allowMissingIdentity &&
         (found.testCaseId || found.testScenario || normalizeHeader(getValue(row, found.testSteps)) === "test steps"))
     )) {
-      return { headerRow: rowNumber, columns: found };
+      return { headerRow: rowNumber, columns: found, ...(moduleColumn ? { moduleColumn } : {}) };
     }
   }
   return null;
@@ -130,11 +133,13 @@ export function extractWorksheetCases(
       }
     }
 
+    const module = getValue(row, headerMap.moduleColumn);
+    const socialChannel = /^(?:Facebook Post|Facebook Message|Facebook Messenger)$/i.test(module ?? "") ? module : null;
     cases.push({
       sourceSheet: worksheet.name,
       sourceRow: rowNumber,
       testCaseId,
-      channel: getValue(row, columns.channel),
+      channel: getValue(row, columns.channel) ?? socialChannel,
       actorRole: getValue(row, columns.actorRole),
       testScenario,
       preCondition: getValue(row, columns.preCondition),

@@ -4,6 +4,8 @@ import { validatePlan } from "../validators/instruction.validator.js";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
 import { resolveBrowserAuthoring } from "../utils/browser-authoring.js";
+import { isTicketCheck } from "../utils/zendesk-ticket-check.js";
+import { isSocialWorkflow } from "../utils/social-ticket.js";
 import { PlannerResultSchema } from "../types/conversion.types.js";
 import { mapTestCaseDeterministically } from "../utils/deterministic.mapper.js";
 import type { z } from "zod";
@@ -169,7 +171,7 @@ export async function convertPipelineData(
 
   for (const [index, sourceCase] of selectedCases.entries()) {
     const authored = resolveBrowserAuthoring(sourceCase);
-    const testCase = { ...sourceCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput };
+    const testCase = { ...sourceCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput, testData: authored.testData };
     options?.signal?.throwIfAborted();
     onProgress?.(`Converting ${index + 1}/${selectedCases.length}: ${testCase.testCaseId}`);
     // The workflow verifies this metadata against the imported row. The
@@ -223,7 +225,8 @@ export async function convertPipelineData(
 
     // Scope the new contract to explicitly browser-only channels. Conversation,
     // Email and other existing cases retain their legacy routing.
-    const strictBrowser = browserMode === "strict" && /^(web|browser)$/i.test(testCase.channel?.trim() ?? "");
+    const strictBrowser = isSocialWorkflow(testCase.testSteps) || isTicketCheck(testCase.expectedOutput)
+      || (browserMode === "strict" && /^(web|browser)$/i.test(testCase.channel?.trim() ?? ""));
     const deterministic = strictBrowser
       ? mapStrictBrowserCase(testCase)
       : mapTestCaseDeterministically(testCase);

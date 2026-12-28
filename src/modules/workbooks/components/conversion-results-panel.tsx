@@ -138,6 +138,8 @@ function actionDetails(action: PlannedAction): string {
   switch (action.type) {
     case "navigate":
       return action.url;
+    case "socialTicket":
+      return action.operation + " ? " + action.searchUrl;
     case "click":
     case "check":
     case "uncheck":

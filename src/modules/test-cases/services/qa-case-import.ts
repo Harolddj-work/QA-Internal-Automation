@@ -1,3 +1,5 @@
+import { resolveBrowserAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
+import { isTicketCheck, ticketCheckPrecondition } from "../../../../apps/worker/src/conversion/utils/zendesk-ticket-check.ts";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   extractWorksheetCases,
@@ -68,6 +70,14 @@ export function prepareImportedCase(
   extractedCredentials: ExtractedCredential[];
   content: QaCaseContent;
 } {
+  if (!fields.precondition.trim() && fields.steps.trim() && fields.expected.trim()) {
+    const authored = resolveBrowserAuthoring({
+      channel: fields.channel, testSteps: fields.steps, expectedOutput: fields.expected, testData: fields.testData,
+    });
+    if (isTicketCheck(authored.expectedOutput)) {
+      fields = { ...fields, precondition: ticketCheckPrecondition };
+    }
+  }
   if (options?.extractCredentials) {
     const title = extractCredentialsFromText(fields.title);
     const precondition = extractCredentialsFromText(fields.precondition);

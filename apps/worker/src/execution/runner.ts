@@ -1,3 +1,4 @@
+import { runSocialTicket, socialPreflight } from "./social-ticket.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
@@ -17,7 +18,7 @@ import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJEC
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
-    browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
+    browserAccountProviders, browserAccountStateVariable, facebookMessagesUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl,
     requiresBrowserAccountSignIn, type BrowserAccountProvider,
 } from "./browser-account-session.js";
 import {
@@ -62,12 +63,16 @@ import {
 } from "./api-validation.js";
 import {
     generateQaRunId,
+    bindSocialTicket,
+    ticketCheckSource,
+    socialLink,
     orderCasesBySubmissionDependency,
     parseSubmissionCaseDependency,
     resolveLinkedSubmittedTicket,
     substituteRuntimeTokensInCase,
     type LinkedSubmissionRecord,
 } from "./ticket-chaining.js";
+import { isTicketCheckAssertion, runTicketCheck, ticketCheckPreflight } from "./zendesk-ticket-check.js";
 import { blocked, extractAttemptFailureReason, identity, sourceKey, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -205,9 +210,27 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     if (item.executionProfile.mode !== "browser" || item.executionProfile.conversationTransport !== null)
         return options.caseValidation && item.executionProfile.conversationTransport !== "webrtc"
             ? browserChatSetupRequired : "Conversation/hybrid adapter is not implemented.";
+    const social = item.actions.find(action => action.type === "socialTicket");
+    if (social || item.assertions.some(assertion => assertion.type === "socialCheck")) {
+        const first = item.actions[0];
+        if (!social || first?.type !== "navigate" || item.actions.length !== 2 ||
+            item.assertions.some(assertion => assertion.type !== "socialCheck")) {
+            return "Social workflows require one navigation, one social action and social checks.";
+        }
+        try {
+            socialPreflight(social, first.url, options);
+        } catch (error) {
+            return errorKind(error);
+        }
+    }
+    const ticketCheck = item.assertions.some(isTicketCheckAssertion);
+    if (ticketCheck) {
+        const problem = ticketCheckPreflight(item.actions, item.assertions, options);
+        if (problem) return problem;
+    }
     const ticketNavigation = submittedTicketNavigation(item);
     const subjectFills = item.actions.filter(action => action.type === "fill" && action.value.includes(TICKET_RUN_ID));
-    const submissionCase = options.ticketSubmissionCases?.get(sourceKey(item))
+    const submissionCase = ticketCheck ? null : options.ticketSubmissionCases?.get(sourceKey(item))
         ?? parseSubmissionCaseDependency(options.caseValidation?.get(item.testCaseId), item);
     const verifiesSubmittedTicket = item.assertions.some(assertion =>
         (assertion.type === "external" && assertion.resource === SUBMITTED_TICKET_RESOURCE) ||
@@ -233,7 +256,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     );
     const unavailable = item.requiredAdapters.filter((adapter) => {
         if (adapter === "playwright") return false;
-        if (adapter === "zendesk_api" && (usesBrowserZendeskApi || hasZendeskExternalAssertion)) return false;
+        if (adapter === "zendesk_api" && (usesBrowserZendeskApi || hasZendeskExternalAssertion || social)) return false;
         return true;
     });
     if (unavailable.length)
@@ -273,7 +296,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     }
     for (const assertion of item.assertions) {
         if (isZendeskExternalAssertion(assertion)) {
-            if (ticketNavigation && assertion.resource === SUBMITTED_TICKET_RESOURCE) continue;
+            if (isTicketCheckAssertion(assertion) || (ticketNavigation && assertion.resource === SUBMITTED_TICKET_RESOURCE)) continue;
             if (!resolveZendeskExternalAssertionUrl(assertion, item.actions, options.origins)) {
                 return "Invalid or unapproved Zendesk API assertion target.";
             }
@@ -320,6 +343,42 @@ class BrowserAccountSignInRequiredError extends Error {
 class MessengerThreadMismatchError extends Error {
     constructor() { super("Messenger did not open the requested conversation. Check the direct conversation URL and the saved Facebook account."); }
 }
+async function waitForMessengerThread(page: Page, thread: string, timeout: number, checkPage: () => void, signal?: AbortSignal) {
+    const deadline = Date.now() + timeout;
+    const composer = page.locator('[contenteditable="true"][role="textbox"]:visible');
+    const continueAs = page.getByRole("button", { name: /^Continue as\s+\S/i })
+        .or(page.getByRole("link", { name: /^Continue as\s+\S/i })).filter({ visible: true });
+    let continued = false;
+    // The loading shell can briefly render a password field or redirect through a login URL.
+    while (Date.now() < deadline) {
+        checkPage();
+        const current = facebookMessengerThreadId(page.url());
+        if (current && current !== thread) throw new MessengerThreadMismatchError();
+        if (current === thread && await composer.count() === 1 && facebookMessengerThreadId(page.url()) === thread) return;
+        const url = new URL(page.url());
+        const onMessenger = browserAccountProviderForUrl(url.href) === "facebook"
+            && (url.hostname.endsWith("messenger.com") || url.pathname.startsWith("/messages/"));
+        if (onMessenger && !continued) {
+            const choices = await continueAs.count();
+            if (choices > 1) throw new SubmittedTicketLookupError("Messenger displayed multiple accounts. Select the test account in Connections before retrying.");
+            if (choices === 1) {
+                checkPage();
+                await continueAs.click({ timeout: Math.max(1, deadline - Date.now()) });
+                continued = true;
+            }
+        }
+        await delay(150, undefined, { signal });
+    }
+    if (await continueAs.count()) {
+        throw new SubmittedTicketLookupError("Messenger is waiting for account confirmation. The requested conversation did not open.");
+    }
+    if (isBrowserAccountSignInUrl("facebook", page.url()) || await page.locator('input[type="password"]:visible').count()) {
+        throw new BrowserAccountSignInRequiredError("facebook");
+    }
+    if (facebookMessengerThreadId(page.url()) !== thread) throw new MessengerThreadMismatchError();
+    throw new SubmittedTicketLookupError("Messenger did not finish loading a single message box for this conversation. Check the thread URL or a pending Messenger verification prompt.");
+}
+
 const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext>();
 
 function needsBrowserPage(item: InstructionCase, options: RunnerOptions): boolean {
@@ -335,6 +394,7 @@ export async function executeAttempt(
     options: RunnerOptions,
     progress?: (message: string) => void,
     extra?: TicketCaseHandoff & {
+        reportSocialProgress?: (message: string) => Promise<void>;
         trackTicket?: boolean;
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
         linkedAgentTicket?: { url: string; subject: string };
@@ -358,7 +418,7 @@ export async function executeAttempt(
     let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
     let openedSubmittedTicket = false;
     let agentTicket = extra?.linkedAgentTicket;
-    const checksZendeskView = item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
+    const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) && a.field?.startsWith("view")) || item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
         item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
         item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
         item.assertions.some(assertion => assertion.type === "url" && isZendeskAgentUrl(assertion.expected) &&
@@ -573,6 +633,7 @@ export async function executeAttempt(
         let lastSentEmail: SentEmailRecord | undefined;
         let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
+        let socialResult: Awaited<ReturnType<typeof runSocialTicket>> | undefined;
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
@@ -615,6 +676,18 @@ export async function executeAttempt(
                 if (!page || !context) throw new Error("Browser page closed or crashed.");
                 if (messengerThread && action.type !== "navigate" && facebookMessengerThreadId(page.url()) !== messengerThread) {
                     throw new MessengerThreadMismatchError();
+                }
+                if (action.type === "socialTicket") {
+                    const checks = item.assertions.filter(assertion => assertion.type === "socialCheck");
+                    progress?.("Checking the correlated Zendesk ticket and Facebook conversation.");
+                    socialResult = await runSocialTicket(page, action, checks, options, async message => {
+                        progress?.(message);
+                        logCollector.push("info", "runner", message, index);
+                        await extra?.reportSocialProgress?.(message);
+                    });
+                    result.runtime.submittedTicketId = socialResult.id;
+                    result.actions.push({ index, status: "PASS", detail: "Matched Zendesk ticket #" + socialResult.id + "." });
+                    continue;
                 }
                 if (action === ticketNavigation && submittedSubject) {
                     if (subjectFill) {
@@ -709,7 +782,10 @@ export async function executeAttempt(
                     }
                 };
                 try {
-                    await runAction(page, action, options.origins, options.timeout, {
+                    const target = action.type === "navigate" && item.actions[index + 1]?.type === "socialTicket"
+                        ? { ...action, url: facebookMessagesUrl(action.url, origins) }
+                        : action;
+                    await runAction(page, target, options.origins, options.timeout, {
                         ...runtimeSecrets,
                         zendeskOAuthToken: effectiveOAuthToken,
                         ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
@@ -738,12 +814,18 @@ export async function executeAttempt(
                     }
                 }
                 checkPage();
-                if (browserAccountProvider && browserAccountStorageState && (
+                const requestedThread = action.type === "navigate" ? facebookMessengerThreadId(action.url) : undefined;
+                const nextSocialAction = item.actions[index + 1];
+                if (requestedThread && browserAccountStorageState && nextSocialAction?.type === "socialTicket"
+                    && nextSocialAction.operation === "Send Messenger message") {
+                    await waitForMessengerThread(page, requestedThread, options.timeout, checkPage, options.signal);
+                    checkPage();
+                } else if (browserAccountProvider && browserAccountStorageState && (
                     isBrowserAccountSignInUrl(browserAccountProvider, page.url()) ||
                     (browserAccountProviderForUrl(page.url()) === browserAccountProvider && await page.locator('input[type="password"]').first().isVisible())
                 )) throw new BrowserAccountSignInRequiredError(browserAccountProvider);
                 if (action.type === "navigate") {
-                    messengerThread = facebookMessengerThreadId(action.url);
+                    messengerThread = requestedThread;
                     if (messengerThread && facebookMessengerThreadId(page.url()) !== messengerThread) {
                         throw new MessengerThreadMismatchError();
                     }
@@ -999,6 +1081,12 @@ export async function executeAttempt(
         for (const [index, assertion] of item.assertions.entries()) {
             activeStepIndex = index;
             try {
+                if (assertion.type === "socialCheck") {
+                    const outcome = socialResult?.outcomes[index];
+                    if (!outcome) throw new Error("Missing social ticket evidence.");
+                    result.assertions.push({ index, status: outcome.passed ? "PASS" : "FAIL", detail: outcome.detail, evidence: outcome.detail });
+                    continue;
+                }
                 if (assertion.type === "emailReply") {
                     const outcome = evaluateEmailReplyAssertion(lastEmailReply, assertion, sensitiveValues);
                     if (!outcome.passed) {
@@ -1023,7 +1111,9 @@ export async function executeAttempt(
                 }
                 const checksSubmittedSubject = agentUiAssertion && assertion.type === "visible" && assertion.locator.strategy === "text" &&
                     (assertion.locator.value === SUBMITTED_TICKET_SUBJECT || assertion.locator.value === agentTicket?.subject);
-                const outcome = agentUiAssertion && agentReadiness && (!agentReadiness.passed || checksSubmittedSubject)
+                const outcome = isTicketCheckAssertion(assertion)
+                    ? await runTicketCheck(page, assertion, options, item.actions)
+                    : agentUiAssertion && agentReadiness && (!agentReadiness.passed || checksSubmittedSubject)
                     ? agentReadiness
                     : submittedTicket && isZendeskExternalAssertion(assertion) && assertion.resource === SUBMITTED_TICKET_RESOURCE
                     ? evaluateZendeskApiPayload(assertion, 200, JSON.stringify({ ticket: submittedTicket }), sensitiveValues)
@@ -1248,6 +1338,11 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             if (dep) referencedSubmissionIds.add(dep.trim().toLowerCase());
         }
         const submissionResults = new Map<string, LinkedSubmissionRecord>();
+        const verifiedTickets = new Map<string, { id: number; origin: string }>();
+        const socialResults = new Map<string, {
+            action: Extract<InstructionCase["actions"][number], { type: "socialTicket" }>;
+            id?: number;
+        }>();
         const completedTestCaseIds: string[] = [];
         const markCaseCompleted = (testCaseId: string) => {
             if (!completedTestCaseIds.includes(testCaseId)) {
@@ -1316,6 +1411,40 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     continue;
                 }
                 let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
+                const ticketSource = ticketCheckSource(item);
+                if (ticketSource) {
+                    const linked = verifiedTickets.get(ticketSource.toLowerCase());
+                    const nav = runnableItem.actions[0];
+                    if (!linked || nav?.type !== "navigate" || new URL(nav.url).origin !== linked.origin) {
+                        const reason = !items.some(entry => entry.testCaseId.toLowerCase() === ticketSource.toLowerCase())
+                            ? "Select the ticket creation case " + ticketSource + " in the same run."
+                            : "Case " + ticketSource + " did not pass with a verified ticket for this Zendesk account.";
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                    runnableItem = { ...runnableItem, assertions: runnableItem.assertions.map(assertion =>
+                        isTicketCheckAssertion(assertion) ? { ...assertion, correlation: "ticket:" + linked.id } : assertion) };
+                    progress("Using verified Zendesk ticket #" + linked.id + " from " + ticketSource + ".");
+                }
+                const socialSource = socialLink(item, items);
+                if (socialSource) {
+                    const linked = socialResults.get(socialSource.toLowerCase());
+                    const bound = linked?.id ? bindSocialTicket(runnableItem, linked.action, linked.id) : undefined;
+                    if (!bound) {
+                        const included = items.some(entry => entry.testCaseId.toLowerCase() === socialSource.toLowerCase());
+                        const reason = !included
+                            ? "Select the ticket creation case " + socialSource + " in the same run."
+                            : !linked?.id
+                                ? "Ticket creation case " + socialSource + " did not pass with a verified Zendesk ticket."
+                                : "The message, platform or Zendesk search differs from " + socialSource + ". Update the linked setup.";
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                    runnableItem = bound;
+                    progress("Using verified Zendesk ticket #" + linked!.id + " from " + socialSource + ".");
+                }
                 let initialApiCache: Map<string, CachedApiResponse> | undefined;
                 let linkedAgentTicket: { url: string; subject: string } | undefined;
                 if (submissionDep) {
@@ -1360,7 +1489,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     continue;
                 }
                 const attempts: AttemptResult[] = [];
-                const maxAttempts = MAX_ATTEMPTS;
+                // A retry can duplicate a public comment, message, reply or rating.
+                const maxAttempts = item.actions.some(action => action.type === "socialTicket") ? 1 : MAX_ATTEMPTS;
                 const caseSemanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
                 const caseIntentCache = new Map<string, IntentAlignmentResult>();
                 for (const n of ATTEMPT_NUMBERS) {
@@ -1391,8 +1521,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                             ? `${item.sourceSheet}:${item.sourceRow} retry attempt ${n}/${MAX_ATTEMPTS}${previousFailure ? ` (previous failure: ${previousFailure})` : ""}`
                             : `${item.sourceSheet}:${item.sourceRow} attempt ${n}/${maxAttempts}`,
                     );
-                    await writeWorkflowProgress(options.interactionDirectory, {
-                        phase: "execution",
+                    const attemptProgress = {
+                        phase: "execution" as const,
                         phaseLabel: isRetry ? "Retrying Test Case" : "Browser Execution",
                         detail: isRetry
                             ? `Retrying ${item.testCaseId} (Case ${caseNumber}/${totalCases} · Attempt ${n}/${MAX_ATTEMPTS})${previousFailure ? ` after: ${previousFailure}` : ""}...`
@@ -1408,8 +1538,12 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         retrying: isRetry,
                         ...(previousFailure ? { retryReason: previousFailure } : {}),
                         retryCount: n - 1,
-                    });
+                    };
+                    await writeWorkflowProgress(options.interactionDirectory, attemptProgress);
                     const result = await executeAttempt(activeBrowser, runnableItem, n, options, progress, {
+                        reportSocialProgress: detail => writeWorkflowProgress(options.interactionDirectory, {
+                            ...attemptProgress, phaseLabel: "Zendesk verification", detail,
+                        }),
                         trackTicket: isReferencedSubmission,
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
@@ -1468,6 +1602,22 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         passed: summary.status === "PASS" || summary.status === "FLAKY",
                         captured: capturedTicket,
                     });
+                }
+                const creator = runnableItem.actions.find(action => action.type === "socialTicket"
+                    && (action.operation === "Send Messenger message" || action.operation === "Post Facebook comment"));
+                if (creator?.type === "socialTicket") {
+                    const id = lastAttempt?.runtime.submittedTicketId;
+                    socialResults.set(item.testCaseId.trim().toLowerCase(), {
+                        action: creator,
+                        ...(summary.status === "PASS" && typeof id === "number" ? { id } : {}),
+                    });
+                }
+                const verifiedId = lastAttempt?.runtime.submittedTicketId;
+                if (summary.status === "PASS" && typeof verifiedId === "number" && Number.isSafeInteger(verifiedId) && verifiedId > 0) {
+                    const nav = runnableItem.actions.find(action => action.type === "navigate" && isZendeskAgentUrl(action.url));
+                    const origin = creator?.type === "socialTicket" ? new URL(creator.searchUrl).origin :
+                        nav?.type === "navigate" && ticketSubjectFill(item) ? new URL(nav.url).origin : undefined;
+                    if (origin) verifiedTickets.set(item.testCaseId.trim().toLowerCase(), { id: verifiedId, origin });
                 }
                 await attachApiValidation(summary, capturedTicket);
                 results.push(summary);

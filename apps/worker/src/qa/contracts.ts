@@ -617,6 +617,7 @@ export interface ApiValidationResult {
 }
 
 export interface QaCaseContent {
+    socialSetup?: import("./social-setup.js").SocialSetupByEnvironment;
     title: string;
     precondition: string;
     testData: string;
