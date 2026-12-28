@@ -42,6 +42,8 @@ export function facebookPost(value: string): { owner: string; id: string; url: s
   if (owner) return { owner, id: path[2]!, url: url.origin + "/" + path[1] + "/posts/" + path[2] };
 }
 
-export function isFacebookPostDestination(value: string) {
-  return Boolean(facebookPageKey(value) || facebookPost(value));
+export function isSameFacebookPost(first: string, second: string) {
+  const expected = facebookPost(first);
+  const actual = facebookPost(second);
+  return Boolean(expected && actual && expected.owner === actual.owner && expected.id === actual.id);
 }

@@ -1,11 +1,12 @@
-﻿import { setTimeout as delay } from "node:timers/promises";
-import type { Page } from "playwright";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Locator, Page } from "playwright";
 import type { PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import { socialSearchReference } from "../conversion/utils/social-ticket.js";
-import { resolveViewId, ticketInView, zendeskClient } from "./zendesk-ticket-check.js";
+import { isRequesterId } from "../conversion/utils/social-authoring.js";
+import { findMatchingViewForTicket, openTicketInZendeskUi, openView, ticketInView, zendeskClient } from "./zendesk-ticket-check.js";
 import { assertApprovedUrl, type Observation } from "./browser.js";
-import { facebookPageKey, facebookPost, isFacebookPostDestination } from "./facebook-page.js";
-import { facebookMessagesUrl, facebookMessengerThreadId } from "./browser-account-session.js";
+import { facebookPageKey, facebookPost, isSameFacebookPost } from "./facebook-page.js";
+import { facebookMessagesUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl } from "./browser-account-session.js";
 import type { RunnerOptions } from "./runner.js";
 import { SubmittedTicketLookupError } from "./zendesk-api.js";
 
@@ -37,7 +38,7 @@ function setting(action: Action, key: string): string {
     return value;
 }
 
-export function socialPreflight(action: Action, url: string, options: RunnerOptions): void {
+export function socialPreflight(action: Action, url: string, options: RunnerOptions, checks: readonly Check[]): void {
     const search = new URL(action.searchUrl);
     assertApprovedUrl(search.href, options.origins);
     const reference = socialSearchReference(action.searchUrl);
@@ -48,6 +49,9 @@ export function socialPreflight(action: Action, url: string, options: RunnerOpti
     requireValue(action.message.includes(reference),
         "Use the same unique reference in the customer message and Zendesk comment search.");
     requireValue(options.storageState || options.zendeskOAuthToken, "Connect the Zendesk test account for ticket verification.");
+    if (checks.some(check => check.check === "Requester") && action.data["requester id"]) {
+        requireValue(isRequesterId(action.data["requester id"]), "The configured Zendesk requester ID must be a positive number.");
+    }
     if (options.zendeskSubdomain) {
         requireValue(search.hostname === options.zendeskSubdomain.toLowerCase() + ".zendesk.com",
             "The Zendesk connection and the ticket search must use the same test account.");
@@ -55,12 +59,15 @@ export function socialPreflight(action: Action, url: string, options: RunnerOpti
     if (action.operation === "Post Facebook comment") {
         requireValue(options.browserAccountStorageStates?.facebook, "Connect the Facebook test customer account before posting.");
         requireValue(action.data.platform === "Facebook Post", "Select Facebook Post for a public comment.");
-        requireValue(isFacebookPostDestination(url), "Use the Facebook test page URL or a direct test post link.");
+        requireValue(facebookPost(url), "Enter a direct Facebook post permalink. No comment was sent.");
     } else if (action.operation === "Send Messenger message" || action.operation === "Submit positive CSAT") {
         requireValue(action.data.platform === "Facebook Messenger" && facebookMessengerThreadId(url) && url.startsWith("https://"), "Use the direct Messenger test thread.");
     } else {
         const agent = new URL(url);
-        requireValue(agent.origin === search.origin && agent.pathname === (action.operation === "Find social ticket" ? "/api/v2/users/me.json" : "/agent/"),
+        const allowedPath = action.operation === "Find social ticket"
+            ? agent.pathname === "/api/v2/users/me.json" || agent.pathname === "/agent/"
+            : agent.pathname === "/agent/";
+        requireValue(agent.origin === search.origin && allowedPath,
             "Use the Zendesk agent workspace or the account verification URL for the same test account.");
         if (action.operation !== "Find social ticket") {
             requireValue(options.storageState, "An agent browser session is required for this Zendesk action.");
@@ -72,23 +79,42 @@ type Client = Awaited<ReturnType<typeof zendeskClient>>;
 
 type ReportProgress = (message: string) => Promise<void>;
 
-function searchMatch(result: RecordData): number | undefined {
-    const matches = records(result.results);
-    requireValue((result.count === 0 && matches.length === 0) || (result.count === 1 && matches.length === 1),
-        "The reference must match exactly one Zendesk ticket. Check for duplicate results.");
-    return matches.length ? positiveId(matches[0]?.id) : undefined;
+function searchTicketIds(result: RecordData, reference: string): number[] {
+    requireValue(Array.isArray(result.results) && Number.isSafeInteger(result.count),
+        "Zendesk did not return a valid search count and ticket list for " + reference + ".");
+    requireValue(result.count === result.results.length && !result.next_page,
+        "Zendesk reported " + result.count + " results for " + reference + " but returned " + result.results.length
+        + " in this response. Workbench could not verify a unique ticket. Check the reference in Zendesk.");
+    return [...new Set(records(result.results).map(match => positiveId(match.id)))];
 }
 
-async function findTicket(get: Client, action: Action, options: RunnerOptions, report?: ReportProgress): Promise<number> {
-    if (action.data["ticket id"]) return positiveId(action.data["ticket id"]);
+async function matchTickets(get: Client, ids: number[], action: Action, reference: string, report?: ReportProgress) {
+    if (ids.length === 1) return ticketData(get, ids[0]!, action);
+    requireValue(ids.length <= 10, "Zendesk returned " + ids.length + " tickets for " + reference
+        + ". Check the reference in Zendesk before retrying.");
+    await report?.("Checking " + ids.length + " Zendesk tickets for the exact requester message and channel.");
+    const matches: Ticket[] = [];
+    for (const id of ids) {
+        const candidate = await readTicketCandidate(get, id, action);
+        if (typeof candidate !== "string") matches.push(candidate);
+    }
+    requireValue(matches.length > 0, "Zendesk returned " + ids.length + " tickets for " + reference
+        + ", but none matched the exact requester message and Facebook channel.");
+    requireValue(matches.length === 1, "Zendesk found duplicate matches for " + reference + " in tickets "
+        + matches.map(match => "#" + match.id).join(", ") + ". Check these tickets before retrying.");
+    return matches[0]!;
+}
+
+async function findTicket(get: Client, action: Action, options: RunnerOptions, report?: ReportProgress): Promise<Ticket> {
+    if (action.data["ticket id"]) return ticketData(get, positiveId(action.data["ticket id"]), action);
     const reference = socialSearchReference(action.searchUrl)!;
     const create = action.operation === "Send Messenger message" || action.operation === "Post Facebook comment";
     const started = Date.now();
     const deadline = started + 180000;
     let nextRecentCheck = 0;
     for (;;) {
-        const indexed = searchMatch(await get(action.searchUrl));
-        if (indexed !== undefined) return indexed;
+        const indexed = searchTicketIds(await get(action.searchUrl), reference);
+        if (indexed.length) return matchTickets(get, indexed, action, reference, report);
 
         // A new ticket can be readable before its comments appear in the search index.
         // Use the newest tickets' original descriptions only to identify candidates.
@@ -99,8 +125,7 @@ async function findTicket(get: Client, action: Action, options: RunnerOptions, r
             const recent = await get("/api/v2/tickets.json?page%5Bsize%5D=100&sort=-id");
             requireValue(Array.isArray(recent.tickets), "Zendesk did not return a recent ticket list.");
             const matches = records(recent.tickets).filter(t => typeof t.description === "string" && t.description.includes(reference));
-            requireValue(matches.length <= 1, "More than one recent Zendesk ticket contains this reference.");
-            if (matches.length === 1) return positiveId(matches[0]?.id);
+            if (matches.length) return matchTickets(get, matches.map(match => positiveId(match.id)), action, reference, report);
             nextRecentCheck = Date.now() + 15000;
         }
         if (!create || Date.now() >= deadline) {
@@ -112,56 +137,314 @@ async function findTicket(get: Client, action: Action, options: RunnerOptions, r
 }
 
 function verifyPostUrl(page: Page, action: Action) {
-    const expected = facebookPost(setting(action, "URL"));
-    const current = facebookPost(page.url());
-    requireValue(expected && current && expected.owner === current.owner && expected.id === current.id,
-        "Facebook did not open the selected test post.");
+    requireValue(isSameFacebookPost(setting(action, "URL"), page.url()),
+        "Facebook did not open the post from the supplied permalink. No comment was sent.");
 }
 
-async function selectFacebookPost(page: Page, action: Action, options: RunnerOptions, report?: ReportProgress): Promise<Action> {
-    const owner = facebookPageKey(setting(action, "URL"));
-    if (!owner) return action;
-    const origin = new URL(page.url()).origin;
-    await report?.("Looking for a post on the Facebook test page.");
-    const links = page.locator(':is([role="feed"], [role="article"], article, [data-pagelet^="FeedUnit_"]) a[href]:visible');
-    const empty = page.getByText(/^(?:no posts(?: yet| to show| available)?|there are no posts(?: yet)?|this page has no posts)[.!]?$/i).filter({ visible: true });
-    const deadline = Date.now() + Math.min(options.timeout, 15000);
-    do {
-        options.signal?.throwIfAborted();
-        requireValue(facebookPageKey(page.url()) === owner, "Facebook did not open the configured test page. Check the page URL and sign-in.");
-        const hrefs = await links.evaluateAll(elements => elements.map(element => (element as HTMLAnchorElement).href));
-        for (const href of hrefs) {
-            const post = facebookPost(href);
-            if (!post || post.owner !== owner) continue;
-            const target = new URL(post.url);
-            // Facebook may render links on its www alias even when the page was opened without it.
-            const url = origin + target.pathname + target.search;
-            assertApprovedUrl(url, options.origins);
-            await report?.("Selected Facebook post " + post.id + " on the test page.");
-            await page.goto(url, { waitUntil: "domcontentloaded", timeout: options.timeout });
-            const selected = { ...action, data: { ...action.data, url } };
-            verifyPostUrl(page, selected);
-            return selected;
+function normalizedName(value: string) {
+    return value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function isProfileName(name: string): boolean {
+    return /\p{L}/u.test(name) && !/^(?:Facebook|Log in|Sign in|Profile|Page unavailable)$/i.test(name);
+}
+
+async function signedInSidebarName(page: Page, origin: string): Promise<string | undefined> {
+    // Match the signed-in account's own link, never the post author or a commenter.
+    const account = (await page.context().cookies(origin)).find(cookie => cookie.name === "c_user")?.value;
+    const links = await page.locator('a[href]:visible:not([role="dialog"] *, dialog *, article *, [role="article"] *)')
+        .evaluateAll(elements => elements.map(element => ({
+            href: (element as HTMLAnchorElement).href,
+            name: (element as HTMLElement).innerText.trim(),
+        })));
+    const names = new Set(links.filter(link => {
+        const key = facebookPageKey(link.href);
+        return (key === "me" || (account && key === account)) && isProfileName(link.name);
+    }).map(link => link.name));
+    return names.size === 1 ? [...names][0] : undefined;
+}
+
+async function facebookCustomerName(page: Page, options: RunnerOptions): Promise<string> {
+    const origin = ["https://www.facebook.com", "https://facebook.com"].find(host => options.origins.has(host));
+    requireValue(origin, "Approve the Facebook origin to read the signed-in customer’s profile.");
+    const current = page.context();
+    // Follow-up checks run in a Zendesk context. Keep Facebook credentials isolated from it.
+    const separate = new URL(page.url()).origin !== origin;
+    if (!separate) {
+        const name = await signedInSidebarName(page, origin);
+        if (name) return name;
+    }
+    const browser = current.browser();
+    const storageState = options.browserAccountStorageStates?.facebook;
+    requireValue(!separate || (browser && storageState), "Connect the Facebook test customer to verify the requester.");
+    const context = separate && browser && storageState
+        ? await browser.newContext({ storageState, serviceWorkers: "block" }) : current;
+    let profile: Page | undefined;
+    try {
+        profile = await context.newPage();
+        await profile.route("**/*", route => {
+            const request = route.request();
+            if (request.isNavigationRequest() && !options.origins.has(new URL(request.url()).origin)) return route.abort();
+            return route.fallback();
+        });
+        const timeout = Math.min(options.timeout, 15000);
+        await profile.goto(origin + "/me", { waitUntil: "domcontentloaded", timeout });
+        const deadline = Date.now() + timeout;
+        const heading = profile.getByRole("heading", { level: 1 }).filter({ visible: true });
+        do {
+            options.signal?.throwIfAborted();
+            await dismissFacebookOverlay(profile, Math.min(1500, Math.max(1, deadline - Date.now())));
+            if (facebookPageKey(profile.url()) && !isBrowserAccountSignInUrl("facebook", profile.url())) {
+                const headingTexts = await heading.allInnerTexts().catch(() => []);
+                const validHeadings = [...new Set(headingTexts.map(text => text.trim()).filter(isProfileName))];
+                if (validHeadings.length === 1) return validHeadings[0]!;
+                const name = await signedInSidebarName(profile, origin);
+                if (name) return name;
+                const title = (await profile.title().catch(() => ""))
+                    .replace(/^\(\d+\+?\)\s*/, "")
+                    .replace(/\s*[|\-–—]\s*Facebook$/i, "")
+                    .trim();
+                if (isProfileName(title)) return title;
+            }
+            await delay(150, undefined, { signal: options.signal });
+        } while (Date.now() < deadline);
+        throw new SubmittedTicketLookupError("Facebook did not show the signed-in customer’s profile name.");
+    } catch {
+        throw new SubmittedTicketLookupError("Could not read the signed-in Facebook profile name. Check the Facebook connection before retrying.");
+    } finally {
+        if (separate) await context.close();
+        else await profile?.close();
+    }
+}
+
+function isTransientOverlayClickError(error: unknown): boolean {
+    return error instanceof Error
+        && (error.name === "TimeoutError" || /detached|not visible|not attached|intercepts pointer events|closed/i.test(error.message));
+}
+
+function isFacebookBrowserPage(page: Page): boolean {
+    if (typeof page.isClosed === "function" && page.isClosed()) return false;
+    const parsed = URL.parse(page.url());
+    return Boolean(parsed && (parsed.hostname === "www.facebook.com" || parsed.hostname === "facebook.com"));
+}
+
+async function dismissFacebookOverlay(page: Page, timeout: number): Promise<boolean> {
+    // Facebook's standalone overlay Close button sits at the viewport origin (0, 0).
+    // Never click Close buttons inside the post dialog itself or Facebook's top navigation bar.
+    const buttons = page.getByRole("button", { name: "Close", exact: true }).filter({ visible: true });
+    const targetIndex = await buttons.evaluateAll(elements => {
+        const outsidePost: Array<{ element: Element; index: number; box: DOMRect }> = [];
+        for (let index = 0; index < elements.length; index++) {
+            const element = elements[index]!;
+            const box = element.getBoundingClientRect();
+            if (box.width <= 0 || box.height <= 0) continue;
+            if (element.closest('[role="banner"], header, nav')) continue;
+            const dialog = element.closest('[role="dialog"], dialog');
+            if (dialog && (
+                dialog.querySelector('[contenteditable="true"]')
+                || Array.from(dialog.querySelectorAll('h1, h2, h3, h4, [role="heading"]'))
+                    .some(heading => /post$/i.test((heading.textContent ?? "").trim()))
+            )) continue;
+            outsidePost.push({ element, index, box });
         }
-        if (await empty.count()) break;
-        await delay(250, undefined, { signal: options.signal });
-    } while (Date.now() < deadline);
-    const notice = "No visible posts were found on the Facebook test page. QA should publish a test post or check the page's visibility, then retry. No comment was sent.";
-    await report?.(notice);
-    throw new SubmittedTicketLookupError(notice);
+        const atOrigin = outsidePost.filter(({ box }) =>
+            box.left >= -2 && box.left <= 10 && box.top >= -2 && box.top <= 10);
+        if (atOrigin.length === 1) return atOrigin[0]!.index;
+        const originTextClose = atOrigin.filter(({ element }) =>
+            (element.textContent ?? "").trim().toLowerCase() === "close");
+        if (originTextClose.length === 1) return originTextClose[0]!.index;
+        const activeTextClose = outsidePost.filter(({ element }) =>
+            element === document.activeElement && (element.textContent ?? "").trim().toLowerCase() === "close");
+        if (activeTextClose.length === 1) return activeTextClose[0]!.index;
+        return -1;
+    });
+    if (targetIndex >= 0) {
+        try {
+            await buttons.nth(targetIndex).click({ timeout: Math.max(1, Math.min(timeout, 2000)) });
+            return true;
+        } catch (error) {
+            if (isTransientOverlayClickError(error)) return false;
+            throw error;
+        }
+    }
+    // Fallback if Facebook renders the top-left (0, 0) Close control without an ARIA button role.
+    const originControls = page.locator('button:visible, [role="button"]:visible, a:visible, [tabindex]:visible');
+    const originIndex = await originControls.evaluateAll(elements => {
+        const matches: number[] = [];
+        for (let index = 0; index < elements.length; index++) {
+            const element = elements[index]!;
+            if ((element.textContent ?? "").trim().toLowerCase() !== "close") continue;
+            if (element.closest('[role="banner"], header, nav')) continue;
+            const dialog = element.closest('[role="dialog"], dialog');
+            if (dialog && (
+                dialog.querySelector('[contenteditable="true"]')
+                || Array.from(dialog.querySelectorAll('h1, h2, h3, h4, [role="heading"]'))
+                    .some(heading => /post$/i.test((heading.textContent ?? "").trim()))
+            )) continue;
+            const box = element.getBoundingClientRect();
+            if (box.width > 0 && box.height > 0 && box.left >= -2 && box.left <= 10 && box.top >= -2 && box.top <= 10) {
+                matches.push(index);
+            }
+        }
+        return matches.length === 1 ? matches[0]! : -1;
+    }).catch(() => -1);
+    if (originIndex < 0) return false;
+    try {
+        await originControls.nth(originIndex).click({ timeout: Math.max(1, Math.min(timeout, 2000)) });
+        return true;
+    } catch (error) {
+        if (isTransientOverlayClickError(error)) return false;
+        throw error;
+    }
 }
 
-async function facebookCommentBox(page: Page, timeout: number) {
+async function clearInitialFacebookOverlay(page: Page, timeout: number, signal?: AbortSignal): Promise<void> {
+    if (!isFacebookBrowserPage(page) || typeof page.getByRole !== "function") return;
+    const deadline = Date.now() + Math.min(timeout, 5000);
+    while (Date.now() < deadline) {
+        signal?.throwIfAborted();
+        const dismissed = await dismissFacebookOverlay(page, Math.min(1000, Math.max(1, deadline - Date.now()))).catch(() => false);
+        if (!dismissed) return;
+        const pause = Math.min(1000, Math.max(0, deadline - Date.now()));
+        if (pause > 0) await delay(pause, undefined, { signal });
+    }
+}
+
+function startFacebookOverlayMonitor(page: Page, signal?: AbortSignal, intervalMs = 1000): () => Promise<void> {
+    if (!isFacebookBrowserPage(page) || typeof page.getByRole !== "function") {
+        return async () => {};
+    }
+    let stopped = false;
+    let inFlight: Promise<void> | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    const tick = () => {
+        if (stopped || inFlight || signal?.aborted || !isFacebookBrowserPage(page)) return;
+        inFlight = dismissFacebookOverlay(page, Math.min(intervalMs, 900))
+            .catch(() => false)
+            .then(() => undefined)
+            .finally(() => { inFlight = undefined; });
+    };
+
+    const onAbort = () => {
+        stopped = true;
+        if (timer) clearInterval(timer);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setInterval(tick, intervalMs);
+    timer.unref?.();
+
+    return async () => {
+        stopped = true;
+        if (timer) clearInterval(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (inFlight) await inFlight.catch(() => undefined);
+    };
+}
+
+async function dismissBlockingOverlayAt(page: Page, target: Locator, timeout: number): Promise<boolean> {
+    const marker = "data-qa-fb-overlay-close";
+    const found = await target.evaluate((element, attr) => {
+        for (const stale of document.querySelectorAll(`[${attr}]`)) stale.removeAttribute(attr);
+        const rect = element.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return false;
+        const hit = document.elementFromPoint(cx, cy);
+        if (!hit || element.contains(hit) || hit.contains(element)) return false;
+
+        // Walk up to the highest blocking overlay container that does not contain the comment box.
+        let root: Element = hit;
+        while (
+            root.parentElement
+            && root.parentElement !== document.body
+            && root.parentElement !== document.documentElement
+            && !root.parentElement.contains(element)
+        ) {
+            root = root.parentElement;
+        }
+
+        const primary: Element[] = [];
+        const fallback: Element[] = [];
+        for (const [selector, bucket] of [
+            ['button, [role="button"]', primary],
+            ["[tabindex]", fallback],
+        ] as const) {
+            for (const node of root.querySelectorAll(selector)) {
+                if (node.closest('[role="banner"], header, nav')) continue;
+                const box = node.getBoundingClientRect();
+                if (box.width <= 0 || box.height <= 0) continue;
+                const style = getComputedStyle(node);
+                if (style.visibility === "hidden" || style.display === "none" || Number(style.opacity) <= 0) continue;
+                const label = (node.getAttribute("aria-label") || (node as HTMLElement).innerText || node.textContent || "").trim();
+                if (/^close$/i.test(label)) bucket.push(node);
+            }
+            if (primary.length) break;
+        }
+        const candidates = primary.length ? primary : fallback;
+        const topLevel = candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
+        if (topLevel.length !== 1) return false;
+        topLevel[0]!.setAttribute(attr, "1");
+        return true;
+    }, marker).catch(() => false);
+
+    if (!found) return false;
+    try {
+        await page.locator(`[${marker}="1"]`).first().click({ timeout: Math.max(1, Math.min(timeout, 2000)) });
+        return true;
+    } catch (error) {
+        if (isTransientOverlayClickError(error)) return false;
+        throw error;
+    } finally {
+        await page.evaluate(attr => {
+            for (const node of document.querySelectorAll(`[${attr}]`)) node.removeAttribute(attr);
+        }, marker).catch(() => {});
+    }
+}
+
+async function waitForClickableCommentBox(page: Page, composer: Locator, options: RunnerOptions): Promise<void> {
+    const deadline = Date.now() + options.timeout;
+    let lastError: Error | undefined;
+    for (;;) {
+        options.signal?.throwIfAborted();
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await dismissFacebookOverlay(page, Math.min(1500, remaining));
+        const trialRemaining = deadline - Date.now();
+        if (trialRemaining <= 0) break;
+        try {
+            await composer.click({ trial: true, timeout: Math.min(1000, trialRemaining) });
+            return;
+        } catch (error) {
+            if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+            lastError = error;
+            const dismissRemaining = deadline - Date.now();
+            if (dismissRemaining <= 0) break;
+            const dismissed = await dismissFacebookOverlay(page, Math.min(1500, dismissRemaining))
+                || await dismissBlockingOverlayAt(page, composer, Math.min(1500, dismissRemaining));
+            const pause = Math.min(dismissed ? 150 : 200, Math.max(0, deadline - Date.now()));
+            if (pause > 0) await delay(pause, undefined, { signal: options.signal });
+        }
+    }
+    if (lastError) throw lastError;
+    await composer.click({ trial: true, timeout: 1 });
+}
+
+const commentControl = /^(?:Comment(?: as .+)?|Leave a comment|Write a comment|Add a comment)$/i;
+
+async function facebookCommentBox(page: Page, timeout: number, signal?: AbortSignal) {
     const editable = page.locator('[contenteditable="true"]:visible');
     const comment = page.getByRole("textbox", { name: /^(?:write|leave|add|type) a (?:public )?comment|^comment(?: as |$)/i })
         .or(page.locator('[aria-placeholder*="comment" i], [data-placeholder*="comment" i]'))
         .and(editable);
     const post = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: /post$/i }) });
     const scoped = post.locator('[contenteditable="true"]:visible:not([aria-label*="reply" i]):not([aria-placeholder*="reply" i])');
-    const open = page.getByRole("button", { name: /^(?:Comment|Leave a comment)$/i }).filter({ visible: true });
+    const open = page.getByRole("button", { name: commentControl }).filter({ visible: true });
     const deadline = Date.now() + timeout;
     let clicked = false;
     while (Date.now() < deadline) {
+        signal?.throwIfAborted();
         // The permalink usually opens the post with its composer already expanded.
         const named = await comment.count();
         if (await scoped.and(comment).count() === 1) return scoped.and(comment);
@@ -169,10 +452,11 @@ async function facebookCommentBox(page: Page, timeout: number) {
         if (named === 0 && await scoped.count() === 1) return scoped;
         requireValue(named < 2, "Facebook showed multiple comment boxes. The test needs one comment box in the post.");
         if (!clicked && await open.count() === 1) {
+            await dismissFacebookOverlay(page, Math.min(1500, Math.max(1, deadline - Date.now())));
             await open.click({ timeout: Math.max(1, deadline - Date.now()) });
             clicked = true;
         }
-        await delay(150);
+        await delay(150, undefined, { signal });
     }
     throw new SubmittedTicketLookupError("Facebook did not show a unique comment box for the test post.");
 }
@@ -184,36 +468,26 @@ async function sendCustomerMessage(page: Page, action: Action, options: RunnerOp
     try {
         if (post) verifyPostUrl(page, action);
         const composer = post
-            ? await facebookCommentBox(page, timeout)
+            ? await facebookCommentBox(page, timeout, options.signal)
             : page.locator('[contenteditable="true"][role="textbox"]:visible');
         if (post) {
             stage = "waiting for the comment box to become clickable";
             // Wait for Facebook's overlay to clear. A trial click never submits a comment.
-            const close = page.getByRole("button", { name: "Close", exact: true })
-                .and(page.locator(':focus:not([role="dialog"] *)'));
-            try {
-                await composer.click({ trial: true, timeout: Math.min(2000, timeout) });
-            } catch (error) {
-                if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
-                // A separate focused Close button can belong to a blocking overlay.
-                // Never click the post dialog's own close control.
-                if (await close.count() === 1) await close.click({ timeout });
-                await composer.click({ trial: true, timeout });
-            }
+            await waitForClickableCommentBox(page, composer, options);
             verifyPostUrl(page, action);
             requireValue(!(await composer.innerText({ timeout })).trim(), "The Facebook comment box already contains a draft.");
         }
         stage = "entering the comment";
         await composer.fill(action.message, { timeout });
         if (post) {
-            verifyPostUrl(page, action);
             requireValue((await composer.innerText({ timeout })).trim() === action.message, "The Facebook comment box did not retain the exact test message.");
-        }
-        if (!post) {
+            verifyPostUrl(page, action);
+        } else {
             requireValue(facebookMessengerThreadId(page.url()) === facebookMessengerThreadId(setting(action, "URL")),
                 "The conversation changed before sending. No message was submitted.");
         }
         stage = "submitting the comment";
+        if (post) await dismissFacebookOverlay(page, Math.min(1000, timeout)).catch(() => false);
         await composer.press("Enter", { timeout });
         stage = "confirming the published comment";
         await page.getByText(action.message, { exact: true }).filter({ visible: true })
@@ -227,22 +501,30 @@ async function sendCustomerMessage(page: Page, action: Action, options: RunnerOp
     }
 }
 
-async function ticketData(get: Client, id: number, action: Action) {
+async function readTicketCandidate(get: Client, id: number, action: Action) {
     const base = "/api/v2/tickets/" + id;
     const ticket = record((await get(base + ".json")).ticket);
     requireValue(ticket.id === id, "Zendesk returned a different ticket ID.");
     positiveId(ticket.requester_id);
-    const comments = records((await get(base + "/comments.json")).comments);
+    const response = await get(base + "/comments.json");
+    requireValue(Array.isArray(response.comments), "Zendesk did not return comments for ticket #" + id + ".");
+    const comments = records(response.comments);
     const incoming = comments.find(c => c.author_id === ticket.requester_id && String(c.body ?? "").trim() === action.message);
-    requireValue(incoming, "The ticket has no exact incoming message from its requester.");
+    if (!incoming) return "Ticket #" + id + " has no exact incoming message from its requester.";
     const channel = record(ticket.via).channel;
     const post = action.data["platform"] === "Facebook Post";
     requireValue(post || action.data["platform"] === "Facebook Messenger", "Specify the Facebook channel in Test Data.");
     const channelMatches = action.data["channel value"] ? channel === action.data["channel value"]
         : post ? channel === "facebook" && record(incoming.via).channel === "facebook"
         : channel === "sunshine_conversations_facebook_messenger" || channel === "facebook" && ticket.from_messaging_channel === true;
-    requireValue(channelMatches, "The Zendesk source does not match the selected Facebook channel.");
+    if (!channelMatches) return "The Zendesk source for ticket #" + id + " does not match the selected Facebook channel.";
     return { ticket, incoming, comments, base, id };
+}
+
+async function ticketData(get: Client, id: number, action: Action) {
+    const candidate = await readTicketCandidate(get, id, action);
+    if (typeof candidate === "string") throw new SubmittedTicketLookupError(candidate);
+    return candidate;
 }
 
 type Ticket = Awaited<ReturnType<typeof ticketData>>;
@@ -366,12 +648,10 @@ async function verify(get: Client, action: Action, data: Ticket, check: Check): 
             return expected === "1" && comments[0] === incoming && !action.data["ticket id"];
         case "Requester": {
             const requester = record((await get("/api/v2/users/" + positiveId(ticket.requester_id) + ".json")).user);
-            if (requester.id !== ticket.requester_id || (action.data["requester name"] && requester.name !== action.data["requester name"])) return false;
-            if (action.data["requester id"]) return requester.id === positiveId(action.data["requester id"]);
-            const sender = record(record(record(incoming.via).source).from).id;
-            requireValue(sender, "Zendesk did not expose the Facebook sender ID. Set Requester ID in Test Data.");
-            const identities = records((await get("/api/v2/users/" + positiveId(requester.id) + "/identities.json")).identities);
-            return identities.some(identity => identity.type === "facebook" && String(identity.value) === String(sender));
+            if (requester.id !== ticket.requester_id) return false;
+            if (action.data["requester id"] && requester.id !== positiveId(action.data["requester id"])) return false;
+            const expectedName = action.data["requester name"];
+            return !expectedName || (typeof requester.name === "string" && normalizedName(requester.name) === normalizedName(expectedName));
         }
         case "Channel":
             return action.data["platform"] === expected;
@@ -388,8 +668,8 @@ async function verify(get: Client, action: Action, data: Ticket, check: Check): 
             return ticket.assignee_id === agent && audit.some(e => e.actor === agent && e.type === setting(action, "Offer event"));
         }
         case "View": {
-            const viewId = await resolveViewId(get, expected, action.data["view id"]);
-            return ticketInView(get, viewId, id);
+            const resolved = await findMatchingViewForTicket(get, expected, id, action.data["view id"]);
+            return resolved.matchedInFolder ? true : ticketInView(get, resolved.view.id, id);
         }
         case "Brand":
             return record((await get("/api/v2/brands/" + positiveId(ticket.brand_id) + ".json")).brand).name === expected;
@@ -455,8 +735,15 @@ async function verify(get: Client, action: Action, data: Ticket, check: Check): 
 }
 
 export async function runSocialTicket(page: Page, action: Action, checks: Check[], options: RunnerOptions, report?: ReportProgress) {
-    socialPreflight(action, setting(action, "URL"), options);
-    const destination = action.operation === "Post Facebook comment" ? await selectFacebookPost(page, action, options, report) : action;
+    socialPreflight(action, setting(action, "URL"), options, checks);
+    const stopOverlayMonitor = action.operation === "Post Facebook comment" || action.operation === "Send Messenger message" || action.operation === "Submit positive CSAT"
+        ? startFacebookOverlayMonitor(page, options.signal, 1000)
+        : async () => {};
+    try {
+    if (action.operation === "Post Facebook comment") {
+        verifyPostUrl(page, action);
+        await clearInitialFacebookOverlay(page, options.timeout, options.signal);
+    }
     const get = await zendeskClient(page, new URL(action.searchUrl).origin, options);
     const expectedUrl = setting(action, "URL");
     if (action.operation === "Send Messenger message" || action.operation === "Submit positive CSAT") {
@@ -465,6 +752,22 @@ export async function runSocialTicket(page: Page, action: Action, checks: Check[
     const { operation } = action;
     const create = operation === "Send Messenger message" || operation === "Post Facebook comment";
     const customer = operation === "Submit positive CSAT";
+    const zendeskOrigin = new URL(action.searchUrl).origin;
+    if (operation === "Find social ticket" && options.storageState && typeof page.goto === "function") {
+        const knownTicketId = Number(action.data["ticket id"]);
+        const checksView = checks.some(check => check.check === "View");
+        if (Number.isSafeInteger(knownTicketId) && knownTicketId > 0 && !checksView) {
+            await openTicketInZendeskUi(page, zendeskOrigin, knownTicketId, Math.max(options.timeout, options.assertionTimeout), options.signal);
+        } else if (URL.parse(page.url())?.pathname === "/api/v2/users/me.json") {
+            await page.goto(zendeskOrigin + "/agent/", { waitUntil: "domcontentloaded", timeout: options.timeout });
+        }
+    }
+    const checkRequester = checks.some(check => check.check === "Requester");
+    if (checkRequester && !action.data["requester id"] && !action.data["requester name"]?.trim()) {
+        await report?.("Reading the signed-in Facebook profile name for the Zendesk requester check.");
+        const name = await facebookCustomerName(page, options);
+        action = { ...action, data: { ...action.data, "requester name": name } };
+    }
     if (action.data["dedicated ticket"] === "yes") {
         requireValue(action.data["ticket id"], "Set Ticket ID and the original customer message and reference for this sandbox scenario.");
     }
@@ -474,17 +777,33 @@ export async function runSocialTicket(page: Page, action: Action, checks: Check[
     }
     if (create) {
         requireValue(!action.data["ticket id"], "A new ticket check cannot use a seeded ticket ID.");
-        requireValue(searchMatch(await get(action.searchUrl)) === undefined, "The reference already exists. Use a fresh run reference.");
-        await sendCustomerMessage(page, destination, options);
+        if (checkRequester && action.data["requester id"]) {
+            const id = positiveId(action.data["requester id"]);
+            const user = record((await get("/api/v2/users/" + id + ".json")).user);
+            requireValue(user.id === id && user.role === "end-user" && user.active !== false
+                && (!action.data["requester name"] || user.name === action.data["requester name"]),
+                "The Zendesk requester ID must identify the active test customer. No Facebook message was sent.");
+        }
+        const reference = socialSearchReference(action.searchUrl)!;
+        requireValue(!searchTicketIds(await get(action.searchUrl), reference).length,
+            "The reference already exists in Zendesk. Use a fresh run reference. No message was sent.");
+        await sendCustomerMessage(page, action, options);
         await report?.("Facebook submission confirmed. Checking Zendesk for the matching ticket.");
     }
     const change = !create && operation !== "Find social ticket";
     if (change && operation !== "Accept Omnichannel offer") {
         requireValue(action.data["ticket id"], "Supply a dedicated sandbox Ticket ID before changing ticket state.");
     }
-    const id = await findTicket(get, action, options, report);
-    await report?.("Found Zendesk ticket #" + id + ". Verifying the original comment, requester and channel.");
-    let data = await ticketData(get, id, action);
+    let data: Ticket;
+    try {
+        data = await findTicket(get, action, options, report);
+    } catch (error) {
+        if (!create || !(error instanceof SubmittedTicketLookupError)) throw error;
+        throw new SubmittedTicketLookupError("Facebook sent the " + (operation === "Post Facebook comment" ? "comment" : "message")
+            + " with reference " + socialSearchReference(action.searchUrl) + ". " + error.message);
+    }
+    const { id } = data;
+    await report?.("Verified the requester message and channel on Zendesk ticket #" + id + ".");
     if (change) {
         if (checks.some(check => check.check === "View")) positiveId(setting(action, "View ID"));
         if (checks.some(check => check.check === "Priority")) setting(action, "Priority");
@@ -520,6 +839,22 @@ export async function runSocialTicket(page: Page, action: Action, checks: Check[
     if (checks.some((c, i) => c.check === "Public reply" && outcomes[i]?.passed)) {
         await checkCustomerReply(page, action, options);
     }
-    return { id, outcomes };
+    if (operation === "Find social ticket" && options.storageState && typeof page.goto === "function") {
+        const viewCheck = checks.find(check => check.check === "View");
+        if (viewCheck) {
+            const resolved = await findMatchingViewForTicket(get, viewCheck.expected, id, action.data["view id"], options.signal);
+            await openView(page, resolved.view.title, resolved.view.id, zendeskOrigin, Math.max(options.timeout, options.assertionTimeout), options.signal);
+        } else {
+            await openTicketInZendeskUi(page, zendeskOrigin, id, Math.max(options.timeout, options.assertionTimeout), options.signal);
+        }
+    }
+    return {
+        id,
+        outcomes,
+        ...(action.data["requester name"]?.trim() ? { requesterName: action.data["requester name"].trim() } : {}),
+    };
+    } finally {
+        await stopOverlayMonitor();
+    }
 }
 

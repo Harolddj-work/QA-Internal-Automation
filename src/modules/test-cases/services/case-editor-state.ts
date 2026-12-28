@@ -818,6 +818,7 @@ export interface ExcludedExecutionCase {
 
 export interface ExecutionSelectionPartition {
   runnable: LibraryCase[];
+  unprepared: LibraryCase[];
   excluded: ExcludedExecutionCase[];
 }
 
@@ -849,6 +850,7 @@ export function partitionSelectionForExecution(
   preparedById: ReadonlyMap<string, CasePreparation> | Record<string, CasePreparation>,
 ): ExecutionSelectionPartition {
   const runnable: LibraryCase[] = [];
+  const unprepared: LibraryCase[] = [];
   const excluded: ExcludedExecutionCase[] = [];
 
   for (const item of cases) {
@@ -869,7 +871,7 @@ export function partitionSelectionForExecution(
           kind: "skipped",
         });
       } else {
-        runnable.push(item);
+        unprepared.push(item);
       }
       continue;
     }
@@ -1013,7 +1015,7 @@ export function partitionSelectionForExecution(
     });
   }
 
-  return { runnable, excluded };
+  return { runnable, unprepared, excluded };
 }
 
 export function hasManualConversationOverrides(

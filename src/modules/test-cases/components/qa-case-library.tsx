@@ -75,7 +75,10 @@ import {
   filterPreparedForActiveCases,
   getServerPreparedSnapshot,
   mergeStoredPreparedCases,
+  readPreparationEnvironment,
   readStoredPreparedCases,
+  restoreTabPreparations,
+  savePreparationEnvironment,
   subscribePreparedCases,
   summarizePreparedVerificationSources,
 } from "@/modules/test-cases/services/prepared-state-storage";
@@ -452,9 +455,9 @@ function compactPrepBadge(
     return { label: "Skipped", title: "Skip configured for this case.", variant: "muted" };
   }
   return {
-    label: "Ready",
-    title: "Ready for preparation.",
-    variant: "emerald",
+    label: "Not prepared",
+    title: "Prepare this case to check its readiness for the selected environment.",
+    variant: "muted",
   };
 }
 
@@ -479,6 +482,7 @@ function renderCaseOutcomeBadge(status: QaReviewCase["status"]) {
 }
 
 export function QaCaseLibrary({
+  userId,
   projectId,
   cases,
   canEdit,
@@ -491,6 +495,7 @@ export function QaCaseLibrary({
   environmentVariables,
   requiresEnvironment,
 }: {
+  userId: string;
   projectId: string;
   cases: LibraryCase[];
   canEdit: boolean;
@@ -603,7 +608,11 @@ export function QaCaseLibrary({
   // Execution, Allowed Origins, and Zendesk OAuth state
   const [allowedOrigins, setAllowedOrigins] = useState(() => extractCaseOrigins(cases).join(", "));
   const [selectedEnvironment, setSelectedEnvironment] = useState("");
+  useEffect(() => {
+    setSelectedEnvironment(readPreparationEnvironment(userId, projectId));
+  }, [userId, projectId]);
   const environmentId = environments.some((item) => item.id === selectedEnvironment) ? selectedEnvironment : "";
+  const preparationScope = useMemo(() => ({ userId, projectId, environmentId }), [userId, projectId, environmentId]);
   const [busy, setBusy] = useState(false);
   const [preparationActivity, setPreparationActivity] = useState<PreparationActivity | null>(null);
   const preparing = pendingPreparation !== null;
@@ -621,9 +630,12 @@ export function QaCaseLibrary({
   const [error, setError] = useState("");
   const prepared = useSyncExternalStore(
     subscribePreparedCases,
-    () => readStoredPreparedCases(projectId, environmentId),
+    () => readStoredPreparedCases(preparationScope),
     getServerPreparedSnapshot,
   );
+  useEffect(() => {
+    restoreTabPreparations(preparationScope, cases);
+  }, [preparationScope, cases]);
   const effectivePrepSummary = useMemo(() => {
     if (prepVerificationSummary) return prepVerificationSummary;
     const validPrepared = filterPreparedForActiveCases(prepared, cases);
@@ -687,6 +699,7 @@ export function QaCaseLibrary({
   const [preparationSignIn, setPreparationSignIn] = useState<{
     providers: BrowserAccountProvider[];
     zendeskSite: string | null;
+    error?: string;
     cancel: () => void;
     resume: () => void;
   } | null>(null);
@@ -942,6 +955,40 @@ export function QaCaseLibrary({
     [prepared],
   );
 
+  // Refresh older Facebook results when the required setup has changed.
+  useEffect(() => {
+    if (!canEdit) return;
+    const stale = active.filter(item => {
+      const result = prepFor(item);
+      return result && (result.browserQuestions?.some(q => q.field === "Message text" || q.field === "Requester ID" || q.sharedKey === "facebook test page")
+        || (result.status === "READY" && /\bfacebook\b/i.test([item.content.channel, item.content.steps, item.content.testData].join(" "))));
+    });
+    if (!stale.length) return;
+    const selected = socialRows(stale, environmentId)
+      .filter(({ item, plan }) => {
+        const prompts = prepFor(item)?.browserQuestions ?? [];
+        if (prompts.some(q => q.field === "Requester ID")) return true;
+        if (plan.operation === "Find social ticket") return false;
+        return prompts.some(q => q.field === "Message text" || q.sharedKey === "facebook test page")
+          || (plan.operation === "Post Facebook comment" && plan.questions.some(q => q.field === "URL"));
+      })
+      .map(({ item }) => item.id);
+    if (!selected.length) return;
+    const controller = new AbortController();
+    void qaRequest<{ preparation: CasePreparation[] }>(path, {
+      action: "prepare", selected, deterministicOnly: true, ...(environmentId ? { environmentId } : {}),
+    }, controller.signal).then(({ preparation }) => {
+      const current = readStoredPreparedCases(preparationScope);
+      const refreshed = preparation.filter(entry => current[entry.id] === prepared[entry.id]
+        && !entry.browserQuestions?.some(q => q.field === "Message text" || q.field === "Requester ID" || q.sharedKey === "facebook test page")
+        && (entry.status !== "READY" || !entry.browserQuestions?.length));
+      mergeStoredPreparedCases(preparationScope, refreshed);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("Could not refresh Facebook setup. Use Prepare to update these cases.");
+    });
+    return () => controller.abort();
+  }, [active, canEdit, environmentId, path, preparationScope, prepared, prepFor]);
+
   const { visible, statusOptions } = useMemo(() => {
     const query = filter.trim().toLowerCase();
     const available = new Set<StatusFilter>(["all", "ready", "review", statusFilter]);
@@ -1139,9 +1186,11 @@ export function QaCaseLibrary({
 
   const requestPreparation = useCallback(async (selected: unknown[], signal?: AbortSignal) => {
     const body = { action: "prepare", selected, checkAccounts: true, ...(environmentId ? { environmentId } : {}) };
+    let promptedZendeskSite: string | null = null;
     for (;;) {
       const response = await qaRequest<{
         preparation?: CasePreparation[];
+        zendeskAccount?: SignedInZendeskAccount | null;
         signIn?: { providers: BrowserAccountProvider[]; zendeskSite: string | null };
       }>(path, body, signal);
       if (response.preparation) return { preparation: response.preparation };
@@ -1150,6 +1199,12 @@ export function QaCaseLibrary({
         throw new Error("The server did not return preparation results.");
       }
       signal?.throwIfAborted();
+      if (response.zendeskAccount !== undefined) setZendeskAccountSession(response.zendeskAccount);
+      const promptingZendesk = signIn.zendeskSite && !signIn.providers.length;
+      const error = promptingZendesk && signIn.zendeskSite === promptedZendeskSite
+        ? "Workbench could not find a saved session for this site. Sign in again to continue preparation."
+        : undefined;
+      if (promptingZendesk) promptedZendeskSite = signIn.zendeskSite;
       await new Promise<void>((resolve, reject) => {
         const finish = (cancelled: boolean) => {
           signal?.removeEventListener("abort", cancel);
@@ -1159,7 +1214,7 @@ export function QaCaseLibrary({
         };
         const cancel = () => finish(true);
         signal?.addEventListener("abort", cancel, { once: true });
-        setPreparationSignIn({ ...signIn, cancel, resume: () => finish(false) });
+        setPreparationSignIn({ ...signIn, error, cancel, resume: () => finish(false) });
       });
     }
   }, [path, environmentId]);
@@ -1169,12 +1224,12 @@ export function QaCaseLibrary({
       const { preparation } = await requestPreparation([id], signal);
       const result = preparation.find(item => item.id === id);
       if (!result) throw new Error("Workbench did not return setup details for this case.");
-      mergeStoredPreparedCases(projectId, environmentId, [result]);
+      mergeStoredPreparedCases(preparationScope, [result]);
       return result;
     } finally {
       router.refresh();
     }
-  }, [requestPreparation, projectId, environmentId, router]);
+  }, [requestPreparation, preparationScope, router]);
 
   const submit = useCallback(
 async (
@@ -1217,7 +1272,7 @@ async (
         if (response.preparation) {
           const preparation = response.preparation;
           if (activity) setPreparationActivity({ ...activity, outcome: { results: preparation } });
-          mergeStoredPreparedCases(projectId, environmentId, preparation);
+          mergeStoredPreparedCases(preparationScope, preparation);
           const summaryCounts = { deterministic: 0, ai: 0, cached: 0 };
           for (const entry of preparation) {
             if (entry.verificationSource === "ai") summaryCounts.ai += 1;
@@ -1335,7 +1390,7 @@ async (
               deterministicOnly: true,
               ...(environmentId ? { environmentId } : {}),
             }).then(({ preparation }) => {
-              mergeStoredPreparedCases(projectId, environmentId, preparation, {
+              mergeStoredPreparedCases(preparationScope, preparation, {
                 onlyIfNewerVersion: true,
               });
               setPrepVerificationSummary({
@@ -1387,7 +1442,7 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
         setBusy(false);
       }
     },
-    [path, projectId, router, environmentId, prepareReviewCase, requestPreparation, active, startPreparation, finishPreparation],
+    [path, projectId, router, environmentId, preparationScope, prepareReviewCase, requestPreparation, active, startPreparation, finishPreparation],
   );
 
   async function saveSharedSetup(updates: Map<string, QaCaseContent>, ids: string[]) {
@@ -1913,12 +1968,12 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
     const runReady: WorkbookRunRequest = {
       selected: targets.map(item => item.id),
       label: hasRunSelection
-        ? `Selected cases (${bulkRunIds.length})`
+        ? `Selected cases (${targets.length})`
         : isWorksheetSubsetActive
-          ? `${effectiveIncludedWorksheets.length} selected ${effectiveIncludedWorksheets.length === 1 ? "worksheet" : "worksheets"} (${bulkRunIds.length})`
+          ? `${effectiveIncludedWorksheets.length} selected ${effectiveIncludedWorksheets.length === 1 ? "worksheet" : "worksheets"} (${targets.length})`
           : fileFilter !== "all"
-            ? `Filtered workbook cases (${bulkRunIds.length})`
-            : `All ready cases (${bulkRunIds.length})`,
+            ? `Filtered workbook cases (${targets.length})`
+            : `All ready cases (${targets.length})`,
       initiator: hasRunSelection ? "selected" : "all",
     };
     if (missing.length) {
@@ -1971,6 +2026,7 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
     const prep = prepFor(item);
     return (
       item.content.draft ||
+      (!prep && !item.content.skipReason?.trim()) ||
       (prep && prep.status !== "READY" && prep.status !== "SKIPPED")
     );
   }).length;
@@ -2336,6 +2392,7 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
               disabled={isBusy}
               onValueChange={(next) => {
                 setSelectedEnvironment(next);
+                savePreparationEnvironment({ userId, projectId, environmentId: next });
                 setPrepVerificationSummary(null);
                 setError("");
               }}
@@ -2474,7 +2531,7 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
                   )}
                   {isBulkRunning
                     ? "Running…"
-                    : bulkRunIds.length
+                    : bulkRunIds.length && (!hasRunSelection || !selectedPartition.unprepared.length)
                       ? hasRunSelection
                         ? `Run selected (${bulkRunIds.length})`
                         : isWorksheetSubsetActive
@@ -2901,7 +2958,7 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
               )}
               {isBulkRunning
                 ? "Running…"
-                : `Run selected (${selectedReady.length})`}
+                : selectedPartition.unprepared.length ? "Check run setup" : `Run selected (${selectedReady.length})`}
             </Button>
             {!allVisibleSelected && visibleActive.length > pagedVisibleActive.length ? (
               <Button
@@ -4106,7 +4163,11 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
           detectedSubdomain={preparationSignIn.zendeskSite}
           accountSession={zendeskAccountSession}
           apiCallSignals={[]}
-          onSessionChange={setZendeskAccountSession}
+          error={preparationSignIn.error}
+          onSessionChange={session => {
+            setZendeskAccountSession(session);
+            setPreparationSignIn(current => current && { ...current, error: undefined });
+          }}
           onCancel={preparationSignIn.cancel}
           onConfirm={preparationSignIn.resume}
         />

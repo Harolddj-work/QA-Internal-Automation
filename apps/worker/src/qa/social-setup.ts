@@ -1,16 +1,18 @@
 import { z } from "zod";
 import type { QaCaseContent } from "./contracts.ts";
 import { facebookMessengerThreadId, facebookMessagesUrl } from "../execution/browser-account-session.js";
-import { isFacebookPostDestination } from "../execution/facebook-page.js";
-import { zendeskOrigin } from "../conversion/utils/social-authoring.js";
-import { resolveBrowserAuthoring } from "../conversion/utils/browser-authoring.js";
+import { facebookPageKey, facebookPost } from "../execution/facebook-page.js";
+import { facebookTestMessage, isRequesterId, zendeskOrigin } from "../conversion/utils/social-authoring.js";
+import { resolveBrowserAuthoring, writeBrowserAuthoringAnswer } from "../conversion/utils/browser-authoring.js";
 import { isTicketCheck, ticketCheckPrecondition } from "../conversion/utils/zendesk-ticket-check.js";
 import { socialSearchReference } from "../conversion/utils/social-ticket.js";
 
 const value = z.string().trim().min(1).max(1500).refine(text => !/[\r\n]/.test(text));
 const setup = z.object({
-  url: value.refine(text => isFacebookPostDestination(text) || Boolean(facebookMessengerThreadId(text))).optional(),
+  // Older workbooks can still contain page URLs. Preparation requires a permalink before execution.
+  url: value.refine(text => Boolean(facebookPageKey(text) || facebookPost(text) || facebookMessengerThreadId(text))).optional(),
   zendeskUrl: value.refine(text => zendeskOrigin(text) === text).optional(),
+  requesterId: value.refine(isRequesterId, "Use the numeric Zendesk requester ID.").optional(),
   message: value.optional(),
   sourceCase: value.optional(),
   search: value.refine(text => Boolean(socialSearchReference(text))).optional(),
@@ -31,6 +33,7 @@ export function applySocialSetup(content: QaCaseContent, environmentId?: string)
   };
   if (!/^\s*customer url\s*:/im.test(data)) add("URL", settings.url);
   if (!/^\s*zendesk (?:subdomain|search)\s*:/im.test(data)) add("Zendesk URL", settings.zendeskUrl);
+  add("Requester ID", settings.requesterId);
   add("Message text", settings.message);
   add("Zendesk search", settings.search);
   add("Social source case", settings.sourceCase);
@@ -65,12 +68,12 @@ export function socialPlan(content: QaCaseContent, environmentId?: string) {
   return { operation, platform, data, questions: result.questions };
 }
 
-export function createSocialSetup(platform: string, input: { url: string; zendeskUrl: string; message: string }) {
+export function createSocialSetup(platform: string, input: { url: string; zendeskUrl: string; message: string; requesterId?: string }) {
   const settings: SocialSetup = {};
   if (input.url) {
     const url = facebookMessagesUrl(input.url.trim());
-    if (platform === "Facebook Post" ? !isFacebookPostDestination(url) : !facebookMessengerThreadId(url)) {
-      throw new Error(platform === "Facebook Post" ? "Enter the Facebook test page URL." : "Enter a direct Messenger conversation URL.");
+    if (platform === "Facebook Post" ? !facebookPost(url) : !facebookMessengerThreadId(url)) {
+      throw new Error(platform === "Facebook Post" ? "Paste a direct Facebook post permalink." : "Enter a direct Messenger conversation URL.");
     }
     settings.url = url;
   }
@@ -80,6 +83,7 @@ export function createSocialSetup(platform: string, input: { url: string; zendes
     settings.zendeskUrl = origin;
   }
   if (input.message.trim()) settings.message = input.message.trim();
+  if (input.requesterId?.trim()) settings.requesterId = input.requesterId.trim();
   return setup.parse(settings);
 }
 
@@ -106,22 +110,38 @@ export function buildSocialUpdates<T extends { id: string; case_key: string; con
     if (!plan || plan.operation === "Find social ticket") continue;
     const override = input.overrides[item.id];
     const data = item.content.testData;
+    const target = override?.url || (plan.platform === "Facebook Post" ? input.postUrl : input.messengerUrl);
+    const previousUrl = data.match(/^\s*(?:url|customer url)\s*:[ \t]*([^\r\n]+)/im)?.[1]?.trim();
+    const replacePage = plan.platform === "Facebook Post" && previousUrl && facebookPageKey(previousUrl);
+    const original = replacePage && target ? {
+      ...item.content,
+      testData: writeBrowserAuthoringAnswer(data.replace(/^\s*customer url\s*:.*$/im, ""), "URL", target),
+    } : item.content;
     const settings = createSocialSetup(plan.platform, {
-      url: /^\s*(?:url|customer url)\s*:/im.test(data) ? "" : override?.url || (plan.platform === "Facebook Post" ? input.postUrl : input.messengerUrl),
+      url: /^\s*(?:url|customer url)\s*:/im.test(data) && !replacePage ? "" : target,
       zendeskUrl: /^\s*zendesk (?:url|subdomain|search)\s*:/im.test(data) ? "" : override?.zendeskUrl || input.zendeskUrl,
       message: /^\s*message text\s*:/im.test(data) ? "" : input.messages[item.id] ?? "",
+      requesterId: item.content.socialSetup?.[scope]?.requesterId ?? "",
     });
-    const content = withSocialSetup(item.content, settings, environmentId);
-    const resolved = socialPlan(content, environmentId);
+    let content = withSocialSetup(original, settings, environmentId);
+    let resolved = socialPlan(content, environmentId);
     if (!resolved || resolved.questions.length) {
       throw new Error(item.case_key + " needs setup. " + (resolved?.questions[0]?.prompt ?? "Check the case instructions."));
     }
-    const search = resolved.data.get("zendesk search");
-    if ([...creators.values()].some(source => source.data.get("zendesk search") === search)) {
+    const used = new Set([...creators.values()].map(source => source.data.get("zendesk search")));
+    if (used.has(resolved.data.get("zendesk search")) && !settings.message
+      && !/^\s*(?:message text|zendesk search)\s*:/im.test(data)) {
+      // Multiple generated messages in one run must point to distinct Zendesk tickets.
+      const prefix = plan.platform === "Facebook Post" ? "FBPOST" : "FBMSG";
+      const reference = prefix + (creators.size + 1) + "{{QA_RUN_ID}}";
+      content = withSocialSetup(original, { ...settings, message: facebookTestMessage(reference) }, environmentId);
+      resolved = socialPlan(content, environmentId);
+    }
+    if (!resolved || used.has(resolved.data.get("zendesk search"))) {
       throw new Error(item.case_key + " shares a ticket reference with another case. Add a distinct reference such as FB2{{QA_RUN_ID}} to its message.");
     }
     creators.set(item.case_key, resolved);
-    if (JSON.stringify(content.socialSetup) !== JSON.stringify(item.content.socialSetup)) updates.set(item.id, content);
+    if (content.testData !== data || JSON.stringify(content.socialSetup) !== JSON.stringify(item.content.socialSetup)) updates.set(item.id, content);
   }
   for (const item of cases) {
     const sourceCase = input.sources[item.id];
@@ -134,7 +154,8 @@ export function buildSocialUpdates<T extends { id: string; case_key: string; con
     const message = source.data.get("message text");
     const search = source.data.get("zendesk search");
     if (!message || !search) throw new Error("Complete the message and Zendesk setup for " + sourceCase + ".");
-    const content = withSocialSetup(item.content, setup.parse({ sourceCase, message, search }), environmentId);
+    const requesterId = source.data.get("requester id") || undefined;
+    const content = withSocialSetup(item.content, setup.parse({ sourceCase, message, search, requesterId }), environmentId);
     if (content.draft && content.sourceFile && !content.precondition.trim() && check.data.has("ticket source case")) {
       content.precondition = ticketCheckPrecondition;
       content.draft = false;

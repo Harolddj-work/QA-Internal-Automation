@@ -1,6 +1,6 @@
 import { runSocialTicket, socialPreflight } from "./social-ticket.js";
 import { setTimeout as delay } from "node:timers/promises";
-import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
+import { capturePage, captureWithScreenshotRetry, captureZendeskTicketHighlight, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
 import {
     ATTEMPT_NUMBERS,
@@ -222,7 +222,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
             return "Social workflows require one navigation, one social action and social checks.";
         }
         try {
-            socialPreflight(social, first.url, options);
+            socialPreflight(social, first.url, options, item.assertions.filter(assertion => assertion.type === "socialCheck"));
         } catch (error) {
             return errorKind(error);
         }
@@ -405,6 +405,7 @@ export async function executeAttempt(
     progress?: (message: string) => void,
     extra?: TicketCaseHandoff & {
         reportSocialProgress?: (message: string) => Promise<void>;
+        recordSocialRequesterName?: (name: string) => void;
         trackTicket?: boolean;
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
         linkedAgentTicket?: { url: string; subject: string };
@@ -427,6 +428,7 @@ export async function executeAttempt(
     const requesterEmail = emailFill?.type === "fill" ? emailFill.value : extra?.submission?.requesterEmail;
     let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
     let openedSubmittedTicket = false;
+    let verifiedZendeskTicketId: number | undefined;
     let agentTicket = extra?.linkedAgentTicket;
 const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) && a.field?.startsWith("view")) ||
         item.actions.some(action => action.type === "openInstagramDmInZendesk") ||
@@ -691,6 +693,8 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                 }
                 if (action.type === "socialTicket") {
                     const checks = item.assertions.filter(assertion => assertion.type === "socialCheck");
+                    const preboundId = Number(action.data["ticket id"]);
+                    if (Number.isSafeInteger(preboundId) && preboundId > 0) verifiedZendeskTicketId = preboundId;
                     progress?.("Checking the correlated Zendesk ticket and Facebook conversation.");
                     socialResult = await runSocialTicket(page, action, checks, options, async message => {
                         progress?.(message);
@@ -698,6 +702,8 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                         await extra?.reportSocialProgress?.(message);
                     });
                     result.runtime.submittedTicketId = socialResult.id;
+                    if (socialResult.requesterName) extra?.recordSocialRequesterName?.(socialResult.requesterName);
+                    if (isZendeskAgentUrl(page.url())) verifiedZendeskTicketId = socialResult.id;
                     result.actions.push({ index, status: "PASS", detail: "Matched Zendesk ticket #" + socialResult.id + "." });
                     continue;
                 }
@@ -1150,6 +1156,12 @@ if (usesZendeskAccountSession && effectiveStorageState && (
                 }
                 const checksSubmittedSubject = agentUiAssertion && assertion.type === "visible" && assertion.locator.strategy === "text" &&
                     (assertion.locator.value === SUBMITTED_TICKET_SUBJECT || assertion.locator.value === agentTicket?.subject);
+                const ticketCheckId = isTicketCheckAssertion(assertion)
+                    ? Number(assertion.correlation?.match(/^ticket:([1-9]\d*)$/)?.[1])
+                    : undefined;
+                if (ticketCheckId && Number.isSafeInteger(ticketCheckId) && ticketCheckId > 0) {
+                    verifiedZendeskTicketId = ticketCheckId;
+                }
                 const outcome = isTicketCheckAssertion(assertion)
                     ? await runTicketCheck(page, assertion, options, item.actions)
                     : agentUiAssertion && agentReadiness && (!agentReadiness.passed || checksSubmittedSubject)
@@ -1254,6 +1266,9 @@ if (usesZendeskAccountSession && effectiveStorageState && (
                             logCollector.push("warn", "runner", result.screenshotIssue, activeStepIndex);
                         }
                         return capture;
+                    }
+                    if (verifiedZendeskTicketId && isZendeskAgentUrl(page!.url())) {
+                        return captureZendeskTicketHighlight(page!, timeout, verifiedZendeskTicketId, screenshotSecrets);
                     }
                     return isSubmissionOnly
                         ? captureZendeskUatPage(page!, timeout, undefined, screenshotSecrets)
@@ -1395,6 +1410,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         const socialResults = new Map<string, {
             action: Extract<InstructionCase["actions"][number], { type: "socialTicket" }>;
             id?: number;
+            requesterName?: string;
         }>();
         const completedTestCaseIds: string[] = [];
         const markCaseCompleted = (testCaseId: string) => {
@@ -1501,7 +1517,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 const socialSource = socialLink(item, items);
                 if (socialSource) {
                     const linked = socialResults.get(socialSource.toLowerCase());
-                    const bound = linked?.id ? bindSocialTicket(runnableItem, linked.action, linked.id) : undefined;
+                    const bound = linked?.id ? bindSocialTicket(runnableItem, linked.action, linked.id, linked.requesterName) : undefined;
                     if (!bound) {
                         const included = items.some(entry => entry.testCaseId.toLowerCase() === socialSource.toLowerCase());
                         const reason = !included
@@ -1564,6 +1580,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 const maxAttempts = item.actions.some(action => action.type === "socialTicket") ? 1 : MAX_ATTEMPTS;
                 const caseSemanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
                 const caseIntentCache = new Map<string, IntentAlignmentResult>();
+                let lastSocialRequesterName: string | undefined;
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
                     const activeBrowser = requiresBrowser ? await ensureBrowser() : undefined;
@@ -1616,6 +1633,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                             ...attemptProgress, phaseLabel: "Zendesk verification", detail,
                         }),
                         trackTicket: isReferencedSubmission,
+                        recordSocialRequesterName: (name: string) => { lastSocialRequesterName = name; },
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                         semanticCache: caseSemanticCache,
@@ -1684,6 +1702,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     socialResults.set(item.testCaseId.trim().toLowerCase(), {
                         action: creator,
                         ...(summary.status === "PASS" && typeof id === "number" ? { id } : {}),
+                        ...(summary.status === "PASS" && lastSocialRequesterName ? { requesterName: lastSocialRequesterName } : {}),
                     });
                 }
                 const verifiedId = lastAttempt?.runtime.submittedTicketId;

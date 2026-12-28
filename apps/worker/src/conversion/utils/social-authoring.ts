@@ -1,14 +1,26 @@
-﻿import { browserAccountProviderForUrl, facebookMessagesUrl, facebookMessengerThreadId } from "../../execution/browser-account-session.js";
-import { facebookPageKey, facebookPost, isFacebookPostDestination } from "../../execution/facebook-page.js";
+import { browserAccountProviderForUrl, facebookMessagesUrl, facebookMessengerThreadId } from "../../execution/browser-account-session.js";
+import { facebookPost, isSameFacebookPost } from "../../execution/facebook-page.js";
 import type { BrowserAuthoringQuestion, BrowserAuthoringSource } from "./browser-authoring.js";
 import { socialSearchReference } from "./social-ticket.js";
 
 const messenger = /^(?:message via (?:facebook )?messenger|(?:customer )?sends? (?:a )?(?:test )?message (?:via|on|through|in) (?:facebook )?messenger)$/i;
-const comment = /^(?:customer )?(?:leaves?|posts?|writes?) (?:a )?(?:test )?comment on (?:the )?(?:.+ )?facebook (?:page(?: post)?|post)$/i;
+const comment = /^(?:customer )?(?:leaves?|posts?|writes?|sends?) (?:a )?(?:test )?(?:comment|message) on (?:a |the )?(?:(?:.+ )?facebook )?(?:page(?: post)?|post)$/i;
 const ticketResult = /^ticket is automatically created with correct requester\/(?:facebook profile|social handle), correct (?:source\/channel|channel\/source), and unique ticket id$/i;
 const navigation = /^(?:go to|navigate to|open|visit) (?:the )?(.+)$/i;
 
-export const defaultFacebookComment = "Hello, this is an automated QA test comment. Please disregard.";
+export function facebookTestMessage(reference?: string) {
+  return reference ? "test " + reference : "test";
+}
+
+export const facebookPostQuestion: BrowserAuthoringQuestion = {
+  field: "URL",
+  prompt: "Paste the direct Facebook post permalink. Open the post’s timestamp and copy the URL from the address bar.",
+  sharedKey: "facebook post permalink",
+};
+
+export function isRequesterId(value: string | undefined): boolean {
+  return Boolean(value && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)));
+}
 
 export function zendeskOrigin(value: string) {
   const match = value.match(/^(?:https:\/\/)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.zendesk\.com)?\/?$/i);
@@ -58,15 +70,17 @@ function resolveTicketCheck(source: BrowserAuthoringSource, fields: Map<string, 
   if (!reference || (message && !message.includes(reference))) {
     questions.push({ field: "Zendesk search", prompt: "Enter the Zendesk search URL for the same reference as the original customer message." });
   }
-  const url = reference ? new URL(search).origin + "/api/v2/users/me.json" : "";
-  if (fields.get("url") && fields.get("url") !== url) {
-    questions.push({ field: "URL", prompt: "Set the Zendesk account verification URL to " + (url || "the account used by the search URL") + "." });
+  const url = reference ? new URL(search).origin + "/agent/" : "";
+  const legacyUrl = reference ? new URL(search).origin + "/api/v2/users/me.json" : "";
+  const suppliedUrl = fields.get("url");
+  if (suppliedUrl && suppliedUrl !== url && suppliedUrl !== legacyUrl) {
+    questions.push({ field: "URL", prompt: "Set the Zendesk workspace URL to " + (url || "the account used by the search URL") + "." });
   }
   return {
     testSteps: "1. Navigate to the URL in Test Data\n2. Zendesk social: Find social ticket",
     expectedOutput: "Zendesk social check: " + check,
     testData: withData(source.testData ?? "", { url, platform, "message text": message, "zendesk search": search }),
-    questions, executionChannel: "Browser",
+    questions, executionChannel: "Browser", sessionProvider: "zendesk" as const,
   };
 }
 
@@ -76,7 +90,7 @@ export function resolveSocialAuthoring(source: BrowserAuthoringSource, fields: M
     .replace(/^(?:\d+[.)]\s*)+/, "").replace(/\.$/, "")).filter(Boolean);
   const first = steps[0]?.match(navigation)?.[1];
   const body = first ? steps.slice(1) : steps;
-  const post = comment.test(body[0] ?? "");
+  const post = comment.test(body[0] ?? "") && (/\bfacebook\b/i.test(body[0]!) || /^facebook post$/i.test(source.channel?.trim() ?? ""));
   const send = messenger.test(body[0] ?? "");
   if (source.channel && !/^(?:browser|web(?: browser| ui)?|ui|facebook(?: post| message| messenger)?|messenger)$/i.test(source.channel.trim())) return undefined;
   if (!post && !send) return resolveTicketCheck(source, fields, steps);
@@ -84,28 +98,25 @@ export function resolveSocialAuthoring(source: BrowserAuthoringSource, fields: M
   const ticket = ticketResult.test(expected) || /^(?:a |one )?(?:new )?zendesk ticket is (?:automatically )?created$/i.test(expected);
   const validate = body.length === 2 && /^agent validates zendesk ticket creation$/i.test(body[1]!);
   if (body.length !== 1 && !validate) return undefined;
-  if (first && !/^(?:url in test data|(?:.+ )?facebook page|(?:facebook )?messenger|https:\/\/\S+)$/i.test(first)) return undefined;
+  if (first && !/^(?:url in test data|(?:.+ )?facebook (?:page|post)|(?:facebook )?messenger|https:\/\/\S+)$/i.test(first)) return undefined;
   if (first && /^https:/i.test(first) && browserAccountProviderForUrl(first) !== "facebook") return undefined;
 
   if (!ticket && !validate && !post) return undefined;
   const questions: BrowserAuthoringQuestion[] = [];
   const platform = post ? "Facebook Post" : "Facebook Messenger";
-  const valid = (value: string) => post ? isFacebookPostDestination(value) : Boolean(facebookMessengerThreadId(value));
+  const valid = (value: string) => post ? Boolean(facebookPost(value)) : Boolean(facebookMessengerThreadId(value));
   const supplied = fields.get("url") || fields.get("customerurl") || "";
   const destination = first && valid(first) ? first : supplied;
-  const pageKey = post && first ? facebookPageKey(first) : undefined;
-  const samePage = pageKey && pageKey === (facebookPageKey(supplied) ?? facebookPost(supplied)?.owner);
-  if (first && valid(first) && supplied && !samePage && facebookMessagesUrl(supplied) !== facebookMessagesUrl(first)) {
+  const matches = first && (post ? isSameFacebookPost(first, supplied) : facebookMessagesUrl(supplied) === facebookMessagesUrl(first));
+  if (first && valid(first) && supplied && !matches) {
     questions.push({ field: "URL", prompt: "The destination in Test Steps differs from Test Data. Make both URLs match before running." });
   } else if (!valid(destination)) {
-    questions.push({ field: "URL", prompt: post
-      ? "Enter the Facebook test page URL. The worker will select a post and generate a test comment."
-      : "Which Messenger conversation should receive the message? Enter the direct thread URL.",
-      ...(post ? { sharedKey: "facebook test page" } : {}) });
+    questions.push(post ? facebookPostQuestion : {
+      field: "URL", prompt: "Which Messenger conversation should receive the message? Enter the direct thread URL.",
+    });
   }
   const explicitMessage = fields.get("messagetext");
-  const message = explicitMessage || (post ? defaultFacebookComment : "");
-  if (!message) questions.push({ field: "Message text", prompt: "What exact message should the customer send?" });
+  const message = explicitMessage || facebookTestMessage();
 
   if (!ticket) {
     questions.push({ field: "Expected text", prompt: "Specify the exact expected result for this Facebook interaction, including any Zendesk checks." });
@@ -121,7 +132,7 @@ export function resolveSocialAuthoring(source: BrowserAuthoringSource, fields: M
   let outgoing = message;
   if (suppliedSearch) {
     const reference = socialSearchReference(suppliedSearch);
-    if (reference && post && !explicitMessage) outgoing = message + " Reference " + reference + ".";
+    if (reference && !explicitMessage) outgoing = facebookTestMessage(reference);
     if (!reference || (outgoing && !outgoing.includes(reference)) || (account && !suppliedSearch.startsWith(origin + "/"))) {
       questions.push({ field: "Zendesk search", prompt: "Enter the Zendesk ticket search URL for the exact unique reference in the message." });
     }
@@ -129,11 +140,15 @@ export function resolveSocialAuthoring(source: BrowserAuthoringSource, fields: M
     questions.push({ field: "Zendesk URL", prompt: "Which Zendesk test account should receive the ticket? Enter its URL or subdomain." });
   } else {
     const reference = message.match(/[a-zA-Z0-9-]*\{\{QA_RUN_ID\}\}/)?.[0] ?? (post ? "FBPOST{{QA_RUN_ID}}" : "FBMSG{{QA_RUN_ID}}");
-    if (message && !message.includes(reference)) outgoing = message + " Reference " + reference + ".";
+    if (!message.includes(reference)) {
+      outgoing = explicitMessage ? message + " Reference " + reference + "." : facebookTestMessage(reference);
+    }
     search = origin + "/api/v2/search.json?query=type%3Aticket%20comment%3A%22" + reference + "%22";
   }
   const checks = ["New ticket = 1"];
-  if (ticketResult.test(expected)) checks.push("Requester = Test customer", "Channel = " + platform);
+  if (ticketResult.test(expected)) {
+    checks.push("Requester = Test customer", "Channel = " + platform);
+  }
   return {
     testSteps: "1. Navigate to the URL in Test Data\n2. Zendesk social: " + (post ? "Post Facebook comment" : "Send Messenger message"),
     expectedOutput: checks.map(check => "Zendesk social check: " + check).join("\n"),

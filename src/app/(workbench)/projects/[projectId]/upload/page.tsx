@@ -16,7 +16,7 @@ export default async function ProjectUploadPage({
   params: Promise<{ projectId: string }>;
   searchParams: Promise<{ edit?: string }>;
 }) {
-  await requireUser();
+  const { user } = await requireUser();
   const { projectId } = await params;
   if (!isValidUuid(projectId)) notFound();
 
@@ -34,7 +34,8 @@ export default async function ProjectUploadPage({
   return (
     <PageContainer className="space-y-4 pt-3">
       <QaCaseLibrary
-        key={projectId}
+        key={user.id + ":" + projectId}
+        userId={user.id}
         projectId={projectId}
         cases={loaded.data.cases}
         canEdit={loaded.data.canEdit}

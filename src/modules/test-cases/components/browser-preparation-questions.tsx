@@ -9,7 +9,10 @@ import { Progress } from "@/shared/components/ui/progress";
 import { qaRequest, type CasePreparation, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
 import { ticketCheckPrecondition } from "../../../../apps/worker/src/conversion/utils/zendesk-ticket-check";
 import { socialPlan } from "../../../../apps/worker/src/qa/social-setup";
+import { facebookPost } from "../../../../apps/worker/src/execution/facebook-page";
+import { facebookPostQuestion } from "../../../../apps/worker/src/conversion/utils/social-authoring";
 import { savedBrowserAuthoringDestination, writeBrowserAuthoringAnswer, type BrowserAuthoringQuestion } from "../../../../apps/worker/src/conversion/utils/browser-authoring";
+import { partitionSelectionForExecution } from "../services/case-editor-state";
 
 export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWithoutReview, preparation, endpoint, onClose, onPrepare, onEdit, onRunReady, onSharedSetup, zendeskSite, environmentId }: {
   zendeskSite?: string | undefined;
@@ -26,14 +29,26 @@ export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWitho
   onRunReady?: ((confirmedIds: string[]) => void) | undefined;
   onSharedSetup?: (() => void) | undefined;
 }) {
-  const [confirmed, setConfirmed] = useState<Array<{ id: string; ready: boolean }>>([]);
+  const [confirmed, setConfirmed] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [busy, setBusy] = useState(false);
-  const key = reviewIds[confirmed.length];
-  const item = cases.find(candidate => candidate.id === key);
+  const remaining = reviewIds.filter(id => !confirmed.has(id));
+  const item = cases.find(candidate => candidate.id === remaining[0]);
   const result = item ? preparation[item.id] : undefined;
-  const done = confirmed.length === reviewIds.length;
-  const reviewedReady = confirmed.filter(entry => entry.ready).map(entry => entry.id);
+  const done = remaining.length === 0;
+  const runnable = new Set(partitionSelectionForExecution(cases, preparation).runnable.map(candidate => candidate.id));
+  const canConfirm = (id: string) => runnable.has(id) && preparation[id]?.status === "READY"
+    && !preparation[id]?.browserQuestions?.length;
+  const readyToConfirm = remaining.filter(canConfirm);
+  const reviewedReady = reviewIds.filter(id => confirmed.get(id) && canConfirm(id));
   const readyIds = [...readyWithoutReview, ...reviewedReady];
+
+  function confirmAll() {
+    setConfirmed(previous => {
+      const next = new Map(previous);
+      for (const id of readyToConfirm) next.set(id, true);
+      return next;
+    });
+  }
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next && !busy) onClose(); }}>
@@ -42,10 +57,10 @@ export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWitho
         className="grid-cols-1 [overflow-wrap:anywhere] [&_button]:h-auto [&_button]:max-w-full [&_button]:whitespace-normal"
       >
         <DialogHeader className="pr-7">
-          <DialogTitle>{done ? "Case review complete" : `Review case ${confirmed.length + 1} of ${reviewIds.length}`}</DialogTitle>
+          <DialogTitle>{done ? "Case review complete" : `Review case ${confirmed.size + 1} of ${reviewIds.length}`}</DialogTitle>
           <DialogDescription aria-live="polite">
             {done
-              ? `${readyIds.length} ready to run. ${confirmed.length - reviewedReady.length} left out of execution.`
+              ? `${readyIds.length} ready to run. ${confirmed.size - reviewedReady.length} left out of execution.`
               : item ? `${item.case_key} · ${item.content.title}` : "Loading this test case from the library."}
           </DialogDescription>
         </DialogHeader>
@@ -66,7 +81,9 @@ export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWitho
             setBusy={setBusy}
             onPrepare={onPrepare}
             onEdit={onEdit}
-            onConfirm={ready => setConfirmed(previous => [...previous, { id: item.id, ready }])}
+            onConfirm={ready => setConfirmed(previous => new Map(previous).set(item.id, ready))}
+            onConfirmAll={readyToConfirm.length > 1 && canConfirm(item.id) ? confirmAll : undefined}
+            readyCount={readyToConfirm.length}
             onClose={onClose}
           />
         )}
@@ -83,7 +100,7 @@ export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWitho
   );
 }
 
-function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepare, onEdit, onConfirm, onClose, zendeskSite, environmentId }: {
+function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepare, onEdit, onConfirm, onConfirmAll, readyCount, onClose, zendeskSite, environmentId }: {
   zendeskSite?: string | undefined;
   environmentId?: string | undefined;
   item: LibraryCase;
@@ -95,6 +112,8 @@ function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepar
   onPrepare: (id: string, signal?: AbortSignal) => Promise<CasePreparation>;
   onEdit?: ((item: LibraryCase) => void) | undefined;
   onConfirm: (ready: boolean) => void;
+  onConfirmAll?: (() => void) | undefined;
+  readyCount: number;
   onClose: () => void;
 }) {
   const [answers, setAnswers] = useState<Partial<Record<BrowserAuthoringQuestion["field"], string>>>({});
@@ -105,7 +124,7 @@ function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepar
   const [error, setError] = useState("");
   const result = preparation?.version === item.current_version ? preparation : undefined;
   const prompts = result?.browserQuestions ?? [];
-  const useConnectedSite = zendeskSite && prompts.some(q => q.sharedKey === "facebook test page");
+  const useConnectedSite = zendeskSite && prompts.some(q => q.sharedKey === facebookPostQuestion.sharedKey);
   const questions = useConnectedSite ? prompts.filter(q => q.field !== "Zendesk URL") : prompts;
   const reasons = result?.reasons.filter(reason => !prompts.some(question => question.prompt === reason)) ?? [];
   const hasAnswers = questions.some(question => answers[question.field]?.trim());
@@ -122,12 +141,15 @@ function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepar
         for (const question of questions) {
           const answer = answers[question.field]?.trim();
           if (!answer) continue;
+          if (question.sharedKey === facebookPostQuestion.sharedKey && !facebookPost(answer)) {
+            throw new Error(facebookPostQuestion.prompt);
+          }
           testData = writeBrowserAuthoringAnswer(testData, question.field, answer);
           if (!expected.trim() && question.field === "Expected text") expected = `The text ${JSON.stringify(answer)} is visible`;
           if (!expected.trim() && question.field === "Expected reply") expected = "The chatbot replies.";
         }
         if (prompts.some(q => q.field === "Zendesk URL") && !answers["Zendesk URL"]?.trim() && zendeskSite
-          && questions.some(q => q.field === "Ticket reference" || q.sharedKey === "facebook test page")) {
+          && questions.some(q => q.field === "Ticket reference" || q.sharedKey === facebookPostQuestion.sharedKey)) {
           testData = writeBrowserAuthoringAnswer(testData, "Zendesk URL", zendeskSite);
         }
         const completeTicketSetup = item.content.draft && item.content.sourceFile && !item.content.precondition.trim()
@@ -226,7 +248,7 @@ function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepar
               className="min-w-0"
               type={question.field === "URL" ? "url" : question.field === "Recipient" ? "email" : "text"}
               value={selected ? "" : answer}
-              placeholder={question.field === "Ticket reference" ? "Ticket ID" : question.sharedKey === "facebook test page" ? "https://www.facebook.com/profile.php?id=..." : undefined}
+              placeholder={question.field === "Ticket reference" ? "Ticket ID" : question.sharedKey === facebookPostQuestion.sharedKey ? "https://www.facebook.com/…/posts/…" : undefined}
               maxLength={1500}
               disabled={busy || !onEdit}
               onChange={event => {
@@ -274,9 +296,14 @@ function CaseSetup({ item, cases, preparation, endpoint, busy, setBusy, onPrepar
         ) : (
           <>
             {onEdit && hasAnswers && <Button type="button" disabled={busy} onClick={() => void check(true)}>Save answers and check</Button>}
-            <Button type="button" variant={hasAnswers ? "outline" : "default"} disabled={busy || hasAnswers} onClick={() => onConfirm(ready)}>
+            <Button type="button" variant={hasAnswers || onConfirmAll ? "outline" : "default"} disabled={busy || hasAnswers} onClick={() => onConfirm(ready)}>
               {ready ? "Confirm and continue" : "Leave out and continue"}
             </Button>
+            {onConfirmAll && (
+              <Button type="button" disabled={busy || hasAnswers} onClick={onConfirmAll}>
+                Confirm all ready cases ({readyCount})
+              </Button>
+            )}
           </>
         )}
       </DialogFooter>

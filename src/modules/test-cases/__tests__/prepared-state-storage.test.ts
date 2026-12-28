@@ -5,6 +5,7 @@ import {
   filterPreparedForActiveCases,
   mergeStoredPreparedCases,
   readStoredPreparedCases,
+  restoreTabPreparations,
   summarizePreparedVerificationSources,
   type StorageLike,
 } from "../services/prepared-state-storage.ts";
@@ -28,25 +29,53 @@ describe("prepared-state-storage", () => {
     clearPreparedSnapshotCacheForTests();
   });
 
+  const scope = { userId: "user-a", projectId: "proj-1", environmentId: "env-a" };
+
+  it("carries forward only current cases from the importing tab", () => {
+    const tab = createMemoryStorage();
+    const browser = createMemoryStorage();
+    const key = "qa_prepared_cases_v1:proj-1:env-a";
+    tab.setItem(key, JSON.stringify({
+      savedAt: Date.now(),
+      items: {
+        current: { id: "current", version: 1, status: "NEEDS_CLARIFICATION", reasons: ["Missing URL"] },
+        stale: { id: "stale", version: 1, status: "READY", reasons: [] },
+      },
+    }));
+    restoreTabPreparations(scope, [
+      { id: "current", current_version: 1, retired: false },
+      { id: "stale", current_version: 2, retired: false },
+    ], tab, browser);
+    clearPreparedSnapshotCacheForTests();
+    const restored = readStoredPreparedCases(scope, browser);
+    assert.equal(restored.current?.status, "NEEDS_CLARIFICATION");
+    assert.equal(restored.stale, undefined);
+    assert.equal(tab.getItem(key), null);
+  });
+
   it("persists prepared cases scoped by project and environment and prunes stale versions", () => {
     const storage = createMemoryStorage();
-    const now = 1_700_000_000_000;
     const entries: CasePreparation[] = [
       { id: "case-1", version: 2, status: "READY", reasons: [], verificationSource: "deterministic" },
       { id: "case-2", version: 1, status: "READY", reasons: [], verificationSource: "cached" },
-      { id: "case-3", version: 1, status: "NEEDS_CLARIFICATION", reasons: ["Missing URL"], verificationSource: "ai" },
+      { id: "case-3", version: 1, status: "NEEDS_CLARIFICATION", reasons: ["Missing URL"], verificationSource: "ai",
+        browserQuestions: [{ field: "URL", prompt: "Where should the test run?" }], actions: ["Generated action"] },
     ];
 
-    mergeStoredPreparedCases("proj-1", "env-a", entries, { storage, nowMs: now });
+    mergeStoredPreparedCases(scope, entries, { storage });
 
-    // Environment isolation
-    assert.deepEqual(readStoredPreparedCases("proj-1", "env-b", storage, now), {});
+    assert.deepEqual(readStoredPreparedCases({ ...scope, environmentId: "env-b" }, storage), {});
+    assert.deepEqual(readStoredPreparedCases({ ...scope, userId: "user-b" }, storage), {});
+    assert.deepEqual(readStoredPreparedCases({ ...scope, projectId: "proj-2" }, storage), {});
 
-    // Simulates page reload (cache cleared, read back from sessionStorage)
+    // A fresh tab has no in-memory preparation details.
     clearPreparedSnapshotCacheForTests();
-    const restored = readStoredPreparedCases("proj-1", "env-a", storage, now + 5_000);
+    const restored = readStoredPreparedCases(scope, storage);
     assert.equal(Object.keys(restored).length, 3);
     assert.equal(restored["case-2"]?.verificationSource, "cached");
+    assert.equal(restored["case-3"]?.status, "NEEDS_CLARIFICATION");
+    assert.deepEqual(restored["case-3"]?.browserQuestions, entries[2]?.browserQuestions);
+    assert.equal(restored["case-3"]?.actions, undefined);
 
     // Version bump invalidates stale entry while keeping valid ones
     const activeValid = filterPreparedForActiveCases(restored, [
@@ -60,29 +89,23 @@ describe("prepared-state-storage", () => {
     assert.deepEqual(summary, { deterministic: 1, ai: 1, cached: 1 });
   });
 
-  it("respects onlyIfNewerVersion and expires entries past TTL", () => {
+  it("preserves a reviewed version when automatic import preparation finishes late", () => {
     const storage = createMemoryStorage();
-    const t0 = 1_700_000_000_000;
 
     mergeStoredPreparedCases(
-      "proj-2",
-      "",
+      scope,
       [{ id: "case-a", version: 3, status: "READY", reasons: [], verificationSource: "ai" }],
-      { storage, nowMs: t0 },
+      { storage },
     );
 
     // Older or same version should not overwrite when onlyIfNewerVersion is true
     mergeStoredPreparedCases(
-      "proj-2",
-      "",
+      scope,
       [{ id: "case-a", version: 3, status: "NEEDS_CLARIFICATION", reasons: ["older"], verificationSource: "deterministic" }],
-      { storage, nowMs: t0 + 1000, onlyIfNewerVersion: true },
+      { storage, onlyIfNewerVersion: true },
     );
-    assert.equal(readStoredPreparedCases("proj-2", "", storage, t0 + 1000)["case-a"]?.status, "READY");
-
-    // Expires after 12 hours
+    mergeStoredPreparedCases(scope, [{ id: "case-a", version: 2, status: "INVALID", reasons: [] }], { storage });
     clearPreparedSnapshotCacheForTests();
-    const expired = readStoredPreparedCases("proj-2", "", storage, t0 + 13 * 60 * 60 * 1000);
-    assert.deepEqual(expired, {});
+    assert.equal(readStoredPreparedCases(scope, storage)["case-a"]?.status, "READY");
   });
 });

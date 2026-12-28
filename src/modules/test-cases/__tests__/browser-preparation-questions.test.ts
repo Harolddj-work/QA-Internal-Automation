@@ -312,7 +312,8 @@ test("a plain send instruction chooses Facebook Messenger for a direct conversat
     testSteps: "1. Send a test message on Facebook Messenger.", expectedOutput: "The sent message is visible.",
     testData: "", classification: "READY_FOR_PLANNING" as const,
   };
-  assert.deepEqual(resolveBrowserAuthoring(source).questions.map(q => q.field), ["URL", "Message text"]);
+  assert.deepEqual(resolveBrowserAuthoring(source).questions.map(q => q.field), ["URL"]);
+  assert.equal(resolveBrowserAuthoring(source).testData, "Message text: test");
   assert.deepEqual(resolveBrowserAuthoring({ ...source, channel: "Web Browser", testSteps: "Send a test DM." }).questions.map(q => q.field), ["URL", "Message text"]);
   const inbox = { ...source, testData: "URL: https://www.facebook.com/messages/\nMessage text: Hello, this is a test." };
   assert.deepEqual(resolveBrowserAuthoring(inbox).questions.map(q => q.field), ["URL"]);
@@ -385,7 +386,7 @@ test("Prepare and Run derive the same social ticket workflow from the original E
   const item = { id: "1", current_version: 1, case_key: imported.key, retired: false, content: imported.content };
   const prepare = () => prepareLibraryCases([item], undefined, undefined, { deterministicOnly: true });
   const [missing] = await prepare();
-  assert.deepEqual(missing?.browserQuestions?.map(q => q.field), ["URL", "Message text", "Zendesk URL"]);
+  assert.deepEqual(missing?.browserQuestions?.map(q => q.field), ["URL", "Zendesk URL"]);
   const environmentId = "11111111-1111-1111-1111-111111111111";
   const check = { ...item, id: "2", case_key: "FBM-02", content: {
     ...item.content, steps: "1. Agent opens ticket.\n2. Agent checks left panel fields.",

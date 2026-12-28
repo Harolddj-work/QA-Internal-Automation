@@ -1,11 +1,12 @@
 import { isExplicitLoginUrl, isZendeskHost, isZendeskStaffUrl } from "../../execution/oauth.js";
 import { browserAccountProviders, type BrowserAccountProvider, browserAccountProviderForUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl } from "../../execution/browser-account-session.js";
 import { resolveZendeskTicketCheck } from "./zendesk-ticket-check.js";
-import { resolveSocialAuthoring, zendeskOrigin } from "./social-authoring.js";
+import { facebookPostQuestion, facebookTestMessage, isRequesterId, resolveSocialAuthoring, zendeskOrigin } from "./social-authoring.js";
+import { facebookPost } from "../../execution/facebook-page.js";
 import { socialSearchReference } from "./social-ticket.js";
 
 export interface BrowserAuthoringQuestion {
-  field: "Ticket reference" | "Ticket source case" | "Ticket ID" | "Agent ID" | "Transfer agent ID" | "Offer event" | "Skills field ID" | "View ID" | "SLA policy" | "SLA minutes" | "Priority" | "Field values" | "Escalation form" | "Submit control" | "Public composer" | "Public reply" | "Macro" | "Rating control" | "Feedback" | "Feedback control" | "Rating submit" | "Session event" | "CSAT event" | "Automation ID" | `Field ${number}` | "URL" | "Platform" | "Zendesk URL" | "Zendesk search" | "Message text" | "Ticket subject" | "Expected text" | "Expected reply" | "Recipient" | "Email subject" | "Email body";
+  field: "Requester ID" | "Ticket reference" | "Ticket source case" | "Ticket ID" | "Agent ID" | "Transfer agent ID" | "Offer event" | "Skills field ID" | "View ID" | "SLA policy" | "SLA minutes" | "Priority" | "Field values" | "Escalation form" | "Submit control" | "Public composer" | "Public reply" | "Macro" | "Rating control" | "Feedback" | "Feedback control" | "Rating submit" | "Session event" | "CSAT event" | "Automation ID" | `Field ${number}` | "URL" | "Platform" | "Zendesk URL" | "Zendesk search" | "Message text" | "Ticket subject" | "Expected text" | "Expected reply" | "Recipient" | "Email subject" | "Email body";
   prompt: string;
   sharedKey?: string;
 }
@@ -89,6 +90,7 @@ export function isBrowserAuthoringUrl(value: string): boolean {
 
 export function writeBrowserAuthoringAnswer(data: string, field: BrowserAuthoringQuestion["field"], answer: string): string {
   let value = answer.trim();
+  if (field === "Requester ID" && !isRequesterId(value)) throw new Error("Enter a numeric Zendesk requester ID.");
   if (!value || /[\r\n]/.test(value) || value.length > 1500) throw new Error(`Enter one value for ${field}.`);
   if ((field.endsWith(" ID") || field === "SLA minutes") && !/^[1-9]\d*$/.test(value)) throw new Error("Enter a positive number for " + field + ".");
   if (field === "Field values") {
@@ -126,6 +128,7 @@ export function savedBrowserAuthoringDestination(source: BrowserAuthoringSource)
   if (!url || !isBrowserAuthoringUrl(url)) return undefined;
   const withoutUrl = (source.testData ?? "").split(/\r?\n/).filter(line => !/^\s*url\s*:/i.test(line)).join("\n");
   const key = resolveBrowserAuthoring({ ...source, testData: withoutUrl }).questions.find(question => question.field === "URL")?.sharedKey;
+  if (key === facebookPostQuestion.sharedKey && !facebookPost(url)) return undefined;
   return key ? { key, url } : undefined;
 }
 
@@ -254,6 +257,13 @@ function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: S
       }
     };
     const changes = operation && !["Send Messenger message", "Post Facebook comment", "Find social ticket"].includes(operation);
+    if (operation === "Post Facebook comment" && !facebookPost(values.get("url") ?? "")) {
+      questions.push(facebookPostQuestion);
+    }
+    if ((operation === "Post Facebook comment" || operation === "Send Messenger message") && !values.get("messagetext")) {
+      const reference = socialSearchReference(values.get("zendesksearch") ?? "");
+      if (reference) result.testData = writeBrowserAuthoringAnswer(source.testData ?? "", "Message text", facebookTestMessage(reference));
+    }
     if (changes || values.get("dedicatedticket") === "yes") {
       requireField("Ticket ID", "Which dedicated sandbox ticket should this case use?");
       if (values.get("messagetext")?.includes("{{QA_RUN_ID}}")) {
@@ -335,6 +345,11 @@ function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: S
     : undefined;
   const hasDmStep = steps.some(isDmStep);
   const socialDm = hasDmStep && Boolean(dmProvider);
+  if (socialDm && dmProvider === "facebook" && !values.get("messagetext")) {
+    const message = facebookTestMessage();
+    values.set("messagetext", message);
+    result.testData = writeBrowserAuthoringAnswer(source.testData ?? "", "Message text", message);
+  }
   const unassignedDm = !dmProvider && hasDmStep && /\b(?:dm|direct message)\b/i.test(originalSteps) && !urlProvider;
   if (channel && !browserChannel.test(channel) && !(socialDm && /^(?:instagram(?: direct message)?|facebook(?: messenger| message| direct message)?|messenger)$/i.test(channel))) return result;
   if (unassignedDm) {
@@ -462,6 +477,6 @@ function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: S
     expectedOutput,
     questions,
     executionChannel: socialDm ? "Web Browser" : source.channel,
-    testData: source.testData,
+    testData: result.testData,
   };
 }

@@ -80,7 +80,7 @@ export function socialLink(item: InstructionCase, items: readonly InstructionCas
   if (matches.length === 1) return matches[0]!.testCaseId;
 }
 
-export function bindSocialTicket(item: InstructionCase, source: SocialAction, id: number): InstructionCase | undefined {
+export function bindSocialTicket(item: InstructionCase, source: SocialAction, id: number, requesterName?: string): InstructionCase | undefined {
   const check = item.actions.find(action => action.type === "socialTicket");
   if (!check || check.operation !== "Find social ticket" || !Number.isSafeInteger(id) || id < 1
     || (source.operation !== "Send Messenger message" && source.operation !== "Post Facebook comment")
@@ -89,7 +89,14 @@ export function bindSocialTicket(item: InstructionCase, source: SocialAction, id
     || source.message !== check.message || source.searchUrl !== check.searchUrl || source.data.platform !== check.data.platform
     || !item.assertions.every(a => a.type === "socialCheck" && ["Brand", "Form", "Requester", "Group", "Channel", "View", "Skills", "Assignment", "SLA"].includes(a.check))) return;
   return { ...item, actions: item.actions.map(action => action === check
-    ? { ...check, data: { ...check.data, "ticket id": String(id) } } : action) };
+    ? {
+      ...check,
+      data: {
+        ...check.data,
+        "ticket id": String(id),
+        ...(!check.data["requester name"] && requesterName?.trim() ? { "requester name": requesterName.trim() } : {}),
+      },
+    } : action) };
 }
 
 /**

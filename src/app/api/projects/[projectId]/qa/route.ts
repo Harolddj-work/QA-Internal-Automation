@@ -30,7 +30,10 @@ import { applySocialSetup } from "../../../../../../apps/worker/src/qa/social-se
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
 import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
-import { validateZendeskAccountSession } from "@/modules/workbooks/services/zendesk-account-session";
+import {
+  getZendeskAccountSessionStatus,
+  validateZendeskAccountSession,
+} from "@/modules/workbooks/services/zendesk-account-session";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 import { browserAccountForAuthoringSource, resolveBrowserAuthoring } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
@@ -319,23 +322,26 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             return problem("The selected environment does not reuse a saved Zendesk browser session. For Zendesk staff pages, clear the environment selection to use Zendesk Account Sign-In, or configure Browser login with explicit login steps. For API checks, configure Zendesk OAuth in the environment.");
           }
           const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
-          const [statuses, accountValidation] = await Promise.all([
+          const [statuses, savedAccount, accountValidation] = await Promise.all([
             Promise.all(Array.from(required, async provider => ({
               provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
             }))),
-!environment && (preparing ? needsStaffSession : zendesk.requiresZendeskAccountLogin)
-              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain })
+            // Preparation only needs a saved session for the site. Run checks verify it live.
+            preparing && needsStaffSession && !environment
+              ? getZendeskAccountSessionStatus(auth.user.id)
+              : null,
+            !preparing && !environment && zendesk.requiresZendeskAccountLogin
+              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
               : null,
           ]);
-          const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
-          const account = accountValidation?.session ?? null;
+          const account = savedAccount?.signedIn ? savedAccount : accountValidation?.session ?? null;
           const hasZendeskAccount = Boolean(
-            accountValidation
-            && (accountValidation.outcome === "valid"
-              || accountValidation.outcome === "unavailable"
-              || accountValidation.outcome === "permission_denied")
-            && account
-            && (!accountSite || account.subdomain === accountSite),
+            account
+            && (!accountSite || account.subdomain === accountSite)
+            && (preparing
+              || accountValidation?.outcome === "valid"
+              || accountValidation?.outcome === "unavailable"
+              || accountValidation?.outcome === "permission_denied"),
           );
           const missing = statuses.filter(status => !status.signedIn).map(status => status.provider);
           if (!preparing) {
@@ -351,6 +357,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           }
           if (body.checkAccounts === true && (missing.length || (needsStaffSession && !hasZendeskAccount))) {
             return Response.json({
+              ...(needsStaffSession ? { zendeskAccount: account } : {}),
               signIn: { providers: missing, zendeskSite: needsStaffSession && !hasZendeskAccount ? accountSite : null },
             }, { headers: privateHeaders });
           }
