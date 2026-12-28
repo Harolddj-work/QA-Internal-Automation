@@ -1,3 +1,10 @@
+import { bindComparisons, createDependencyRun, type DependencyScope } from "./dependency-run.ts";
+import { normalizeIdentityAlias, resolveAuthorizedIdentityState, type IdentitySessionDescriptor } from "../qa/identities.ts";
+import { isMutatingMode } from "../qa/mutations.ts";
+import { executeObserverVisibilityCheck } from "./identity-run.ts";
+import { runAsyncVerification, type AsyncAdapterRegistry } from "./async-verification-runner.ts";
+import { evaluateBrowserContentHybrid } from "../qa/browser-semantic.ts";
+import { assertUniqueCaseIds } from "../pipeline/workbook-integrity.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { capturePage, captureWithScreenshotRetry, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
@@ -14,7 +21,7 @@ import type { Browser, BrowserContext, Page, Request } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
-import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, captureBoundedSemanticText, extractSafeBrowserValue, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
@@ -126,6 +133,7 @@ export interface RunnerOptions {
     assertionTimeout: number;
     headless: boolean;
     storageState?: string;
+    identityStates?: Readonly<Record<string, IdentitySessionDescriptor | string | undefined>>;
     browserAccountStorageStates?: Partial<Record<BrowserAccountProvider, string>>;
     captureText: boolean;
     allowRepeat: boolean;
@@ -141,6 +149,8 @@ export interface RunnerOptions {
     interactionDirectory?: string;
     twoFactorTimeoutMs?: number;
     retryDelayMs?: number;
+    dependencyScope?: DependencyScope;
+    asyncAdapters?: AsyncAdapterRegistry | undefined;
     caseValidation?: ReadonlyMap<string, QaCaseContent>;
     semantic?: SemanticEvaluator;
     intentAlignmentEvaluator?: IntentAlignmentEvaluator | undefined;
@@ -177,12 +187,24 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         ? parseNluCaptureSourcesFromEnv(env.QA_NLU_CAPTURE_SOURCES)
         : undefined;
     const targetMetadata = resolveTargetMetadata(env);
+    let identityStates: Record<string, IdentitySessionDescriptor | string> | undefined;
+    if (env.QA_IDENTITY_STORAGE_STATES?.trim()) {
+        try {
+            const parsed = JSON.parse(env.QA_IDENTITY_STORAGE_STATES) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                identityStates = parsed as Record<string, IdentitySessionDescriptor | string>;
+            }
+        } catch {
+            throw new Error("QA_IDENTITY_STORAGE_STATES must be valid JSON.");
+        }
+    }
     return {
         origins,
         timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000),
         assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000),
         headless: env.QA_HEADLESS !== "false",
         ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}),
+        ...(identityStates ? { identityStates } : {}),
         browserAccountStorageStates: Object.fromEntries(browserAccountProviderIds.map(provider => [provider, env[browserAccountStateVariable(provider)]])),
         captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
@@ -374,10 +396,24 @@ export async function executeAttempt(
     const origins = validation?.conversation ? options.conversationOrigins ?? options.origins : options.origins;
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
+    const explicitPrimaryIdentity = validation?.identity?.primary;
+    const primaryIdentityAlias = normalizeIdentityAlias(explicitPrimaryIdentity);
+    const primaryIdentityResolution = explicitPrimaryIdentity || usesZendeskAccountSession
+        ? resolveAuthorizedIdentityState({
+            requestedAlias: explicitPrimaryIdentity,
+            expectedDomain: validation?.identity?.domain ?? null,
+            expectedProjectId: options.dependencyScope?.projectId ?? null,
+            expectedEnvironmentId: options.dependencyScope?.environmentId ?? null,
+            identityStates: options.identityStates,
+            defaultStorageState: options.storageState,
+        })
+        : null;
     // Prevent double login: direct API cases prefer an active Zendesk Account browser
     // session when available, or seamlessly fall back to a connected OAuth token without
     // forcing a second login. When both exist, use one cleanly to avoid header conflicts.
-    const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const effectiveStorageState = primaryIdentityResolution?.ok
+        ? primaryIdentityResolution.storageStatePath
+        : (usesZendeskAccountSession ? options.storageState : undefined);
     const browserAccountProvider = browserAccountProviderForCase(item.actions);
     const browserAccountStorageState = browserAccountProvider ? options.browserAccountStorageStates?.[browserAccountProvider] : undefined;
     const effectiveOAuthToken = isDirectApiCase
@@ -562,6 +598,15 @@ export async function executeAttempt(
         return { context: nextContext, page: nextPage };
     };
     try {
+        if (explicitPrimaryIdentity && primaryIdentityResolution && !primaryIdentityResolution.ok) {
+            result.runtime.authFailure = true;
+            result.runtime.authProvider = "zendesk_account";
+            result.runtime.authIdentity = primaryIdentityResolution.alias;
+            throw new ZendeskAccountSessionExpiredError(primaryIdentityResolution.reason);
+        }
+        if (explicitPrimaryIdentity) {
+            result.runtime.authIdentity = primaryIdentityAlias;
+        }
         if (ticketNavigation && !effectiveStorageState) throw new MissingZendeskAccountSessionError();
         if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) throw new MissingZendeskAccountSessionError();
         if (usesZendeskAccountSession || isDirectApiCase || ticketNavigation) {
@@ -579,6 +624,9 @@ export async function executeAttempt(
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
+            if (isMutatingMode(validation?.mutation?.mode) && action.type !== "navigate" && action.type !== "waitFor") {
+                result.runtime.mutationAttempted = true;
+            }
             try {
                 options.signal?.throwIfAborted();
                 if (action.type === "sendEmail") {
@@ -642,6 +690,20 @@ export async function executeAttempt(
                     openedSubmittedTicket = true;
                     agentTicket = { url: ticketUrl, subject: submittedSubject };
                     result.actions.push({ index, status: "PASS", detail: `Opened the submitted Zendesk ticket #${submittedTicket.id} in Agent Workspace.` });
+                    continue;
+                }
+                if (action.type === "extract") {
+                    const extracted = await extractSafeBrowserValue(page, action, options.timeout);
+                    const bucket = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
+                        ? result.runtime.extractedValues
+                        : {}) as Record<string, string>;
+                    bucket[action.outputName] = extracted;
+                    result.runtime.extractedValues = bucket;
+                    result.actions.push({
+                        index,
+                        status: "PASS",
+                        detail: `Action ${index + 1} (extract) captured "${action.outputName}".`,
+                    });
                     continue;
                 }
                 if (isExplicitTwoFactorAction(action)) {
@@ -748,6 +810,7 @@ export async function executeAttempt(
                 )) {
                     result.runtime.authFailure = true;
                     result.runtime.authProvider = "zendesk_account";
+                    result.runtime.authIdentity = primaryIdentityAlias;
                     throw new ZendeskAccountSessionExpiredError();
                 }
                 if (browserAccountProvider && browserAccountStorageState && (
@@ -852,6 +915,7 @@ export async function executeAttempt(
                     const authError = new ZendeskAccountSessionExpiredError();
                     result.runtime.authFailure = true;
                     result.runtime.authProvider = "zendesk_account";
+                    result.runtime.authIdentity = primaryIdentityAlias;
                     logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${authError.message}`, index);
                     result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${authError.message}` });
                     throw authError;
@@ -1104,6 +1168,139 @@ export async function executeAttempt(
                 throw error;
             }
         }
+        if (!result.assertions.some(a => a.status === "FAIL") && validation?.asyncVerification) {
+            const asyncCfg = validation.asyncVerification;
+            const extractedMap = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
+                ? result.runtime.extractedValues
+                : {}) as Record<string, string>;
+            const correlationId = (asyncCfg.correlationInput && extractedMap[asyncCfg.correlationInput])
+                ?? (typeof result.runtime.submittedTicketId === "number" ? String(result.runtime.submittedTicketId) : null)
+                ?? (typeof result.runtime.fixtureId === "string" ? result.runtime.fixtureId : null)
+                ?? asyncCfg.correlationInput
+                ?? null;
+            const asyncOutcome = await runAsyncVerification({
+                config: asyncCfg,
+                registry: options.asyncAdapters,
+                projectId: options.dependencyScope?.projectId ?? "default",
+                environmentId: options.dependencyScope?.environmentId ?? null,
+                runId: options.dependencyScope?.runId ?? "run",
+                correlationId,
+                sensitiveValues,
+                signal: options.signal,
+            });
+            result.runtime.asyncVerification = asyncOutcome.evidence;
+            if (asyncOutcome.observedValue !== null) {
+                result.runtime.asyncObservedState = asyncOutcome.observedValue;
+                if (asyncCfg.publishOutputAs) {
+                    const bucket = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
+                        ? result.runtime.extractedValues
+                        : {}) as Record<string, string>;
+                    bucket[asyncCfg.publishOutputAs] = asyncOutcome.observedValue;
+                    result.runtime.extractedValues = bucket;
+                }
+            }
+            if (asyncOutcome.authFailure) {
+                result.runtime.authFailure = true;
+                result.runtime.authProvider = "zendesk_account";
+                throw new ZendeskAccountSessionExpiredError(asyncOutcome.evidence.detail);
+            }
+            const asyncIdx = result.assertions.length;
+            result.assertions.push({
+                index: asyncIdx,
+                status: asyncOutcome.reviewRequired ? "ERROR" : asyncOutcome.passed ? "PASS" : "FAIL",
+                detail: `Async verification (${asyncCfg.source}/${asyncCfg.target}): ${asyncOutcome.evidence.detail}`,
+                evidence: asyncOutcome.evidence.detail,
+            });
+            if (asyncOutcome.reviewRequired) {
+                result.runtime.reviewRequired = true;
+                result.errors.push(asyncOutcome.evidence.detail);
+                return result;
+            }
+        }
+        if (!result.assertions.some(a => a.status === "FAIL") && page && validation?.semanticEvaluation?.enabled) {
+            const semCfg = validation.semanticEvaluation;
+            const capturedText = await captureBoundedSemanticText(page, semCfg.locator, semCfg.maxCaptureChars, options.assertionTimeout);
+            const semEvidence = await evaluateBrowserContentHybrid({
+                config: semCfg,
+                capturedText,
+                semanticEvaluator: options.semantic,
+                sensitiveValues,
+            });
+            result.runtime.semanticEvaluation = semEvidence;
+            const semIdx = result.assertions.length;
+            const semStatus = semEvidence.reviewRequired ? "ERROR" : semEvidence.verdict === "PASS" ? "PASS" : "FAIL";
+            result.assertions.push({
+                index: semIdx,
+                status: semStatus,
+                detail: `Semantic evaluation (${semCfg.method}): ${semEvidence.reason}`,
+                evidence: semEvidence.reason,
+                validation: {
+                    method: semCfg.method === "hybrid" ? "semantic" : semCfg.method,
+                    expected: semEvidence.expected,
+                    observed: semEvidence.observed,
+                    explanation: semEvidence.reason,
+                    ...(semEvidence.score !== undefined ? { score: semEvidence.score } : {}),
+                    ...(semEvidence.thresholdBand ? { thresholdBand: semEvidence.thresholdBand } : {}),
+                    ...(semEvidence.appliedThresholds ? { appliedThresholds: semEvidence.appliedThresholds } : {}),
+                    ...(semEvidence.modelVersion ? { modelVersion: semEvidence.modelVersion } : {}),
+                },
+            });
+            if (semEvidence.reviewRequired) {
+                result.runtime.reviewRequired = true;
+                if (semEvidence.needsReview) result.runtime.needsReview = true;
+                result.errors.push(semEvidence.reason);
+                return result;
+            }
+        }
+        if (!result.assertions.some(a => a.status === "FAIL") && validation?.identity?.observerCheck && validation?.identity?.observer) {
+            const observerAlias = normalizeIdentityAlias(validation.identity.observer);
+            const observerResolution = resolveAuthorizedIdentityState({
+                requestedAlias: validation.identity.observer,
+                expectedDomain: validation.identity.domain ?? null,
+                expectedProjectId: options.dependencyScope?.projectId ?? null,
+                expectedEnvironmentId: options.dependencyScope?.environmentId ?? null,
+                identityStates: options.identityStates,
+            });
+            if (!observerResolution.ok) {
+                result.runtime.authFailure = true;
+                result.runtime.authProvider = "zendesk_account";
+                result.runtime.authIdentity = observerResolution.alias;
+                throw new ZendeskAccountSessionExpiredError(observerResolution.reason);
+            }
+            if (!browser) {
+                throw new Error("Chromium is required for observer visibility verification.");
+            }
+            const observerOutcome = await executeObserverVisibilityCheck({
+                browser,
+                observerAlias,
+                storageStatePath: observerResolution.storageStatePath,
+                check: validation.identity.observerCheck,
+                origins,
+                timeout: options.assertionTimeout,
+                signal: options.signal,
+            });
+            result.runtime.observerVerification = {
+                observerAlias,
+                classification: observerOutcome.classification,
+                passed: observerOutcome.passed,
+            };
+            if (observerOutcome.authFailure) {
+                result.runtime.authFailure = true;
+                result.runtime.authProvider = "zendesk_account";
+                result.runtime.authIdentity = observerAlias;
+                throw new ZendeskAccountSessionExpiredError(observerOutcome.detail);
+            }
+            const observerIdx = result.assertions.length;
+            result.assertions.push({
+                index: observerIdx,
+                status: observerOutcome.passed ? "PASS" : "FAIL",
+                detail: `Observer (${observerAlias}): ${observerOutcome.detail}`,
+                evidence: observerOutcome.detail,
+            });
+            if (!observerOutcome.passed) {
+                logCollector.push("error", "runner", `Observer (${observerAlias}): ${observerOutcome.detail}`, observerIdx);
+            }
+        }
         result.status = result.assertions.some(a => a.status === "FAIL") ? "FAIL" : "PASS";
         if (result.status === "FAIL") {
             result.failureReason = extractAttemptFailureReason(result);
@@ -1218,9 +1415,15 @@ export async function executeAttempt(
     return result;
 }
 export async function runBrowserCases(items: readonly InstructionCase[], options: RunnerOptions, progress: (message: string) => void = () => { }): Promise<CaseResult[]> {
+    assertUniqueCaseIds(items);
+    const runToken = generateQaRunId();
+    const dependencies = options.caseValidation && items.some(item => options.caseValidation?.get(item.testCaseId)?.dependencies !== undefined)
+        ? createDependencyRun(items, options.caseValidation, options.dependencyScope, runToken, options.origins, options.signal)
+        : undefined;
     const results: CaseResult[] = [];
     const blockedLoginGroups = new Set<string>();
     let invalidZendeskSession = false;
+    const invalidIdentities = new Set<string>();
     const producers = new Map<string, InstructionCase | null>();
     for (const item of items) {
         if (ticketSubjectFill(item) && !submittedTicketNavigation(item)) {
@@ -1282,8 +1485,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     options.signal?.addEventListener("abort", closeBrowserOnAbort, { once: true });
     try {
         options.signal?.throwIfAborted();
-        const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation);
-        const runToken = generateQaRunId();
+        const orderedItems = dependencies?.ordered ?? orderCasesBySubmissionDependency(items, options.caseValidation);
         const referencedSubmissionIds = new Set<string>();
         for (const candidate of orderedItems) {
             const dep = parseSubmissionCaseDependency(
@@ -1349,12 +1551,28 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 return target;
             };
             try {
+                const inputs = dependencies?.resolve(item);
+                if (inputs && "error" in inputs) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", inputs.error, evidenceContext));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
                 }
-                if (invalidZendeskSession && requiresZendeskAccountSession(item)) {
+                const requiredIdentityAliases = [
+                    ...(caseContent?.identity?.primary ? [normalizeIdentityAlias(caseContent.identity.primary)] : []),
+                    ...(caseContent?.identity?.observer ? [normalizeIdentityAlias(caseContent.identity.observer)] : []),
+                ];
+                const blockedIdentity = requiredIdentityAliases.find((alias) => invalidIdentities.has(alias));
+                if (blockedIdentity) {
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `Authentication Required: Authorized identity "${blockedIdentity}" failed authentication earlier in this run. Reconnect "${blockedIdentity}" in Connections.`, evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
+                if (invalidZendeskSession && !caseContent?.identity?.primary && requiresZendeskAccountSession(item)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", new ZendeskAccountSessionExpiredError().message, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
@@ -1403,6 +1621,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     }
                     initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
+                if (inputs) runnableItem = bindComparisons(runnableItem, inputs.values);
                 const requiresBrowser = needsBrowserPage(runnableItem, options);
                 if (requiresBrowser && !(await ensureBrowser())) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
@@ -1460,7 +1679,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         retryCount: n - 1,
                     });
                     const result = await executeAttempt(activeBrowser, runnableItem, n, options, progress, {
-                        trackTicket: isReferencedSubmission,
+                        trackTicket: isReferencedSubmission || dependencies?.needsTicket(item) === true,
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                         semanticCache: caseSemanticCache,
@@ -1499,8 +1718,14 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const summary = summarize(item, attempts, evidenceContext);
                 if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
-                if (attempts.some(attempt => attempt.runtime.authFailure === true && attempt.runtime.authProvider === "zendesk_account")) {
-                    invalidZendeskSession = true;
+                for (const attempt of attempts) {
+                    if (attempt.runtime.authFailure === true && attempt.runtime.authProvider === "zendesk_account") {
+                        const failedAlias = typeof attempt.runtime.authIdentity === "string" && attempt.runtime.authIdentity.trim()
+                            ? normalizeIdentityAlias(attempt.runtime.authIdentity)
+                            : "default";
+                        invalidIdentities.add(failedAlias);
+                        if (failedAlias === "default") invalidZendeskSession = true;
+                    }
                 }
                 if (options.screenshotDirectory) {
                     await retainScreenshots(options.screenshotDirectory, summary);
@@ -1523,6 +1748,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     });
                 }
                 await attachApiValidation(summary, capturedTicket);
+                dependencies?.commit(item, summary, capturedTicket);
                 results.push(summary);
                 markCaseCompleted(item.testCaseId);
                 const completionStatus = summary.passedAfterRetry
@@ -1586,6 +1812,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         }
     }
     finally {
+        dependencies?.clear();
         options.signal?.removeEventListener("abort", closeBrowserOnAbort);
         if (closingBrowser) await closingBrowser;
         else if (browser)

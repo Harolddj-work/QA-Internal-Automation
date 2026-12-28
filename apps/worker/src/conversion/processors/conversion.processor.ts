@@ -1,3 +1,4 @@
+import { assertUniqueCaseIds } from "../../pipeline/workbook-integrity.ts";
 import { PipelineInputSchema, InstructionCaseSchema } from "../schemas/instruction.schema.js";
 import { normalizePlannerOutput, planTestCase, planTestCaseWithMeta, PlannerOutputError } from "../ai/planner.ts";
 import { validatePlan } from "../validators/instruction.validator.js";
@@ -46,19 +47,14 @@ function isLocatorContextStepCovered(step: string, actions: Array<Record<string,
 }
 
 function assertUniqueSourceIdentity(input: PipelineInput): void {
-  const testCaseIds = new Set<string>();
+  assertUniqueCaseIds(input.cases);
   const sourceRows = new Set<string>();
   for (const item of input.cases) {
     const sheet = item.sourceSheet.trim().toLocaleLowerCase();
-    const idKey = `${sheet}::${item.testCaseId.trim().toLocaleLowerCase()}`;
     const rowKey = `${sheet}::${item.sourceRow}`;
-    if (testCaseIds.has(idKey)) {
-      throw new Error(`Duplicate testCaseId '${item.testCaseId}' in worksheet '${item.sourceSheet}'. Section 4 traceability would be ambiguous.`);
-    }
     if (sourceRows.has(rowKey)) {
       throw new Error(`Duplicate source row '${item.sourceRow}' in worksheet '${item.sourceSheet}'. Section 4 traceability would be ambiguous.`);
     }
-    testCaseIds.add(idKey);
     sourceRows.add(rowKey);
   }
 }

@@ -617,6 +617,11 @@ export interface ApiValidationResult {
 }
 
 export interface QaCaseContent {
+    dependencies?: import("./dependencies.ts").DependencyConfig;
+    identity?: import("./identities.ts").CaseIdentityConfig;
+    mutation?: import("./mutations.ts").CaseMutationConfig;
+    asyncVerification?: import("./async-verification.ts").CaseAsyncVerificationConfig;
+    semanticEvaluation?: import("./browser-semantic-schema.ts").CaseSemanticEvaluationConfig;
     title: string;
     precondition: string;
     testData: string;

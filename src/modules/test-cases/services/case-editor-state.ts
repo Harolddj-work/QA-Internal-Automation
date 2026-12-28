@@ -1,3 +1,4 @@
+import { caseKey, planDependencies } from "../../../../apps/worker/src/qa/dependencies.ts";
 import {
   conversationBranchEndTarget,
   maxConversationTurns,
@@ -842,6 +843,25 @@ function selectPrimaryRequirement(
     ?? requirements.find((req) => req.requiredEvidence === true)
     ?? requirements[0]
   );
+}
+
+// The selection UI also lists cases awaiting preparation. Dispatch is stricter.
+export function preparedBulkSelection(
+  cases: readonly LibraryCase[],
+  prepared: Record<string, CasePreparation>,
+  allowedIds: readonly string[],
+) {
+  const allowed = new Set(allowedIds);
+  const candidates = partitionSelectionForExecution(cases, prepared).runnable
+    .filter(item => allowed.has(item.id) && lookupPreparationForCase(item, prepared)?.status === "READY");
+  const errors = candidates.some(item => item.content.dependencies !== undefined)
+    ? planDependencies(candidates.map(item => ({
+        key: item.case_key, version: item.current_version, config: item.content.dependencies,
+      }))).errors
+    : new Map<string, string>();
+  const selected = candidates.filter(item => !errors.has(caseKey(item.case_key))).map(item => item.id);
+  const included = new Set(selected);
+  return { selected, errors, excluded: cases.filter(item => !included.has(item.id)) };
 }
 
 export function partitionSelectionForExecution(

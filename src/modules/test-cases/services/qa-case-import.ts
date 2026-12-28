@@ -1,3 +1,5 @@
+import { executableWorksheets, assertUniqueCaseIds, WorkbookIntegrityError, type CaseLocation } from "../../../../apps/worker/src/pipeline/workbook-integrity.ts";
+import { parseOptionalWorkbookMetadata, WorkbookMetadataError } from "../../../../apps/worker/src/pipeline/workbook-metadata.ts";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   extractWorksheetCases,
@@ -20,8 +22,6 @@ import {
   processParsedWorksheet,
   WorkbookImportError,
 } from "../../workbooks/services/workbook-parser.ts";
-
-const EXCLUDED_SHEET_NAMES = new Set(["faqs", "terms registry"]);
 
 export interface PreparedImportCase {
   key: string;
@@ -183,9 +183,8 @@ function buildSeparatedCaseKey(baseKey: string, suffix: string, counter?: number
 }
 
 /**
- * Ensures uploading a different Excel workbook (or multiple worksheets sharing
- * the same Test Case IDs) never overwrites or collides with cases belonging to
- * another Excel file or manually created cases.
+ * Within-batch duplicates are rejected before matching existing project cases.
+ * Cross-file conflicts remain separate from same-file version updates.
  *
  * Re-uploading the SAME Excel filename & worksheet preserves the original key so
  * matching cases cleanly version in place.
@@ -206,6 +205,11 @@ export function resolveExcelImportConflicts(
   otherFilesDetected: string[];
   conversationConflicts: ConversationImportConflict[];
 } {
+  assertUniqueCaseIds(imported.map((entry, index) => ({
+    testCaseId: entry.key,
+    sourceSheet: entry.content.sourceSheet ?? "Import",
+    sourceRow: index + 1,
+  })));
   const normalizedIncoming = incomingFileName.trim().toLowerCase();
   const fileStem = cleanFileStem(incomingFileName);
 
@@ -293,6 +297,21 @@ export function resolveExcelImportConflicts(
       ? { ...entry.content, apiValidation: preservedApiValidation }
       : entry.content;
 
+    if (isSameFileMatch && existing?.content.dependencies && !nextContent.dependencies) {
+      nextContent = { ...nextContent, dependencies: existing.content.dependencies };
+    }
+    if (isSameFileMatch && existing?.content.identity && !nextContent.identity) {
+      nextContent = { ...nextContent, identity: existing.content.identity };
+    }
+    if (isSameFileMatch && existing?.content.mutation && !nextContent.mutation) {
+      nextContent = { ...nextContent, mutation: existing.content.mutation };
+    }
+    if (isSameFileMatch && existing?.content.asyncVerification && !nextContent.asyncVerification) {
+      nextContent = { ...nextContent, asyncVerification: existing.content.asyncVerification };
+    }
+    if (isSameFileMatch && existing?.content.semanticEvaluation && !nextContent.semanticEvaluation) {
+      nextContent = { ...nextContent, semanticEvaluation: existing.content.semanticEvaluation };
+    }
     if (isSameFileMatch && existing?.content.conversation) {
       const existingConversation = existing.content.conversation;
       const hasStructured = hasStructuredConversationMetadata(existingConversation);
@@ -445,11 +464,11 @@ export function prepareCaseWorkbook(
     ? parsed.sheetNames.filter(
         (name) => name.trim().toLowerCase() === requestedSheet.toLowerCase(),
       )
-    : parsed.sheetNames.filter(
-        (name) => !EXCLUDED_SHEET_NAMES.has(name.trim().toLowerCase()),
-      );
+    : parsed.sheetNames;
 
-  return targetSheets.flatMap((sheetName) => {
+  if (requestedSheet && !targetSheets.length) throw new RequestedWorksheetNotFoundError(requestedSheet, fileName);
+  const locations: CaseLocation[] = [];
+  const cases = targetSheets.flatMap((sheetName) => {
     const sheet = processParsedWorksheet(parsed, { sheetName, caseRowsOnly: true });
     const canGenerateIdentity = !sheet.isDefectTrackerLike && Boolean(sheet.mapping.steps && sheet.mapping.expectedResult);
     const rows = sheet.records.filter((row) => canGenerateIdentity || (row.testCaseId && row.title)).map((row) => {
@@ -477,13 +496,17 @@ export function prepareCaseWorkbook(
         actorRole,
       };
     });
-    return prepareWorksheetCases(rows, sheetName, options?.extractCredentials);
+    const entries = prepareWorksheetCases(rows, sheetName, options?.extractCredentials);
+    entries.forEach((entry, i) => locations.push({ testCaseId: entry.key, sourceSheet: sheetName, sourceRow: rows[i]!.rowNumber }));
+    return entries;
   });
+  assertUniqueCaseIds(locations);
+  return cases;
 }
 
 class RequestedWorksheetNotFoundError extends Error {
   constructor(sheetName: string, fileName: string) {
-    super(`Worksheet "${sheetName}" was not found in ${fileName}.`);
+    super(`Worksheet "${sheetName}" was not found in the sheets eligible for import from ${fileName}.`);
     this.name = "RequestedWorksheetNotFoundError";
   }
 }
@@ -497,9 +520,7 @@ function prepareCaseWorkbookFallback(
   availableSheetsHint: string[] = [],
 ): PreparedWorkbookImport {
   const parsed = parseWorkbookBuffer(bytes, fileName, fileSize);
-  const sheetJsAvailable = parsed.sheetNames.filter(
-    (name) => !EXCLUDED_SHEET_NAMES.has(name.trim().toLowerCase()),
-  );
+  const sheetJsAvailable = parsed.sheetNames;
   if (
     requestedSheet
     && !parsed.sheetNames.some((name) => name.trim().toLowerCase() === requestedSheet.toLowerCase())
@@ -552,6 +573,7 @@ export async function prepareCaseWorkbookFromExcel(
       : null;
 
   let availableSheets: string[] = [];
+  const locations: CaseLocation[] = [];
   const imported: PreparedImportCase[] = [];
   const sheetsProcessed: string[] = [];
   let excelJsFailure: unknown = null;
@@ -559,17 +581,11 @@ export async function prepareCaseWorkbookFromExcel(
   try {
     const workbook = await loadWorkbook(buffer);
 
-    availableSheets = workbook.worksheets
-      .map((sheet) => sheet.name)
-      .filter((name) => !EXCLUDED_SHEET_NAMES.has(name.trim().toLowerCase()));
-
+    const eligible = executableWorksheets(workbook);
+    availableSheets = eligible.map(sheet => sheet.name);
     const targetWorksheets = requestedSheet
-      ? workbook.worksheets.filter(
-          (sheet) => sheet.name.trim().toLowerCase() === requestedSheet.toLowerCase(),
-        )
-      : workbook.worksheets.filter(
-          (sheet) => !EXCLUDED_SHEET_NAMES.has(sheet.name.trim().toLowerCase()),
-        );
+      ? eligible.filter(sheet => sheet.name.trim().toLowerCase() === requestedSheet.toLowerCase())
+      : eligible;
 
     if (requestedSheet && targetWorksheets.length === 0) {
       throw new RequestedWorksheetNotFoundError(requestedSheet, fileName);
@@ -582,7 +598,7 @@ export async function prepareCaseWorkbookFromExcel(
       if (!rows.length) continue;
       sheetsProcessed.push(worksheet.name);
 
-      imported.push(...prepareWorksheetCases(rows.map(row => ({
+      const entries = prepareWorksheetCases(rows.map(row => ({
         key: row.testCaseId,
         rowNumber: row.sourceRow,
         title: row.testScenario ?? "",
@@ -594,10 +610,40 @@ export async function prepareCaseWorkbookFromExcel(
         sourceSheet: worksheet.name,
         channel: row.channel,
         actorRole: row.actorRole,
-      })), worksheet.name, extractCredentials));
+      })), worksheet.name, extractCredentials);
+      entries.forEach((entry, i) => locations.push({ testCaseId: entry.key, sourceSheet: worksheet.name, sourceRow: rows[i]!.sourceRow }));
+      imported.push(...entries);
+    }
+
+    if (imported.length > 0) {
+      const metadata = parseOptionalWorkbookMetadata(
+        workbook,
+        imported.map((entry) => ({ key: entry.key, version: 1 })),
+      );
+      if (metadata.errors.length > 0) {
+        throw new WorkbookMetadataError(metadata.errors[0]!);
+      }
+      if (metadata.present && metadata.byCaseKey.size > 0) {
+        for (const entry of imported) {
+          const meta = metadata.byCaseKey.get(entry.key.trim().toLowerCase());
+          if (!meta) continue;
+          entry.content = {
+            ...entry.content,
+            ...(meta.dependencies ? { dependencies: meta.dependencies } : {}),
+            ...(meta.identity ? { identity: meta.identity } : {}),
+            ...(meta.mutation ? { mutation: meta.mutation } : {}),
+            ...(meta.asyncVerification ? { asyncVerification: meta.asyncVerification } : {}),
+            ...(meta.semanticEvaluation ? { semanticEvaluation: meta.semanticEvaluation } : {}),
+          };
+        }
+      }
     }
   } catch (error) {
-    if (error instanceof RequestedWorksheetNotFoundError) {
+    if (
+      error instanceof WorkbookIntegrityError
+      || error instanceof WorkbookMetadataError
+      || error instanceof RequestedWorksheetNotFoundError
+    ) {
       throw error;
     }
     excelJsFailure = error;
@@ -607,7 +653,7 @@ export async function prepareCaseWorkbookFromExcel(
     );
   }
 
-  if (imported.length === 0) {
+  if (excelJsFailure || imported.length === 0) {
     try {
       return prepareCaseWorkbookFallback(
         bytes,
@@ -621,7 +667,7 @@ export async function prepareCaseWorkbookFromExcel(
         availableSheets,
       );
     } catch (fallbackError) {
-      if (fallbackError instanceof RequestedWorksheetNotFoundError) {
+      if (fallbackError instanceof WorkbookIntegrityError || fallbackError instanceof RequestedWorksheetNotFoundError) {
         throw fallbackError;
       }
       if (fallbackError instanceof WorkbookImportError) {
@@ -640,6 +686,7 @@ export async function prepareCaseWorkbookFromExcel(
     }
   }
 
+  assertUniqueCaseIds(locations);
   return {
     cases: imported,
     availableSheets,

@@ -19,6 +19,7 @@ import {
 
 export interface ZendeskAccountSessionSummary {
   signedIn: true;
+  identityKey?: string;
   subdomain: string;
   accountName: string | null;
   accountEmail: string | null;
@@ -56,6 +57,7 @@ export interface MaterializedZendeskStorageState {
 interface StoredEncryptedZendeskSession {
   version: 1;
   userId: string;
+  identityKey?: string;
   sessionRevision?: string;
   subdomain: string;
   accountName: string | null;
@@ -129,8 +131,23 @@ async function withUserSessionLock<T>(userId: string, fn: () => Promise<T>): Pro
   }
 }
 
-function sessionFilePath(userId: string): string {
-  const hash = createHash("sha256").update(userId).digest("hex");
+function normalizeIdentityKey(identityKey?: string | null): string {
+  const trimmed = identityKey?.trim().toLowerCase();
+  if (!trimmed || trimmed === "default") return "default";
+  if (!/^[a-z][a-z0-9_-]{0,47}$/.test(trimmed)) {
+    throw new Error("Invalid identity alias.");
+  }
+  return trimmed;
+}
+
+function cacheKeyFor(userId: string, identityKey?: string | null): string {
+  const normalized = normalizeIdentityKey(identityKey);
+  return normalized === "default" ? userId : `${userId}::${normalized}`;
+}
+
+function sessionFilePath(userId: string, identityKey?: string | null): string {
+  const key = cacheKeyFor(userId, identityKey);
+  const hash = createHash("sha256").update(key).digest("hex");
   return path.join(SESSION_DIR, `${hash}.json`);
 }
 
@@ -150,6 +167,7 @@ function toSummary(record: StoredEncryptedZendeskSession): ZendeskAccountSession
     ?? (lastVerifiedAt ? "verified" : "saved");
   return {
     signedIn: true,
+    ...(record.identityKey && record.identityKey !== "default" ? { identityKey: record.identityKey } : {}),
     subdomain: record.subdomain,
     accountName: record.accountName,
     accountEmail: record.accountEmail,
@@ -163,37 +181,43 @@ function toSummary(record: StoredEncryptedZendeskSession): ZendeskAccountSession
 
 async function readStoredSession(
   userId: string,
+  identityKey?: string | null,
 ): Promise<StoredEncryptedZendeskSession | null> {
+  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const cKey = cacheKeyFor(userId, normalizedIdentity);
   const cache = getCache();
-  const cached = cache.get(userId);
+  const cached = cache.get(cKey);
   if (cached) {
     if (Date.parse(cached.expiresAt) > Date.now()) {
       return cached;
     }
-    cache.delete(userId);
+    cache.delete(cKey);
   }
 
   try {
-    const raw = await readFile(sessionFilePath(userId), "utf8");
+    const raw = await readFile(sessionFilePath(userId, normalizedIdentity), "utf8");
     const parsed = JSON.parse(raw) as Partial<StoredEncryptedZendeskSession>;
+    const storedIdentity = normalizeIdentityKey(parsed.identityKey);
     if (
       parsed.version !== 1
       || parsed.userId !== userId
+      || storedIdentity !== normalizedIdentity
       || typeof parsed.subdomain !== "string"
       || typeof parsed.storageStateEncrypted !== "string"
       || typeof parsed.expiresAt !== "string"
       || Date.parse(parsed.expiresAt) <= Date.now()
     ) {
-      await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
+      await rm(sessionFilePath(userId, normalizedIdentity), { force: true }).catch(() => undefined);
       return null;
     }
     const valid: StoredEncryptedZendeskSession = {
       ...(parsed as StoredEncryptedZendeskSession),
+      identityKey: normalizedIdentity,
       sessionRevision: parsed.sessionRevision || parsed.signedInAt || "legacy",
       lastVerifiedAt: parsed.lastVerifiedAt ?? null,
       verificationState: parsed.verificationState ?? "saved",
     };
-    cache.set(userId, valid);
+    cache.set(cKey, valid);
     return valid;
   } catch {
     return null;
@@ -204,42 +228,56 @@ async function writeStoredSessionAtomically(
   record: StoredEncryptedZendeskSession,
 ): Promise<void> {
   await mkdir(SESSION_DIR, { recursive: true, mode: 0o700 });
-  const target = sessionFilePath(record.userId);
+  const normalizedIdentity = normalizeIdentityKey(record.identityKey);
+  const target = sessionFilePath(record.userId, normalizedIdentity);
   const tmpTarget = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tmpTarget, JSON.stringify(record), {
+  const normalizedRecord: StoredEncryptedZendeskSession = {
+    ...record,
+    identityKey: normalizedIdentity,
+  };
+  await writeFile(tmpTarget, JSON.stringify(normalizedRecord), {
     encoding: "utf8",
     mode: 0o600,
   });
   await rename(tmpTarget, target);
-  getCache().set(record.userId, record);
+  getCache().set(cacheKeyFor(record.userId, normalizedIdentity), normalizedRecord);
 }
 
 export async function getZendeskAccountSessionStatus(
   userId: string,
+  identityKey?: string | null,
 ): Promise<ZendeskAccountSessionStatus> {
-  const stored = await readStoredSession(userId);
+  const stored = await readStoredSession(userId, identityKey);
   if (!stored) return { signedIn: false, verificationState: "disconnected" };
   return toSummary(stored);
 }
 
-export async function clearZendeskAccountSession(userId: string): Promise<void> {
-  await withUserSessionLock(userId, async () => {
-    getCache().delete(userId);
-    await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
+export async function clearZendeskAccountSession(
+  userId: string,
+  identityKey?: string | null,
+): Promise<void> {
+  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const lockKey = cacheKeyFor(userId, normalizedIdentity);
+  await withUserSessionLock(lockKey, async () => {
+    getCache().delete(lockKey);
+    await rm(sessionFilePath(userId, normalizedIdentity), { force: true }).catch(() => undefined);
   });
 }
 
 export async function clearZendeskAccountSessionIfMatching(
   userId: string,
   expectedRevision: string,
+  identityKey?: string | null,
 ): Promise<boolean> {
-  return withUserSessionLock(userId, async () => {
-    const current = await readStoredSession(userId);
+  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const lockKey = cacheKeyFor(userId, normalizedIdentity);
+  return withUserSessionLock(lockKey, async () => {
+    const current = await readStoredSession(userId, normalizedIdentity);
     if (!current || current.sessionRevision !== expectedRevision) {
       return false;
     }
-    getCache().delete(userId);
-    await rm(sessionFilePath(userId), { force: true }).catch(() => undefined);
+    getCache().delete(lockKey);
+    await rm(sessionFilePath(userId, normalizedIdentity), { force: true }).catch(() => undefined);
     return true;
   });
 }
@@ -256,9 +294,11 @@ export async function validateZendeskAccountSession(
     expectedSubdomain?: string | null;
     forceRefresh?: boolean;
     fetchFn?: typeof fetch;
+    identityKey?: string | null;
   },
 ): Promise<ZendeskSessionValidationResponse> {
-  const stored = await readStoredSession(userId);
+  const normalizedIdentity = normalizeIdentityKey(options?.identityKey);
+  const stored = await readStoredSession(userId, normalizedIdentity);
   if (!stored) {
     return {
       outcome: "disconnected",
@@ -298,7 +338,7 @@ export async function validateZendeskAccountSession(
   try {
     plaintextState = decryptOAuthSecret(stored.storageStateEncrypted);
   } catch {
-    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "");
+    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "", normalizedIdentity);
     return {
       outcome: "invalid",
       session: null,
@@ -315,8 +355,8 @@ export async function validateZendeskAccountSession(
   });
 
   if (probe.outcome === "valid") {
-    const updated = await withUserSessionLock(userId, async () => {
-      const current = await readStoredSession(userId);
+    const updated = await withUserSessionLock(cacheKeyFor(userId, normalizedIdentity), async () => {
+      const current = await readStoredSession(userId, normalizedIdentity);
       if (!current || current.sessionRevision !== stored.sessionRevision) {
         return current;
       }
@@ -340,7 +380,7 @@ export async function validateZendeskAccountSession(
   }
 
   if (probe.outcome === "expired" || probe.outcome === "invalid") {
-    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "");
+    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "", normalizedIdentity);
     return {
       outcome: probe.outcome,
       session: null,
@@ -355,8 +395,8 @@ export async function validateZendeskAccountSession(
   // Temporary unavailability (network, 429, 5xx) or HTTP 403 permission denial:
   // preserve the saved session rather than deleting a potentially valid session.
   if (probe.outcome === "unavailable") {
-    await withUserSessionLock(userId, async () => {
-      const current = await readStoredSession(userId);
+    await withUserSessionLock(cacheKeyFor(userId, normalizedIdentity), async () => {
+      const current = await readStoredSession(userId, normalizedIdentity);
       if (!current || current.sessionRevision !== stored.sessionRevision) return;
       await writeStoredSessionAtomically({
         ...current,
@@ -365,7 +405,7 @@ export async function validateZendeskAccountSession(
     });
   }
 
-  const latest = await readStoredSession(userId);
+  const latest = await readStoredSession(userId, normalizedIdentity);
   return {
     outcome: probe.outcome,
     session: latest ? toSummary(latest) : toSummary(stored),
@@ -383,20 +423,23 @@ export async function validateZendeskAccountSession(
 export async function materializeZendeskStorageStateWithMeta(
   userId: string,
   targetDirectory: string,
+  identityKey?: string | null,
 ): Promise<MaterializedZendeskStorageState | null> {
-  const stored = await readStoredSession(userId);
+  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const stored = await readStoredSession(userId, normalizedIdentity);
   if (!stored) return null;
 
   let plaintextState: string;
   try {
     plaintextState = decryptOAuthSecret(stored.storageStateEncrypted);
   } catch {
-    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "");
+    await clearZendeskAccountSessionIfMatching(userId, stored.sessionRevision ?? "", normalizedIdentity);
     return null;
   }
 
   await mkdir(targetDirectory, { recursive: true, mode: 0o700 });
-  const statePath = path.join(targetDirectory, "zendesk-storage-state.json");
+  const suffix = normalizedIdentity === "default" ? "" : `-${normalizedIdentity}`;
+  const statePath = path.join(targetDirectory, `zendesk-storage-state${suffix}.json`);
   await writeFile(statePath, plaintextState, { encoding: "utf8", mode: 0o600 });
   return {
     statePath,
@@ -404,6 +447,30 @@ export async function materializeZendeskStorageStateWithMeta(
     sessionRevision: stored.sessionRevision ?? stored.signedInAt,
     accountEmail: stored.accountEmail,
   };
+}
+
+/**
+ * Materializes multiple explicitly requested authorized identity sessions into
+ * isolated `0o600` files inside `targetDirectory`. Missing identities are
+ * omitted (fail-closed in runner) rather than substituting another account.
+ */
+export async function materializeZendeskIdentityStorageStates(
+  userId: string,
+  targetDirectory: string,
+  requestedAliases: Iterable<string>,
+): Promise<Record<string, MaterializedZendeskStorageState>> {
+  const materialized: Record<string, MaterializedZendeskStorageState> = {};
+  const uniqueAliases = new Set<string>();
+  for (const raw of requestedAliases) {
+    uniqueAliases.add(normalizeIdentityKey(raw));
+  }
+  for (const alias of uniqueAliases) {
+    const meta = await materializeZendeskStorageStateWithMeta(userId, targetDirectory, alias);
+    if (meta) {
+      materialized[alias] = meta;
+    }
+  }
+  return materialized;
 }
 
 export async function materializeZendeskStorageStateFile(
@@ -424,7 +491,9 @@ export async function refreshZendeskStorageStateFromFile(
   statePath: string,
   expectedSubdomain: string,
   expectedRevision: string,
+  identityKey?: string | null,
 ): Promise<boolean> {
+  const normalizedIdentity = normalizeIdentityKey(identityKey);
   let refreshedJson: string;
   try {
     refreshedJson = await readFile(statePath, "utf8");
@@ -439,8 +508,8 @@ export async function refreshZendeskStorageStateFromFile(
     return false;
   }
 
-  return withUserSessionLock(userId, async () => {
-    const current = await readStoredSession(userId);
+  return withUserSessionLock(cacheKeyFor(userId, normalizedIdentity), async () => {
+    const current = await readStoredSession(userId, normalizedIdentity);
     // Never restore a disconnected session or overwrite a newer interactive sign-in.
     if (
       !current
@@ -471,10 +540,13 @@ export async function refreshZendeskStorageStateFromFile(
 export async function startInteractiveZendeskBrowserLogin(
   userId: string,
   rawSubdomain: string,
+  identityKey?: string | null,
 ): Promise<
   | { ok: true; session: ZendeskAccountSessionSummary }
   | { ok: false; status: number; error: string }
 > {
+  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const lockKey = cacheKeyFor(userId, normalizedIdentity);
   if (process.env.VERCEL === "1") {
     return {
       ok: false,
@@ -655,6 +727,7 @@ export async function startInteractiveZendeskBrowserLogin(
     const record: StoredEncryptedZendeskSession = {
       version: 1,
       userId,
+      identityKey: normalizedIdentity,
       sessionRevision: randomUUID(),
       subdomain,
       accountName: verifiedUser.name,
@@ -667,7 +740,7 @@ export async function startInteractiveZendeskBrowserLogin(
       storageStateEncrypted: sealed.encrypted,
     };
 
-    await withUserSessionLock(userId, () => writeStoredSessionAtomically(record));
+    await withUserSessionLock(lockKey, () => writeStoredSessionAtomically(record));
 
     return {
       ok: true,

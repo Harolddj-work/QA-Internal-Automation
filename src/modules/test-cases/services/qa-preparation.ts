@@ -1,3 +1,8 @@
+import { planDependencies, caseKey, checkBindings } from "../../../../apps/worker/src/qa/dependencies.ts";
+import { parseIdentityConfig } from "../../../../apps/worker/src/qa/identities.ts";
+import { parseMutationConfig } from "../../../../apps/worker/src/qa/mutations.ts";
+import { parseAsyncVerificationConfig } from "../../../../apps/worker/src/qa/async-verification.ts";
+import { parseSemanticEvaluationConfig } from "../../../../apps/worker/src/qa/browser-semantic.ts";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
@@ -118,6 +123,10 @@ export async function prepareLibraryCases(
   environment?: RunEnvironment,
   options?: PrepareLibraryCasesOptions,
 ): Promise<CasePreparation[]> {
+  const hasDependencies = cases.some(item => item.content.dependencies !== undefined);
+  const graph = hasDependencies ? planDependencies(cases.map(item => ({
+    key: item.case_key, version: item.current_version, config: item.content.dependencies,
+  }))) : null;
   const results = new Map<string, CasePreparation>();
   const rowToCase = new Map<number, LibraryCase>();
   const workerEnv = await loadWorkerEnvDefaults();
@@ -143,6 +152,69 @@ export async function prepareLibraryCases(
   const candidateCases = cases.flatMap((item, index) => {
     const { id, current_version: version } = item;
     let content = item.content;
+    const key = caseKey(item.case_key);
+    const config = graph?.configs.get(key);
+    const problem = graph?.errors.get(key) ?? (content.conversation && checkBindings(config, [], content));
+    if (problem) {
+      results.set(id, { id, version, status: "INVALID", readiness: "invalid", reasons: [problem] });
+      return [];
+    }
+    if (content.identity !== undefined) {
+      try {
+        parseIdentityConfig(content.identity);
+      } catch (error) {
+        results.set(id, {
+          id,
+          version,
+          status: "INVALID",
+          readiness: "invalid",
+          reasons: [error instanceof Error ? error.message : "Invalid identity configuration."],
+        });
+        return [];
+      }
+    }
+    if (content.mutation !== undefined) {
+      try {
+        parseMutationConfig(content.mutation);
+      } catch (error) {
+        results.set(id, {
+          id,
+          version,
+          status: "INVALID",
+          readiness: "invalid",
+          reasons: [error instanceof Error ? error.message : "Invalid mutation configuration."],
+        });
+        return [];
+      }
+    }
+    if (content.asyncVerification !== undefined) {
+      try {
+        parseAsyncVerificationConfig(content.asyncVerification);
+      } catch (error) {
+        results.set(id, {
+          id,
+          version,
+          status: "INVALID",
+          readiness: "invalid",
+          reasons: [error instanceof Error ? error.message : "Invalid async verification configuration."],
+        });
+        return [];
+      }
+    }
+    if (content.semanticEvaluation !== undefined) {
+      try {
+        parseSemanticEvaluationConfig(content.semanticEvaluation);
+      } catch (error) {
+        results.set(id, {
+          id,
+          version,
+          status: "INVALID",
+          readiness: "invalid",
+          reasons: [error instanceof Error ? error.message : "Invalid semantic evaluation configuration."],
+        });
+        return [];
+      }
+    }
     if (environment && !content.skipReason?.trim()) {
       try {
         content = applyProjectEnvironment(content, environment);
@@ -177,8 +249,8 @@ export async function prepareLibraryCases(
       ] });
       return [];
     }
-    if (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
-      || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`)) {
+    if (!content.identity?.observerCheck && (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
+      || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`))) {
       results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
         "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
       ] });
@@ -532,6 +604,11 @@ export async function prepareLibraryCases(
             why.push("The instructions passed review. Save the case as ready before running it.");
           }
         }
+        const bindingIssue = checkBindings(graph?.configs.get(caseKey(item.case_key)), instruction.assertions, item.content);
+        if (status === "READY" && bindingIssue) {
+          status = "INVALID";
+          why.unshift(bindingIssue);
+        }
         const mappedReadiness = mapPreparationStatusToReadiness(status);
         const source = inputsByRow.get(instruction.sourceRow);
         const browserQuestions = source ? resolveBrowserAuthoring(source).questions : [];
@@ -559,6 +636,23 @@ export async function prepareLibraryCases(
         if (previous === undefined) delete process.env[key];
         else process.env[key] = previous;
       }
+    }
+  }
+
+  if (graph) {
+    const byKey = new Map(cases.map(item => [caseKey(item.case_key), item]));
+    for (const key of graph.ordered) {
+      const item = byKey.get(key)!;
+      const current = results.get(item.id);
+      if (current?.status !== "READY") continue;
+      const blocked = graph.configs.get(key)?.requires?.find(ref => {
+        const parent = byKey.get(caseKey(ref.caseKey));
+        return !parent || parent.retired || parent.content.draft || results.get(parent.id)?.status !== "READY";
+      });
+      if (blocked) results.set(item.id, {
+        id: item.id, version: item.current_version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input",
+        reasons: ["Prepare prerequisite " + blocked.caseKey + " successfully in the same selection."],
+      });
     }
   }
 

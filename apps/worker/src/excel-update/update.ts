@@ -1,3 +1,4 @@
+import { assertUniqueCaseIds, executableWorksheets } from "../pipeline/workbook-integrity.ts";
 import { pngDimensions, readScreenshot, type ScreenshotEvidence } from "../execution/screenshots.js";
 import { readWorkbook } from "../pipeline/readWorkbook.js";
 import { collectEvidenceSecrets, redactEvidenceValue } from "../execution/evidence.js";
@@ -5,7 +6,7 @@ import { MAX_RECORDED_ATTEMPTS } from "../execution/attempt-policy.js";
 import ExcelJS from "exceljs";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { cellText, extractWorksheetCases, findHeaderMap, flagWorksheetDuplicates, type HeaderMap } from "../pipeline/normalize.js";
+import { cellText, extractWorksheetCases, findHeaderMap, type HeaderMap } from "../pipeline/normalize.ts";
 import type { NormalizedTestCase } from "../pipeline/types.js";
 import { indexBySource, sourceKey, type CaseResult, type CaseStatus } from "../execution/results.js";
 import { AI_VALIDATION_SHEET_NAME, writeConversationTurnLogSheet, type ConversationTurnLogEntry } from "./conversation-log.ts";
@@ -57,16 +58,13 @@ export async function prepareWorkbook(input: string): Promise<PreparedWorkbook> 
     const workbook = await readWorkbook(await fs.readFile(input));
     const columns = new Map<string, OutputColumns>();
     const cases: NormalizedTestCase[] = [];
-    for (const sheet of workbook.worksheets) {
-        if (["faqs", "terms registry"].includes(norm(sheet.name)))
-            continue;
+    for (const sheet of executableWorksheets(workbook)) {
         const header = findHeaderMap(sheet);
         if (!header)
             continue;
         const rows = extractWorksheetCases(sheet, header);
         if (!rows.length)
             continue;
-        flagWorksheetDuplicates(rows);
         const output = outputColumns(sheet, header);
         columns.set(sheet.name, output);
         for (const row of rows) {
@@ -87,6 +85,7 @@ export async function prepareWorkbook(input: string): Promise<PreparedWorkbook> 
     if (!cases.length)
         throw new Error("No test-case rows found in original workbook.");
     indexBySource(cases);
+    assertUniqueCaseIds(cases);
     return { workbook, cases, columns };
 }
 function safeCellText(s: string): string { return s.length > 32000 ? s.slice(0, 31970) + " … [see execution-results.json]" : s; }

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../conversion/schemas/instruction.schema.js";
 import { parseTestData } from "../conversion/utils/explicit.grammar.js";
-import { processWorkbook } from "../pipeline/processWorkbook.js";
+import { processWorkbook } from "../pipeline/processWorkbook.ts";
 import { applyResults, embedScreenshots, maskWorkbookEvidence, prepareWorkbook, saveWorkbook, workbookEvidenceSecrets, type PreparedWorkbook } from "../excel-update/update.js";
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
 import { MAX_RECORDED_ATTEMPTS, RECORDED_ATTEMPT_NUMBERS } from "../execution/attempt-policy.js";
@@ -211,6 +211,7 @@ export interface WorkflowInput {
     signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
     validation?: {
+        dependencyScope?: import("../execution/dependency-run.ts").DependencyScope;
         caseValidation: ReadonlyMap<string, QaCaseContent>;
         caseSnapshots?: ReadonlyMap<string, EffectiveRunConfigSnapshot> | undefined;
         projectPolicy?: ProjectQaPolicy | undefined;

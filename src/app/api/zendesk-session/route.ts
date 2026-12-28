@@ -18,6 +18,7 @@ export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const shouldVerify = url.searchParams.get("verify") === "1" || url.searchParams.get("verify") === "true";
   const expectedSubdomain = url.searchParams.get("subdomain")?.trim() || null;
+  const identityKey = url.searchParams.get("identityKey")?.trim() || null;
 
   if (shouldVerify) {
     const validation = await validateZendeskAccountSession(auth.user.id, {
@@ -46,7 +47,7 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  const status = await getZendeskAccountSessionStatus(auth.user.id);
+  const status = await getZendeskAccountSessionStatus(auth.user.id, identityKey);
   return Response.json(status, { headers: NO_STORE_HEADERS });
 }
 
@@ -55,13 +56,15 @@ export async function POST(request: Request): Promise<Response> {
   if (!auth.ok) return auth.response;
 
   const body = (await request.json().catch(() => null)) as
-    | { subdomain?: unknown }
+    | { subdomain?: unknown; identityKey?: unknown }
     | null;
   const subdomain = typeof body?.subdomain === "string" ? body.subdomain : "";
+  const identityKey = typeof body?.identityKey === "string" ? body.identityKey : null;
 
   const result = await startInteractiveZendeskBrowserLogin(
     auth.user.id,
     subdomain,
+    identityKey,
   );
   if (!result.ok) {
     return Response.json(
@@ -73,10 +76,12 @@ export async function POST(request: Request): Promise<Response> {
   return Response.json(result.session, { headers: NO_STORE_HEADERS });
 }
 
-export async function DELETE(): Promise<Response> {
+export async function DELETE(request: Request): Promise<Response> {
   const auth = await requireApiUser();
   if (!auth.ok) return auth.response;
 
-  await clearZendeskAccountSession(auth.user.id);
+  const url = new URL(request.url);
+  const identityKey = url.searchParams.get("identityKey")?.trim() || null;
+  await clearZendeskAccountSession(auth.user.id, identityKey);
   return Response.json({ signedIn: false, verificationState: "disconnected" }, { headers: NO_STORE_HEADERS });
 }

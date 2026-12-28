@@ -24,6 +24,7 @@ import {
 
 export interface SignedInZendeskAccount {
   signedIn: true;
+  identityKey?: string;
   subdomain: string;
   accountName: string | null;
   accountEmail: string | null;
@@ -38,6 +39,7 @@ export interface ZendeskAccountConnectorProps {
   idPrefix: string;
   detectedSubdomain: string | null;
   accountSession: SignedInZendeskAccount | null;
+  identityKey?: string;
   disabled?: boolean;
   lockSite?: boolean;
   onSessionChange: (session: SignedInZendeskAccount | null) => void;
@@ -54,10 +56,18 @@ export function ZendeskAccountConnector({
   idPrefix,
   detectedSubdomain,
   accountSession,
+  identityKey,
   disabled = false,
   lockSite = false,
   onSessionChange,
 }: ZendeskAccountConnectorProps) {
+  const [activeIdentity, setActiveIdentity] = React.useState(identityKey?.trim() || "default");
+  const normalizedAlias = activeIdentity.trim().toLowerCase() || "default";
+  const [aliasSessions, setAliasSessions] = React.useState<Record<string, SignedInZendeskAccount | null>>({});
+  const [loadingAlias, setLoadingAlias] = React.useState(false);
+  const effectiveSession = normalizedAlias === "default"
+    ? accountSession
+    : (Object.hasOwn(aliasSessions, normalizedAlias) ? aliasSessions[normalizedAlias]! : null);
   const [subdomainInput, setSubdomainInput] = React.useState(
     detectedSubdomain ?? "",
   );
@@ -69,6 +79,38 @@ export function ZendeskAccountConnector({
   const [verificationNotice, setVerificationNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const verifyInFlightRef = React.useRef(false);
+
+  const setEffectiveSession = (next: SignedInZendeskAccount | null) => {
+    if (normalizedAlias === "default") {
+      onSessionChange(next);
+    } else {
+      setAliasSessions((prev) => ({ ...prev, [normalizedAlias]: next }));
+    }
+  };
+
+  const loadAliasStatus = async (alias: string) => {
+    const clean = alias.trim().toLowerCase() || "default";
+    if (clean === "default") return;
+    if (!/^[a-z][a-z0-9_-]{0,47}$/i.test(clean)) {
+      setError("Identity alias must start with a letter and use letters, digits, hyphens, or underscores.");
+      return;
+    }
+    setError(null);
+    setLoadingAlias(true);
+    try {
+      const res = await fetch(`/api/zendesk-session?identityKey=${encodeURIComponent(clean)}`, { cache: "no-store" });
+      const data = (await res.json().catch(() => null)) as SignedInZendeskAccount | { signedIn?: false } | null;
+      if (res.ok && data && "signedIn" in data && data.signedIn) {
+        setAliasSessions((prev) => ({ ...prev, [clean]: data }));
+      } else {
+        setAliasSessions((prev) => ({ ...prev, [clean]: null }));
+      }
+    } catch {
+      setError("Unable to load status for this identity alias.");
+    } finally {
+      setLoadingAlias(false);
+    }
+  };
 
   const effectiveSubdomain = hasTyped
     ? subdomainInput
@@ -96,7 +138,10 @@ export function ZendeskAccountConnector({
       const response = await fetch("/api/zendesk-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subdomain: cleaned }),
+        body: JSON.stringify({
+          subdomain: cleaned,
+          ...(normalizedAlias !== "default" ? { identityKey: normalizedAlias } : {}),
+        }),
       });
       const payload = (await response.json().catch(() => null)) as
         | SignedInZendeskAccount
@@ -112,7 +157,7 @@ export function ZendeskAccountConnector({
         return;
       }
 
-      onSessionChange(payload);
+      setEffectiveSession(payload);
     } catch {
       setError("Could not connect to the sign-in service. Please try again.");
     } finally {
@@ -121,14 +166,15 @@ export function ZendeskAccountConnector({
   };
 
   const handleVerify = async () => {
-    if (verifyInFlightRef.current || !accountSession) return;
+    if (verifyInFlightRef.current || !effectiveSession) return;
     verifyInFlightRef.current = true;
     setIsVerifying(true);
     setError(null);
     setVerificationNotice(null);
     setExpiredNotice(null);
     try {
-      const query = new URLSearchParams({ verify: "1", subdomain: accountSession.subdomain });
+      const query = new URLSearchParams({ verify: "1", subdomain: effectiveSession.subdomain });
+      if (normalizedAlias !== "default") query.set("identityKey", normalizedAlias);
       const response = await fetch(`/api/zendesk-session?${query.toString()}`, {
         cache: "no-store",
       });
@@ -143,8 +189,9 @@ export function ZendeskAccountConnector({
       }
 
       if ("signedIn" in payload && payload.signedIn) {
-        onSessionChange({
+        setEffectiveSession({
           signedIn: true,
+          ...(normalizedAlias !== "default" ? { identityKey: normalizedAlias } : {}),
           subdomain: payload.subdomain,
           accountName: payload.accountName,
           accountEmail: payload.accountEmail,
@@ -160,7 +207,7 @@ export function ZendeskAccountConnector({
         return;
       }
 
-      onSessionChange(null);
+      setEffectiveSession(null);
       setExpiredNotice(
         (payload && "reason" in payload && payload.reason)
           || "Your Zendesk session is no longer valid. Reconnect your account before running test cases.",
@@ -179,8 +226,9 @@ export function ZendeskAccountConnector({
     setExpiredNotice(null);
     setVerificationNotice(null);
     try {
-      await fetch("/api/zendesk-session", { method: "DELETE" });
-      onSessionChange(null);
+      const delQuery = normalizedAlias !== "default" ? `?identityKey=${encodeURIComponent(normalizedAlias)}` : "";
+      await fetch(`/api/zendesk-session${delQuery}`, { method: "DELETE" });
+      setEffectiveSession(null);
     } catch {
       setError("Unable to clear your saved Zendesk session.");
     } finally {
@@ -188,14 +236,44 @@ export function ZendeskAccountConnector({
     }
   };
 
-  if (accountSession) {
+  const identityBar = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Label htmlFor={`${idPrefix}-identity-alias`} className="text-xs text-[var(--text-secondary)]">
+        Identity alias
+      </Label>
+      <Input
+        id={`${idPrefix}-identity-alias`}
+        className="h-8 w-40 text-xs"
+        value={activeIdentity}
+        disabled={disabled || isSigningIn || isSigningOut}
+        placeholder="default"
+        onChange={(e) => setActiveIdentity(e.target.value)}
+      />
+      {normalizedAlias !== "default" && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled || loadingAlias || isSigningIn}
+          onClick={() => void loadAliasStatus(activeIdentity)}
+        >
+          {loadingAlias ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : "Check alias"}
+        </Button>
+      )}
+      <span className="text-[11px] text-[var(--text-muted)]">
+        Use &ldquo;default&rdquo; or a named alias (e.g. primary, observer)
+      </span>
+    </div>
+  );
+
+  if (effectiveSession) {
     const who =
-      accountSession.accountName && accountSession.accountEmail
-        ? `${accountSession.accountName} (${accountSession.accountEmail})`
-        : accountSession.accountEmail || accountSession.accountName || "Signed-in Zendesk user";
+      effectiveSession.accountName && effectiveSession.accountEmail
+        ? `${effectiveSession.accountName} (${effectiveSession.accountEmail})`
+        : effectiveSession.accountEmail || effectiveSession.accountName || "Signed-in Zendesk user";
     const effectiveState: ZendeskSessionVerificationState = isVerifying
       ? "verifying"
-      : (accountSession.verificationState ?? (accountSession.lastVerifiedAt ? "verified" : "saved"));
+      : (effectiveSession.verificationState ?? (effectiveSession.lastVerifiedAt ? "verified" : "saved"));
     const badge = resolveZendeskConnectionBadge(effectiveState);
     const badgeVariant =
       badge.tone === "emerald"
@@ -207,21 +285,26 @@ export function ZendeskAccountConnector({
       badge.tone === "destructive"
         ? "border-[var(--status-fail-border)] bg-[var(--status-fail-bg)] text-[var(--status-fail-fg)]"
         : undefined;
-    const verifiedLabel = formatVerifiedTime(accountSession.lastVerifiedAt);
+    const verifiedLabel = formatVerifiedTime(effectiveSession.lastVerifiedAt);
 
     return (
-      <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-            {effectiveState === "verified" ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-            ) : effectiveState === "unavailable" ? (
-              <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden="true" />
-            ) : (
-              <ShieldCheck className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-            )}
-            <span>{accountSession.subdomain}.zendesk.com</span>
-          </div>
+      <div className="space-y-2.5">
+        {identityBar}
+        <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+              {effectiveState === "verified" ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+              ) : effectiveState === "unavailable" ? (
+                <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden="true" />
+              ) : (
+                <ShieldCheck className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+              )}
+              <span>{effectiveSession.subdomain}.zendesk.com</span>
+              {normalizedAlias !== "default" && (
+                <Badge variant="muted">Identity: {normalizedAlias}</Badge>
+              )}
+            </div>
           <div className="flex items-center gap-2">
             <Badge variant={badgeVariant} className={badgeClassName}>{badge.label}</Badge>
             <Button
@@ -259,7 +342,7 @@ export function ZendeskAccountConnector({
           <UserCheck className="h-3.5 w-3.5 shrink-0 text-[var(--gold-primary)]" aria-hidden="true" />
           <span>
             Account: <strong className="text-[var(--text-primary)]">{who}</strong>
-            {accountSession.role ? ` · Role: ${accountSession.role}` : ""}
+            {effectiveSession.role ? ` · Role: ${effectiveSession.role}` : ""}
             {verifiedLabel ? ` · Verified at ${verifiedLabel}` : " · Not yet verified"}
           </span>
         </div>
@@ -275,12 +358,14 @@ export function ZendeskAccountConnector({
             <AlertDescription className="text-xs">{error}</AlertDescription>
           </Alert>
         ) : null}
+        </div>
       </div>
     );
   }
 
   return (
     <div className="min-w-0 space-y-3">
+      {identityBar}
       {expiredNotice ? (
         <Alert variant="destructive">
           <XCircle className="h-4 w-4" aria-hidden="true" />

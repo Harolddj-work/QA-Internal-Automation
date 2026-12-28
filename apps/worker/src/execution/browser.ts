@@ -4,20 +4,84 @@ import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
 import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
-export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor"]);
+export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "reload", "extract"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
     const exact = spec.exact === undefined ? {} : { exact: spec.exact };
+    const root: Page | PWLocator = spec.scope ? page.locator(`css=${spec.scope}`) : page;
     switch (spec.strategy) {
-        case "css": return page.locator(`css=${spec.value}`);
-        case "xpath": return page.locator(`xpath=${spec.value}`);
-        case "testId": return page.getByTestId(spec.value);
-        case "label": return page.getByLabel(spec.value, exact);
-        case "placeholder": return page.getByPlaceholder(spec.value, exact);
-        case "text": return page.getByText(spec.value, exact);
-        case "role": return page.getByRole(spec.value as Parameters<Page["getByRole"]>[0], { ...exact, ...(spec.name === undefined ? {} : { name: spec.name }) });
+        case "css": return root.locator(`css=${spec.value}`);
+        case "xpath": return root.locator(`xpath=${spec.value}`);
+        case "testId": return root.getByTestId(spec.value);
+        case "label": return root.getByLabel(spec.value, exact);
+        case "placeholder": return root.getByPlaceholder(spec.value, exact);
+        case "text": return root.getByText(spec.value, exact);
+        case "role": return root.getByRole(spec.value as Parameters<Page["getByRole"]>[0], { ...exact, ...(spec.name === undefined ? {} : { name: spec.name }) });
         default: throw new Error("Unsupported locator strategy.");
     }
+}
+const FORBIDDEN_EXTRACT_OUTPUT_PATTERN = /password|passwd|secret|credential|token|cookie|session|authorization|apikey|api_key|otp|passcode/i;
+export async function extractSafeBrowserValue(
+    page: Page,
+    action: Extract<PlannedAction, { type: "extract" }>,
+    timeout: number,
+): Promise<string> {
+    if (FORBIDDEN_EXTRACT_OUTPUT_PATTERN.test(action.outputName)) {
+        throw new Error(`Extracting credential or authentication output "${action.outputName}" is prohibited.`);
+    }
+    const target = resolveLocator(page, action.locator);
+    const count = await target.count();
+    if (count === 0) {
+        throw new Error(`Extract "${action.outputName}" failed: locator matched 0 elements.`);
+    }
+    if (count > 1) {
+        throw new Error(`Extract "${action.outputName}" failed: ambiguous locator matched ${count} elements.`);
+    }
+    const isSensitiveElement = await target.evaluate((el) =>
+        el.matches('input[type="password"], input[autocomplete="one-time-code"], input[name*="password" i], input[name*="otp" i], input[name*="token" i], input[name*="secret" i], [data-sensitive="true"]'),
+    );
+    if (isSensitiveElement) {
+        throw new Error(`Extracting credential or sensitive field "${action.outputName}" is prohibited.`);
+    }
+    const raw = action.source === "value"
+        ? await target.inputValue({ timeout })
+        : (await target.textContent({ timeout })) ?? "";
+    const cleaned = raw.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length > 256) {
+        throw new Error(`Extract "${action.outputName}" produced an invalid or oversized value (length ${cleaned.length}; must be 1–256 chars).`);
+    }
+    return cleaned;
+}
+/**
+ * Separate bounded content-capture contract for G7 semantic evaluation (up to 4000 chars)
+ * so G5's strict 256-char runtime-output extraction limit is never weakened.
+ */
+export async function captureBoundedSemanticText(
+    page: Page,
+    locator: Locator,
+    maxChars: number,
+    timeout: number,
+): Promise<string> {
+    const target = resolveLocator(page, locator);
+    const count = await target.count();
+    if (count === 0) {
+        throw new Error("Semantic evaluation target element was not found.");
+    }
+    if (count > 1) {
+        throw new Error(`Semantic evaluation locator is ambiguous (matched ${count} elements).`);
+    }
+    const isSensitiveElement = await target.evaluate((el) =>
+        el.matches('input[type="password"], input[autocomplete="one-time-code"], input[name*="password" i], input[name*="otp" i], input[name*="token" i], input[name*="secret" i], [data-sensitive="true"]'),
+    );
+    if (isSensitiveElement) {
+        throw new Error("Semantic evaluation on credential or sensitive fields is prohibited.");
+    }
+    const isFormControl = await target.evaluate((el) => el.matches("input, textarea"));
+    const raw = isFormControl
+        ? await target.inputValue({ timeout })
+        : (await target.textContent({ timeout })) ?? "";
+    const bound = Math.max(64, Math.min(4000, maxChars));
+    return raw.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim().slice(0, bound);
 }
 export function assertApprovedUrl(value: string, origins: ReadonlySet<string>): void {
     const url = new URL(value);
@@ -44,6 +108,11 @@ export async function runAction(
             const status = response.status();
             if (status === 401 || status === 403) throw new ZendeskOAuthAccessError(status);
         }
+        return;
+    }
+    if (action.type === "reload") {
+        assertApprovedUrl(page.url(), origins);
+        await page.reload({ waitUntil: "domcontentloaded", timeout });
         return;
     }
     if (!('locator' in action))
@@ -73,12 +142,21 @@ export async function runAction(
             await fillTarget.fill(resolvedValue, { timeout });
             break;
         }
-        // v4 stores a value, not a label. Never guess between the two.
+        // v4 stores a value for native <select>; combobox mode selects via accessible option/menuitem.
         case "select": {
             const resolvedOption = runtimeSecrets?.overrideValue !== undefined
                 ? runtimeSecrets.overrideValue
                 : resolveOAuthPlaceholders(action.value, runtimeSecrets?.zendeskOAuthToken);
-            await target.selectOption({ value: resolvedOption }, { timeout });
+            if (action.mode === "combobox") {
+                await target.click({ timeout });
+                const optionLocator = page
+                    .getByRole("option", { name: resolvedOption, exact: true })
+                    .or(page.getByRole("menuitem", { name: resolvedOption, exact: true }))
+                    .filter({ visible: true });
+                await optionLocator.first().click({ timeout });
+            } else {
+                await target.selectOption({ value: resolvedOption }, { timeout });
+            }
             break;
         }
         case "check":

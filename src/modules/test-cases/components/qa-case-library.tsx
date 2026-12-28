@@ -84,6 +84,7 @@ import {
   ApiValidationDetailsCard,
 } from "@/modules/automation/components/api-validation-result-view";
 import { ApiValidationFieldsModal } from "@/modules/test-cases/components/api-validation-fields-modal";
+import { AdvancedExecutionPanel } from "@/modules/test-cases/components/advanced-execution-panel";
 import {
   detectPredefinedApiFieldHints,
   formatApiValidationSubtext,
@@ -114,6 +115,7 @@ import {
   createDefaultConversationFromContent,
   getProvenanceLabel,
   partitionSelectionForExecution,
+  preparedBulkSelection,
   READINESS_DISPLAY_LABELS,
   validateConversationDraft,
   type EditableTextFieldName,
@@ -1827,9 +1829,31 @@ export function QaCaseLibrary({
     } : undefined);
   }
 
+  function runPreparedSubset(
+    request: WorkbookRunRequest,
+    targets: LibraryCase[],
+    checked: Record<string, CasePreparation>,
+    allowedIds = request.selected,
+  ) {
+    const { selected, excluded, errors } = preparedBulkSelection(targets, checked, allowedIds);
+    if (excluded.length) {
+      const details = excluded.map(item => {
+        const result = checked[item.id];
+        const reason = item.content.draft ? "Draft"
+          : result?.version !== item.current_version ? "Preparation required"
+          : result.status === "READY" ? "Not selected for this run" : result.status;
+        return item.case_key + " - " + (errors.get(item.case_key.trim().toLowerCase()) ?? result?.reasons[0] ?? reason);
+      }).join("\n");
+      const notice = excluded.length + " excluded from this run.\n" + details;
+      setMessage(notice);
+      if (!selected.length || !window.confirm(notice + "\n\nRun only the " + selected.length + " ready cases?")) return;
+    }
+    if (selected.length) void startRun({ ...request, selected, label: "Ready cases (" + selected.length + ")" });
+  }
+
   async function reviewOrRunBulk() {
-    const targets = hasRunSelection ? selectedCases : ready.length > 0 ? ready : visibleActive;
-    const missing = targets.filter(item => prepared[item.id]?.version !== item.current_version && !item.content.skipReason?.trim());
+    const targets = hasRunSelection ? selectedCases : scopedActive;
+    const missing = targets.filter(item => !item.content.draft && prepared[item.id]?.version !== item.current_version && !item.content.skipReason?.trim());
     const runReady: WorkbookRunRequest = {
       selected: targets.map(item => item.id),
       label: hasRunSelection
@@ -1842,7 +1866,7 @@ export function QaCaseLibrary({
       initiator: hasRunSelection ? "selected" : "all",
     };
     if (missing.length) {
-      const preparation = await submit({ action: "prepare", selected: runReady.selected }, "", { run: runReady });
+      const preparation = await submit({ action: "prepare", selected: targets.filter(item => !item.content.draft).map(item => item.id) }, "", { run: runReady });
       if (
         preparation?.length
         && preparation.every(
@@ -1853,8 +1877,7 @@ export function QaCaseLibrary({
         )
       ) {
         const checked = Object.fromEntries(preparation.map(item => [item.id, item]));
-        const selected = partitionSelectionForExecution(targets, checked).runnable.map(item => item.id);
-        if (selected.length) void startRun({ ...runReady, selected, label: `Ready cases (${selected.length})` });
+        runPreparedSubset(runReady, targets, checked);
       }
       return;
     }
@@ -1866,7 +1889,7 @@ export function QaCaseLibrary({
       setPreparationReview({ ids: reviewIds, runReady });
       return;
     }
-    if (bulkRunIds.length) void startRun({ ...runReady, selected: bulkRunIds });
+    runPreparedSubset(runReady, targets, prepared);
   }
 
   const handleSubmitTwoFactorCode = useCallback(
@@ -3584,11 +3607,10 @@ export function QaCaseLibrary({
           ).runnable.map(item => item.id) : []}
           onRunReady={preparationReview.runReady ? ids => {
             const payload = preparationReview.runReady;
-            const targets = active.filter(item => ids.includes(item.id) && prepFor(item)?.status === "READY");
-            const selected = partitionSelectionForExecution(targets, prepared).runnable.map(item => item.id);
             setPreparationReview(null);
-            if (payload && selected.length) {
-              void startRun({ ...payload, selected, label: `Reviewed cases (${selected.length})` });
+            if (payload) {
+              const targets = active.filter(item => payload.selected.includes(item.id));
+              runPreparedSubset(payload, targets, prepared, ids);
             }
           } : undefined}
           onPrepare={prepareReviewCase}
@@ -3617,6 +3639,7 @@ export function QaCaseLibrary({
               key={editor === "new" ? "new" : `${editor.id}:${editor.current_version}`}
               projectId={projectId}
               environmentVariables={environmentVariables}
+              availableCases={active}
               item={editor === "new" ? null : editor}
               busy={isBusy}
               error={error}
@@ -4575,6 +4598,7 @@ function PreparationDetails({ preparation }: { preparation: CasePreparation }) {
 function CaseEditor({
   projectId,
   environmentVariables,
+  availableCases,
   item,
   busy,
   error,
@@ -4588,6 +4612,7 @@ function CaseEditor({
 }: {
   projectId: string;
   environmentVariables: readonly CaseEnvironmentVariable[];
+  availableCases: readonly LibraryCase[];
   item: LibraryCase | null;
   busy: boolean;
   error?: string;
@@ -4631,7 +4656,12 @@ function CaseEditor({
     (content.method !== "exact" ? 1 : 0)
     + (content.loginGroup?.trim() ? 1 : 0)
     + (content.skipReason?.trim() ? 1 : 0)
-    + (overrides.length > 0 ? 1 : 0);
+    + (overrides.length > 0 ? 1 : 0)
+    + (content.dependencies?.requires?.length || content.dependencies?.outputs?.length ? 1 : 0)
+    + (content.identity?.primary || content.identity?.observer ? 1 : 0)
+    + (content.mutation && content.mutation.mode !== "read_only" ? 1 : 0)
+    + (content.asyncVerification ? 1 : 0)
+    + (content.semanticEvaluation?.enabled ? 1 : 0);
 
   const hasPreparationInfo = Boolean(
     preparation
@@ -5175,6 +5205,23 @@ function CaseEditor({
                     Add Override
                   </Button>
                 </fieldset>
+
+                <AdvancedExecutionPanel
+                  content={content}
+                  currentCaseKey={key}
+                  availableCases={availableCases}
+                  onChange={(patch) =>
+                    setContent((current) => {
+                      const next = { ...current, ...patch };
+                      if (patch.dependencies === undefined && "dependencies" in patch) delete next.dependencies;
+                      if (patch.identity === undefined && "identity" in patch) delete next.identity;
+                      if (patch.mutation === undefined && "mutation" in patch) delete next.mutation;
+                      if (patch.asyncVerification === undefined && "asyncVerification" in patch) delete next.asyncVerification;
+                      if (patch.semanticEvaluation === undefined && "semanticEvaluation" in patch) delete next.semanticEvaluation;
+                      return next;
+                    })
+                  }
+                />
               </div>
             )}
           </section>

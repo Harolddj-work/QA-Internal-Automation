@@ -1,3 +1,4 @@
+import { executableWorksheets } from "../../../../apps/worker/src/pipeline/workbook-integrity.ts";
 import type ExcelJS from "exceljs";
 import { outcomeLabels, type QaVerdictOverride } from "../../../../apps/worker/src/qa/contracts.ts";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
@@ -265,12 +266,12 @@ export async function enrichWorkbookWithClassifications(
     return override ? { ...item, status: override.overrideStatus } : item;
   });
   const effectiveClassifications = buildEffectiveClassificationMap(
-    cases,
+    effectiveCases,
     classifications,
     "caseId",
   );
 
-  const summary = summarizeFailureClassifications(effectiveCases, classifications, "caseId");
+  const summary = summarizeFailureClassifications(effectiveCases, effectiveClassifications, "caseId");
 
   const effectiveStatusByCaseKey = new Map<string, string>();
   const labelByCaseKey = new Map<string, string>();
@@ -291,7 +292,7 @@ export async function enrichWorkbookWithClassifications(
   }
 
   // Enrich every test-case results worksheet (skipping summary/evidence/overrides/log/reference sheets).
-  const candidateSheets = workbook.worksheets.filter(
+  const candidateSheets = executableWorksheets(workbook).filter(
     (ws) => !SKIPPED_WORKSHEET_NAMES.has(ws.name.trim().toLowerCase()),
   );
 
@@ -510,7 +511,7 @@ export async function enrichWorkbookWithClassifications(
   const detailHeaderRow = classificationSheet.addRow([...DETAILED_FAILURE_CLASSIFICATION_HEADERS]);
   styleHeaderRow(detailHeaderRow);
 
-  const failureCases = cases.filter((item) => isClassifiableFailureStatus(item.status));
+  const failureCases = effectiveCases.filter((item) => isClassifiableFailureStatus(item.status));
   if (failureCases.length === 0) {
     styleDataRow(
       classificationSheet.addRow(["No eligible failures recorded in this run."]),
