@@ -15,6 +15,7 @@ import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
@@ -246,6 +247,10 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     const usesEmail = item.actions.some(a => a.type === "sendEmail" || a.type === "waitForEmailReply")
         || item.assertions.some(a => a.type === "emailReply");
     const usesBrowserNavigation = item.actions.some(a => a.type === "navigate");
+    const checksInstagramDmView = item.actions.some(action => action.type === "openInstagramDmInZendesk");
+    if (checksInstagramDmView && (item.actions[0]?.type !== "navigate" || !isZendeskAgentUrl(item.actions[0].url) || !options.storageState)) {
+        return "Use the general Zendesk Agent Workspace URL and complete Zendesk Account Sign-In before checking New (DM).";
+    }
     if (usesEmail && !options.emailConfig) {
         return "Connect your test mailbox in Workbook → Connections → Email (SMTP / IMAP) before running email test cases.";
     }
@@ -293,6 +298,7 @@ export function errorKind(error: unknown): string {
         || error instanceof ZendeskOAuthAccessError
         || error instanceof BrowserAccountSignInRequiredError
         || error instanceof MessengerThreadMismatchError
+        || error instanceof ZendeskDmViewError
     ) {
         return error.message;
     }
@@ -358,11 +364,12 @@ export async function executeAttempt(
     let submittedTicket: Awaited<ReturnType<typeof findSubmittedZendeskTicket>> | undefined;
     let openedSubmittedTicket = false;
     let agentTicket = extra?.linkedAgentTicket;
-    const checksZendeskView = item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
+    const checksZendeskView = item.actions.some(action => action.type === "openInstagramDmInZendesk") ||
+        (item.actions[0]?.type === "navigate" && isZendeskAgentUrl(item.actions[0].url) &&
         item.actions.slice(1).every(action => action.type === "click" || action.type === "waitFor") &&
         item.assertions.every(assertion => BROWSER_ASSERTIONS.has(assertion.type)) &&
         item.assertions.some(assertion => assertion.type === "url" && isZendeskAgentUrl(assertion.expected) &&
-            new URL(assertion.expected).pathname.startsWith("/agent/filters/"));
+            new URL(assertion.expected).pathname.startsWith("/agent/filters/")));
     const ticketTracker =
         validation?.apiValidation?.enabled || extra?.trackTicket
             ? new TicketCaptureTracker(validation)
@@ -379,7 +386,7 @@ export async function executeAttempt(
     const effectiveOAuthToken = isDirectApiCase
         ? (effectiveStorageState ? undefined : options.zendeskOAuthToken)
         : options.zendeskOAuthToken;
-    const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment };
+    const runtimeSecrets = { zendeskOAuthToken: effectiveOAuthToken, managedEnvironment: options.managedEnvironment, signal: options.signal };
     const sensitiveValues = [...(options.evidenceSecrets ?? [])];
     const screenshotSecrets = [...sensitiveValues];
     if (effectiveOAuthToken) {
@@ -1314,6 +1321,19 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
+                }
+                const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+                if (dmCheck) {
+                    const sendCase = orderedItems.find(candidate => candidate.testCaseId.toLowerCase() === dmCheck.sendCaseId.toLowerCase());
+                    const sent = sendCase && browserAccountProviderForCase(sendCase.actions) === "instagram"
+                        && sendCase.actions.some(action => action.type === "fill" && action.value === dmCheck.message)
+                        && results.some(result => result.testCaseId === sendCase.testCaseId
+                            && result.disposition === "EXECUTED" && ["PASS", "FLAKY"].includes(result.status));
+                    if (!sent) {
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", "Run the linked Instagram send case successfully with the same Message text before checking New (DM).", evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
                 }
                 let runnableItem = substituteRuntimeTokensInCase(item, { runId: runToken });
                 let initialApiCache: Map<string, CachedApiResponse> | undefined;

@@ -83,7 +83,8 @@ export function orderCasesBySubmissionDependency(
     if (visited.has(key) || visiting.has(key)) return;
     visiting.add(key);
 
-    const depId = parseSubmissionCaseDependency(
+    const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+    const depId = dmCheck?.sendCaseId ?? parseSubmissionCaseDependency(
       caseValidation?.get(item.testCaseId),
       item,
     );

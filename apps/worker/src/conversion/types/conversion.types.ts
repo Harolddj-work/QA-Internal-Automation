@@ -36,6 +36,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend({ type: z.literal("scroll"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("sendEmail"), to: z.string().min(1), subject: z.string().min(1), body: z.string() }).strict(),
   BaseAction.extend({ type: z.literal("waitForEmailReply"), subject: z.string().min(1), timeoutMs: z.number().int().positive().optional() }).strict(),
+  BaseAction.extend({ type: z.literal("openInstagramDmInZendesk"), message: z.string().min(1), sendCaseId: z.string().trim().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
   BaseAction.extend({
     type: z.literal("sendMessage"),
