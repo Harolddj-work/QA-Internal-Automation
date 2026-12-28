@@ -666,7 +666,7 @@ export function QaCaseLibrary({
           setEmailAccount(data);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -1006,8 +1006,8 @@ export function QaCaseLibrary({
       const needsSetup = label !== "Ready" && label !== "Skipped";
       const runStatus = !result ? "not_run"
         : result === "PASS" ? "passed"
-        : isFailedResult(result) ? "failed"
-        : result === "NEEDS_REVIEW" || result === "FLAKY" ? "run_review" : undefined;
+          : isFailedResult(result) ? "failed"
+            : result === "NEEDS_REVIEW" || result === "FLAKY" ? "run_review" : undefined;
       if (runStatus) available.add(runStatus);
       if (needsSetup && label !== "Review") available.add("needs_attention");
 
@@ -1187,7 +1187,7 @@ export function QaCaseLibrary({
   const requestPreparation = useCallback(async (selected: unknown[], signal?: AbortSignal) => {
     const body = { action: "prepare", selected, checkAccounts: true, ...(environmentId ? { environmentId } : {}) };
     let promptedZendeskSite: string | null = null;
-    for (;;) {
+    for (; ;) {
       const response = await qaRequest<{
         preparation?: CasePreparation[];
         zendeskAccount?: SignedInZendeskAccount | null;
@@ -1232,7 +1232,7 @@ export function QaCaseLibrary({
   }, [requestPreparation, preparationScope, router]);
 
   const submit = useCallback(
-async (
+    async (
       body: Record<string, unknown> | FormData,
       notice: string,
       review?: { editId?: string; run?: WorkbookRunRequest; uploadSeq?: number },
@@ -1242,9 +1242,9 @@ async (
         ? new Set(body.selected) : null;
       const activity = selection
         ? {
-            startedAt: Date.now(),
-            cases: active.filter(item => selection.has(item.id)).map(item => ({ id: item.id, key: item.case_key })),
-          }
+          startedAt: Date.now(),
+          cases: active.filter(item => selection.has(item.id)).map(item => ({ id: item.id, key: item.case_key })),
+        }
         : null;
       const signal = activity ? startPreparation(activity) : undefined;
       setPreparationActivity(null);
@@ -1421,7 +1421,7 @@ async (
         setInitialFocusRequirement(undefined);
         setRetirement(null);
       } catch (cause) {
-if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError"))) {
+        if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name === "AbortError"))) {
           setPreparationActivity({ ...activity, outcome: { cancelled: true } });
           setMessage("Preparation cancelled.");
           return;
@@ -1684,14 +1684,14 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
 
       let completedSummary:
         | {
-            runId: string;
-            projectId: string;
-            fileName: string | null;
-            passed: number;
-            failed: number;
-            review: number;
-            other: number;
-          }
+          runId: string;
+          projectId: string;
+          fileName: string | null;
+          passed: number;
+          failed: number;
+          review: number;
+          other: number;
+        }
         | undefined;
       try {
         const response = await qaRequest<{ data: string; run?: InlineRunResult; status?: "CANCELLED" }>(path, {
@@ -1795,18 +1795,18 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
       const hints = detectPredefinedApiFieldHints(item.content);
       const nextConfig: QaCaseApiValidationConfig | undefined = nextEnabled
         ? {
-            enabled: true,
-            ...(existingCfg?.subdomain ? { subdomain: existingCfg.subdomain } : {}),
-            fields:
-              existingCfg?.fields && existingCfg.fields.length > 0
-                ? existingCfg.fields
-                : hints.suggestedRules,
-          }
+          enabled: true,
+          ...(existingCfg?.subdomain ? { subdomain: existingCfg.subdomain } : {}),
+          fields:
+            existingCfg?.fields && existingCfg.fields.length > 0
+              ? existingCfg.fields
+              : hints.suggestedRules,
+        }
         : existingCfg?.fields?.length || existingCfg?.subdomain
           ? {
-              ...existingCfg,
-              enabled: false,
-            }
+            ...existingCfg,
+            enabled: false,
+          }
           : undefined;
 
       setApiConfigOverrides((prev) => ({
@@ -2067,10 +2067,10 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
   const missingConnCount = missingConnectionLabels.length;
   const hasAnyConnection = Boolean(
     zendeskAccountSession ||
-      connectedOAuth ||
-      manualOAuthKey.trim() ||
-      emailAccount ||
-      Object.values(browserAccountSignedIn).some(Boolean),
+    connectedOAuth ||
+    manualOAuthKey.trim() ||
+    emailAccount ||
+    Object.values(browserAccountSignedIn).some(Boolean),
   );
 
   let fileCardStatus: UploadedFileStatus = "selected";
@@ -2166,106 +2166,106 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
                 />
               </div>
 
-          <div className="sr-only" aria-live="polite" aria-atomic="true">
-            {selectedFileMeta
-              ? `${selectedFileMeta.name}: ${fileCardDetail}`
-              : "No workbook selected."}
-          </div>
+              <div className="sr-only" aria-live="polite" aria-atomic="true">
+                {selectedFileMeta
+                  ? `${selectedFileMeta.name}: ${fileCardDetail}`
+                  : "No workbook selected."}
+              </div>
 
-          {selectedFileMeta && (isLocalParsing || parseError || !parsedWorkbook) ? (
-            <UploadedFileCard
-              fileName={selectedFileMeta.name}
-              fileSize={selectedFileMeta.size}
-              status={fileCardStatus}
-              readProgress={readProgress}
-              statusDetail={fileCardDetail}
-              canRetry={Boolean(parseError?.recoverable && selectedFile)}
-              onRetry={
-                selectedFile ? () => void handleWorkbookSelected(selectedFile) : undefined
-              }
-              onRemove={resetWorkbookPreview}
-            />
-          ) : null}
+              {selectedFileMeta && (isLocalParsing || parseError || !parsedWorkbook) ? (
+                <UploadedFileCard
+                  fileName={selectedFileMeta.name}
+                  fileSize={selectedFileMeta.size}
+                  status={fileCardStatus}
+                  readProgress={readProgress}
+                  statusDetail={fileCardDetail}
+                  canRetry={Boolean(parseError?.recoverable && selectedFile)}
+                  onRetry={
+                    selectedFile ? () => void handleWorkbookSelected(selectedFile) : undefined
+                  }
+                  onRemove={resetWorkbookPreview}
+                />
+              ) : null}
 
-          {parseError ? (
-            <Alert variant="destructive">
-              <AlertCircle className="h-4 w-4" aria-hidden="true" />
-              <AlertTitle>Unable to Open File</AlertTitle>
-              <AlertDescription className="space-y-1">
-                <p>{parseError.message}</p>
-                {parseError.remediation ? (
-                  <p className="text-xs opacity-90">{parseError.remediation}</p>
-                ) : null}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-
-          {parsedWorkbook && processingResult && activeWorksheet && selectedFileMeta ? (
-            <div className="space-y-4">
-              <ImportSummaryBar
-                fileName={selectedFileMeta.name}
-                fileSize={selectedFileMeta.size}
-                parsed={parsedWorkbook}
-                result={processingResult}
-                showMetrics={false}
-                showWorksheetSelector={false}
-                importStatus={importLifecycle.status}
-                subtitle={resolveImportLifecycleSubtitle(importLifecycle, {
-                  isXlsxFile,
-                  sheetCount: parsedWorkbook.sheetNames.length,
-                })}
-                onRetryImport={
-                  selectedFile && isXlsxFile && canEdit
-                    ? () => void importWorkbookFile(selectedFile, undefined, { uploadSeq: uploadSeqRef.current })
-                    : undefined
-                }
-                retryDisabled={isBusy}
-                onReplaceFile={handleReplaceFileAction}
-                onDismiss={resetWorkbookPreview}
-                dismissDisabled={isBusy}
-              />
-
-              {!isXlsxFile ? (
-                <Alert variant="warning">
+              {parseError ? (
+                <Alert variant="destructive">
                   <AlertCircle className="h-4 w-4" aria-hidden="true" />
-                  <AlertTitle>Excel (.xlsx) Required to Save &amp; Edit in Project</AlertTitle>
-                  <AlertDescription>
-                    This file was previewed in-browser, but saving editable cases and running
-                    browser automation requires an <code>.xlsx</code> workbook.
+                  <AlertTitle>Unable to Open File</AlertTitle>
+                  <AlertDescription className="space-y-1">
+                    <p>{parseError.message}</p>
+                    {parseError.remediation ? (
+                      <p className="text-xs opacity-90">{parseError.remediation}</p>
+                    ) : null}
                   </AlertDescription>
                 </Alert>
               ) : null}
 
-              {needsAutomaticMappingFix ? (
-                <div className="space-y-3">
-                  <Alert variant="warning">
-                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
-                    <AlertTitle>Column Confirmation Needed</AlertTitle>
-                    <AlertDescription>
-                      Some required columns (Test Case Title, Test Steps, or Expected Result) could
-                      not be matched automatically. Review the column mapping below.
-                    </AlertDescription>
-                  </Alert>
-                  <ColumnMappingPanel
-                    worksheet={activeWorksheet}
+              {parsedWorkbook && processingResult && activeWorksheet && selectedFileMeta ? (
+                <div className="space-y-4">
+                  <ImportSummaryBar
+                    fileName={selectedFileMeta.name}
+                    fileSize={selectedFileMeta.size}
+                    parsed={parsedWorkbook}
                     result={processingResult}
-                    onChangeHeaderRow={handleChangeHeaderRow}
-                    onChangeMapping={handleChangeMapping}
-                    onResetAutoMapping={handleResetAutoMapping}
+                    showMetrics={false}
+                    showWorksheetSelector={false}
+                    importStatus={importLifecycle.status}
+                    subtitle={resolveImportLifecycleSubtitle(importLifecycle, {
+                      isXlsxFile,
+                      sheetCount: parsedWorkbook.sheetNames.length,
+                    })}
+                    onRetryImport={
+                      selectedFile && isXlsxFile && canEdit
+                        ? () => void importWorkbookFile(selectedFile, undefined, { uploadSeq: uploadSeqRef.current })
+                        : undefined
+                    }
+                    retryDisabled={isBusy}
+                    onReplaceFile={handleReplaceFileAction}
+                    onDismiss={resetWorkbookPreview}
+                    dismissDisabled={isBusy}
                   />
+
+                  {!isXlsxFile ? (
+                    <Alert variant="warning">
+                      <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                      <AlertTitle>Excel (.xlsx) Required to Save &amp; Edit in Project</AlertTitle>
+                      <AlertDescription>
+                        This file was previewed in-browser, but saving editable cases and running
+                        browser automation requires an <code>.xlsx</code> workbook.
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+
+                  {needsAutomaticMappingFix ? (
+                    <div className="space-y-3">
+                      <Alert variant="warning">
+                        <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                        <AlertTitle>Column Confirmation Needed</AlertTitle>
+                        <AlertDescription>
+                          Some required columns (Test Case Title, Test Steps, or Expected Result) could
+                          not be matched automatically. Review the column mapping below.
+                        </AlertDescription>
+                      </Alert>
+                      <ColumnMappingPanel
+                        worksheet={activeWorksheet}
+                        result={processingResult}
+                        onChangeHeaderRow={handleChangeHeaderRow}
+                        onChangeMapping={handleChangeMapping}
+                        onResetAutoMapping={handleResetAutoMapping}
+                      />
+                    </div>
+                  ) : null}
+
+                  {(() => {
+                    const actionableIssues = processingResult.allIssues.filter(
+                      (issue) => issue.severity === "error" || issue.severity === "warning",
+                    );
+                    return actionableIssues.length > 0 ? (
+                      <ValidationPanel issues={actionableIssues} />
+                    ) : null;
+                  })()}
                 </div>
               ) : null}
-
-              {(() => {
-                const actionableIssues = processingResult.allIssues.filter(
-                  (issue) => issue.severity === "error" || issue.severity === "warning",
-                );
-                return actionableIssues.length > 0 ? (
-                  <ValidationPanel issues={actionableIssues} />
-                ) : null;
-              })()}
-            </div>
-          ) : null}
             </div>
           )}
         </section>
@@ -2416,162 +2416,162 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
           aria-label="Test case actions"
           className="space-y-2.5"
         >
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 shadow-[var(--card-shadow)]">
-              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Test Cases
-                </h2>
-                {failedActiveIds.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs text-[var(--status-fail-fg)]"
-                    disabled={isBusy}
-                    title="Filter and select failed or blocked cases"
-                    onClick={() => {
-                      setStatusFilter("failed");
-                      setCasePage(1);
-                      setSelected(failedActiveIds);
-                    }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Failed ({failedActiveIds.length})
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Utility: Connections */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 shadow-[var(--card-shadow)]">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                Test Cases
+              </h2>
+              {failedActiveIds.length > 0 && (
                 <Button
-                  type="button"
                   size="sm"
-                  variant="outline"
-                  disabled={isRunning}
-                  title={
-                    missingConnCount > 0
-                      ? `${missingConnCount} detected connection${missingConnCount === 1 ? "" : "s"} not connected: ${missingConnectionLabels.join(", ")}`
-                      : "Manage account connections for your test cases"
-                  }
-                  onClick={() => setConnectionsOpen(true)}
-                  className={
-                    missingConnCount > 0
-                      ? "border-[var(--status-flaky-border)] text-[var(--text-primary)]"
-                      : undefined
-                  }
-                >
-                  <Plug className="h-3.5 w-3.5" aria-hidden="true" />
-                  Connections
-                  {missingConnCount > 0 ? (
-                    <span
-                      aria-label={`${missingConnCount} required`}
-                      className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--status-flaky-fg)] px-1 text-[10px] font-bold text-[var(--bg-deep)]"
-                    >
-                      {missingConnCount}
-                    </span>
-                  ) : hasAnyConnection ? (
-                    <span
-                      aria-hidden="true"
-                      className="h-2 w-2 rounded-full bg-[var(--status-pass-fg)]"
-                    />
-                  ) : null}
-                </Button>
-
-                {/* Utility: Templates */}
-                <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
-
-                {canEdit && setupRows.some(row => row.plan.operation !== "Find social ticket") && (
-                  <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => setSharedSetupOpen(true)}>
-                    <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />Shared setup
-                  </Button>
-                )}
-
-                {/* Secondary: Prepare */}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={
-                    ready.length === 0 && preparationIds.length > 0
-                      ? "secondary"
-                      : "outline"
-                  }
-                  disabled={isBusy || !preparationIds.length}
-                  title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`}
-                  onClick={() =>
-                    void submit({ action: "prepare", selected: preparationIds }, "")
-                  }
-                >
-                  {preparing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    : <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />}
-                  {preparing ? "Preparing..." : "Prepare"}
-                </Button>
-
-                {/* Secondary: Add */}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={cases.length === 0 ? "default" : "outline"}
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-[var(--status-fail-fg)]"
                   disabled={isBusy}
-                  title="Create a new custom test case"
-                  onClick={() => setEditor("new")}
+                  title="Filter and select failed or blocked cases"
+                  onClick={() => {
+                    setStatusFilter("failed");
+                    setCasePage(1);
+                    setSelected(failedActiveIds);
+                  }}
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Add
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Failed ({failedActiveIds.length})
                 </Button>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={isBusy || (!bulkRunIds.length && !(hasRunSelection ? selectedCases : visibleActive).length)}
-                  onClick={reviewOrRunBulk}
-                >
-                  {isBulkRunning ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  {isBulkRunning
-                    ? "Running…"
-                    : bulkRunIds.length && (!hasRunSelection || !selectedPartition.unprepared.length)
-                      ? hasRunSelection
-                        ? `Run selected (${bulkRunIds.length})`
-                        : isWorksheetSubsetActive
-                          ? `Run ${effectiveIncludedWorksheets.length} ${effectiveIncludedWorksheets.length === 1 ? "sheet" : "sheets"} (${bulkRunIds.length})`
-                          : fileFilter !== "all"
-                            ? `Run workbook (${bulkRunIds.length})`
-                            : `Run all (${bulkRunIds.length})`
-                      : "Check run setup"}
-                </Button>
-              </div>
+              )}
             </div>
 
-            {missingConnCount > 0 && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/70 px-3.5 py-2 text-xs text-[var(--text-primary)]"
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Utility: Connections */}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isRunning}
+                title={
+                  missingConnCount > 0
+                    ? `${missingConnCount} detected connection${missingConnCount === 1 ? "" : "s"} not connected: ${missingConnectionLabels.join(", ")}`
+                    : "Manage account connections for your test cases"
+                }
+                onClick={() => setConnectionsOpen(true)}
+                className={
+                  missingConnCount > 0
+                    ? "border-[var(--status-flaky-border)] text-[var(--text-primary)]"
+                    : undefined
+                }
               >
-                <span className="flex items-center gap-2">
-                  <AlertTriangle
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--status-flaky-fg)]"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {missingConnectionLabels.length === 1
-                      ? `${missingConnectionLabels[0]} is needed by test cases in this project.`
-                      : `${missingConnectionLabels.slice(0, -1).join(", ")} and ${missingConnectionLabels[missingConnectionLabels.length - 1]} are needed by test cases in this project.`}
+                <Plug className="h-3.5 w-3.5" aria-hidden="true" />
+                Connections
+                {missingConnCount > 0 ? (
+                  <span
+                    aria-label={`${missingConnCount} required`}
+                    className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--status-flaky-fg)] px-1 text-[10px] font-bold text-[var(--bg-deep)]"
+                  >
+                    {missingConnCount}
                   </span>
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-7 px-2.5 text-xs"
-                  onClick={() => setConnectionsOpen(true)}
-                >
-                  Connections
+                ) : hasAnyConnection ? (
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full bg-[var(--status-pass-fg)]"
+                  />
+                ) : null}
+              </Button>
+
+              {/* Utility: Templates */}
+              <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
+
+              {canEdit && setupRows.some(row => row.plan.operation !== "Find social ticket") && (
+                <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => setSharedSetupOpen(true)}>
+                  <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />Shared setup
                 </Button>
-              </div>
-            )}
-          </section>
+              )}
+
+              {/* Secondary: Prepare */}
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  ready.length === 0 && preparationIds.length > 0
+                    ? "secondary"
+                    : "outline"
+                }
+                disabled={isBusy || !preparationIds.length}
+                title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`}
+                onClick={() =>
+                  void submit({ action: "prepare", selected: preparationIds }, "")
+                }
+              >
+                {preparing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  : <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />}
+                {preparing ? "Preparing..." : "Prepare"}
+              </Button>
+
+              {/* Secondary: Add */}
+              <Button
+                type="button"
+                size="sm"
+                variant={cases.length === 0 ? "default" : "outline"}
+                disabled={isBusy}
+                title="Create a new custom test case"
+                onClick={() => setEditor("new")}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add
+              </Button>
+
+              <Button
+                type="button"
+                size="sm"
+                disabled={isBusy || (!bulkRunIds.length && !(hasRunSelection ? selectedCases : visibleActive).length)}
+                onClick={reviewOrRunBulk}
+              >
+                {isBulkRunning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {isBulkRunning
+                  ? "Running…"
+                  : bulkRunIds.length && (!hasRunSelection || !selectedPartition.unprepared.length)
+                    ? hasRunSelection
+                      ? `Run selected (${bulkRunIds.length})`
+                      : isWorksheetSubsetActive
+                        ? `Run ${effectiveIncludedWorksheets.length} ${effectiveIncludedWorksheets.length === 1 ? "sheet" : "sheets"} (${bulkRunIds.length})`
+                        : fileFilter !== "all"
+                          ? `Run workbook (${bulkRunIds.length})`
+                          : `Run all (${bulkRunIds.length})`
+                    : "Check run setup"}
+              </Button>
+            </div>
+          </div>
+
+          {missingConnCount > 0 && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/70 px-3.5 py-2 text-xs text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--status-flaky-fg)]"
+                  aria-hidden="true"
+                />
+                <span>
+                  {missingConnectionLabels.length === 1
+                    ? `${missingConnectionLabels[0]} is needed by test cases in this project.`
+                    : `${missingConnectionLabels.slice(0, -1).join(", ")} and ${missingConnectionLabels[missingConnectionLabels.length - 1]} are needed by test cases in this project.`}
+                </span>
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setConnectionsOpen(true)}
+              >
+                Connections
+              </Button>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Inline Test Run Results (runs directly here without navigating away) */}
@@ -2637,1001 +2637,1001 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
 
         {testCasesSectionOpen && (
           <div className="space-y-3 border-t border-[var(--border-subtle)] p-4">
-      {/* Compact Single-Row Filter Toolbar */}
-      <div aria-label="Test case filters" className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] max-w-xs flex-1">
-            <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-              aria-hidden="true"
-            />
-            <Input
-              className="h-9 pl-8 text-xs"
-              aria-label="Search test cases"
-              placeholder="Search cases, files, or sheets…"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-            />
-          </div>
+            {/* Compact Single-Row Filter Toolbar */}
+            <div aria-label="Test case filters" className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[200px] max-w-xs flex-1">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    className="h-9 pl-8 text-xs"
+                    aria-label="Search test cases"
+                    placeholder="Search cases, files, or sheets…"
+                    value={filter}
+                    onChange={(event) => setFilter(event.target.value)}
+                  />
+                </div>
 
-          {availableSourceFiles.files.length + (availableSourceFiles.hasManual ? 1 : 0) > 1 && (
-            <SelectField
-              aria-label="Filter by workbook"
-              className="h-9 w-52 text-xs"
-              value={fileFilter}
-              onValueChange={(next) => {
-                setFileFilter(next);
-                setIncludedWorksheets(null);
-              }}
-              options={[
-                { value: "all", label: `All workbooks (${scopedCasesForCounts.length})` },
-                ...availableSourceFiles.files.map((fileName) => {
-                  const count = scopedCasesForCounts.filter(
-                    (c) => (c.content.sourceFile?.trim() || "") === fileName,
-                  ).length;
-                  return {
-                    value: fileName,
-                    label: `${fileName} (${count})`,
-                  };
-                }),
-                ...(availableSourceFiles.hasManual
-                  ? [
-                      {
-                        value: MANUAL_FILE_FILTER,
-                        label: `Custom cases (${scopedCasesForCounts.filter((c) => !c.content.sourceFile?.trim()).length})`,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          )}
+                {availableSourceFiles.files.length + (availableSourceFiles.hasManual ? 1 : 0) > 1 && (
+                  <SelectField
+                    aria-label="Filter by workbook"
+                    className="h-9 w-52 text-xs"
+                    value={fileFilter}
+                    onValueChange={(next) => {
+                      setFileFilter(next);
+                      setIncludedWorksheets(null);
+                    }}
+                    options={[
+                      { value: "all", label: `All workbooks (${scopedCasesForCounts.length})` },
+                      ...availableSourceFiles.files.map((fileName) => {
+                        const count = scopedCasesForCounts.filter(
+                          (c) => (c.content.sourceFile?.trim() || "") === fileName,
+                        ).length;
+                        return {
+                          value: fileName,
+                          label: `${fileName} (${count})`,
+                        };
+                      }),
+                      ...(availableSourceFiles.hasManual
+                        ? [
+                          {
+                            value: MANUAL_FILE_FILTER,
+                            label: `Custom cases (${scopedCasesForCounts.filter((c) => !c.content.sourceFile?.trim()).length})`,
+                          },
+                        ]
+                        : []),
+                    ]}
+                  />
+                )}
 
-          {availableWorksheets.length > 0 && (
-            <div ref={worksheetMenuRef} className="relative">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-haspopup="menu"
-                aria-expanded={worksheetMenuOpen}
-                aria-label="Select worksheets to include"
-                onClick={() => setWorksheetMenuOpen((prev) => !prev)}
-                className={
-                  isWorksheetSubsetActive
-                    ? "h-9 gap-1.5 border-[var(--primary)]/50 bg-[var(--primary)]/10 px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--primary)]/15"
-                    : "h-9 gap-1.5 px-3 text-xs font-normal text-[var(--text-primary)]"
-                }
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                <span className="max-w-[160px] truncate">
-                  {effectiveIncludedWorksheets === null
-                    ? `Worksheets: All (${availableWorksheets.length})`
-                    : effectiveIncludedWorksheets.length === 0
-                      ? "Worksheets: None"
-                      : effectiveIncludedWorksheets.length === 1
-                        ? `Sheet: ${effectiveIncludedWorksheets[0]}`
-                        : `Worksheets: ${effectiveIncludedWorksheets.length}/${availableWorksheets.length}`}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
-              </Button>
+                {availableWorksheets.length > 0 && (
+                  <div ref={worksheetMenuRef} className="relative">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-haspopup="menu"
+                      aria-expanded={worksheetMenuOpen}
+                      aria-label="Select worksheets to include"
+                      onClick={() => setWorksheetMenuOpen((prev) => !prev)}
+                      className={
+                        isWorksheetSubsetActive
+                          ? "h-9 gap-1.5 border-[var(--primary)]/50 bg-[var(--primary)]/10 px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--primary)]/15"
+                          : "h-9 gap-1.5 px-3 text-xs font-normal text-[var(--text-primary)]"
+                      }
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                      <span className="max-w-[160px] truncate">
+                        {effectiveIncludedWorksheets === null
+                          ? `Worksheets: All (${availableWorksheets.length})`
+                          : effectiveIncludedWorksheets.length === 0
+                            ? "Worksheets: None"
+                            : effectiveIncludedWorksheets.length === 1
+                              ? `Sheet: ${effectiveIncludedWorksheets[0]}`
+                              : `Worksheets: ${effectiveIncludedWorksheets.length}/${availableWorksheets.length}`}
+                      </span>
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                    </Button>
 
-              {worksheetMenuOpen && (
-                <div
-                  role="dialog"
-                  aria-label="Worksheets to include"
-                  className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2 shadow-lg"
-                >
-                  <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-1.5 pb-1.5">
-                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                      Include in table &amp; run
-                    </span>
-                    {availableWorksheets.length > 1 && (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--surface-secondary)]"
-                          onClick={() => setIncludedWorksheets(null)}
-                        >
-                          All
-                        </button>
-                        <button
-                          type="button"
-                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-secondary)]"
-                          onClick={() => setIncludedWorksheets([])}
-                        >
-                          None
-                        </button>
+                    {worksheetMenuOpen && (
+                      <div
+                        role="dialog"
+                        aria-label="Worksheets to include"
+                        className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-2 shadow-lg"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-1.5 pb-1.5">
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            Include in table &amp; run
+                          </span>
+                          {availableWorksheets.length > 1 && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--surface-secondary)]"
+                                onClick={() => setIncludedWorksheets(null)}
+                              >
+                                All
+                              </button>
+                              <button
+                                type="button"
+                                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-secondary)]"
+                                onClick={() => setIncludedWorksheets([])}
+                              >
+                                None
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="max-h-60 space-y-0.5 overflow-y-auto">
+                          {availableWorksheets.map((sheetName) => {
+                            const checked =
+                              effectiveIncludedWorksheets === null
+                              || effectiveIncludedWorksheets.includes(sheetName);
+                            const count = scopedCasesForCounts.filter((c) => {
+                              if (fileFilter !== "all") {
+                                const itemFile = c.content.sourceFile?.trim() || "";
+                                if (fileFilter === MANUAL_FILE_FILTER) {
+                                  if (itemFile) return false;
+                                } else if (itemFile !== fileFilter) {
+                                  return false;
+                                }
+                              }
+                              return (c.content.sourceSheet?.trim() || "") === sheetName;
+                            }).length;
+                            return (
+                              <label
+                                key={sheetName}
+                                className="flex cursor-pointer select-none items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-[var(--surface-secondary)]/60"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-[var(--primary)]"
+                                    checked={checked}
+                                    onChange={() => toggleWorksheetIncluded(sheetName)}
+                                  />
+                                  <span className="truncate text-[var(--text-primary)]" title={sheetName}>
+                                    {sheetName}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 tabular-nums text-[11px] text-[var(--text-muted)]">
+                                  {count}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>
-                  <div className="max-h-60 space-y-0.5 overflow-y-auto">
-                    {availableWorksheets.map((sheetName) => {
-                      const checked =
-                        effectiveIncludedWorksheets === null
-                        || effectiveIncludedWorksheets.includes(sheetName);
-                      const count = scopedCasesForCounts.filter((c) => {
-                        if (fileFilter !== "all") {
-                          const itemFile = c.content.sourceFile?.trim() || "";
-                          if (fileFilter === MANUAL_FILE_FILTER) {
-                            if (itemFile) return false;
-                          } else if (itemFile !== fileFilter) {
-                            return false;
-                          }
-                        }
-                        return (c.content.sourceSheet?.trim() || "") === sheetName;
-                      }).length;
-                      return (
-                        <label
-                          key={sheetName}
-                          className="flex cursor-pointer select-none items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-[var(--surface-secondary)]/60"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <input
-                              type="checkbox"
-                              className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-[var(--primary)]"
-                              checked={checked}
-                              onChange={() => toggleWorksheetIncluded(sheetName)}
-                            />
-                            <span className="truncate text-[var(--text-primary)]" title={sheetName}>
-                              {sheetName}
-                            </span>
-                          </span>
-                          <span className="shrink-0 tabular-nums text-[11px] text-[var(--text-muted)]">
-                            {count}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <SelectField
-            aria-label="Filter by status or outcome"
-            className="h-9 w-40 text-xs"
-            value={statusFilter}
-            onValueChange={next => {
-              setStatusFilter(next as StatusFilter);
-              setCasePage(1);
-            }}
-            options={statusOptions}
-          />
-
-          <label
-            className={
-              showApiCheckColumn
-                ? "inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border border-[var(--primary)]/45 bg-[var(--primary)]/10 px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--primary)]/15"
-                : "inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-secondary)]/50 hover:text-[var(--text-primary)]"
-            }
-            title="Show or hide the optional API Check (Beta) column in the table"
-          >
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--primary)]"
-              checked={showApiCheckColumn}
-              onChange={(event) => setShowApiCheckColumn(event.target.checked)}
-            />
-            <span>API Check</span>
-            {allApiEnabledCases.length > 0 ? (
-              <span className="tabular-nums text-[11px] opacity-75">
-                ({allApiEnabledCases.length})
-              </span>
-            ) : (
-              <Badge variant="gold" className="px-1 py-0 text-[9.5px]">
-                Beta
-              </Badge>
-            )}
-          </label>
-
-          {hasActiveFilters && !(fileFilter !== "all" || isWorksheetSubsetActive || statusFilter !== "all") && (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-9 px-2.5 text-xs text-[var(--text-secondary)]"
-              onClick={() => setFilter("")}
-            >
-              Clear
-            </Button>
-          )}
-        </div>
-
-        {/* Active Filter Chips (only shown when filters are narrowing the table/run scope) */}
-        {(fileFilter !== "all" || isWorksheetSubsetActive || statusFilter !== "all") && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {fileFilter !== "all" && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]">
-                <span className="max-w-[200px] truncate" title={fileFilter === MANUAL_FILE_FILTER ? "Custom cases" : fileFilter}>
-                  {fileFilter === MANUAL_FILE_FILTER ? "Custom cases" : fileFilter}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Remove workbook filter"
-                  className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]"
-                  onClick={() => {
-                    setFileFilter("all");
-                    setIncludedWorksheets(null);
-                  }}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            )}
-
-            {effectiveIncludedWorksheets !== null && effectiveIncludedWorksheets.length === 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/60 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]">
-                <span>No worksheets selected</span>
-                <button
-                  type="button"
-                  aria-label="Include all worksheets"
-                  className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  onClick={() => setIncludedWorksheets(null)}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            )}
-
-            {effectiveIncludedWorksheets !== null && effectiveIncludedWorksheets.map((sheetName) => (
-              <span
-                key={sheetName}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/35 bg-[var(--primary)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]"
-              >
-                <span className="max-w-[180px] truncate" title={sheetName}>
-                  {sheetName}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`Exclude worksheet ${sheetName}`}
-                  className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--primary)]/15 hover:text-[var(--text-primary)]"
-                  onClick={() => toggleWorksheetIncluded(sheetName)}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-
-            {statusFilter !== "all" && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]">
-                <span>
-                  Status:{" "}
-                  {statusLabels[statusFilter]}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Clear status filter"
-                  className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]"
-                  onClick={() => setStatusFilter("all")}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            )}
-
-            <button
-              type="button"
-              className="px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              onClick={() => {
-                setFilter("");
-                setFileFilter("all");
-                setIncludedWorksheets(null);
-                setStatusFilter("all");
-              }}
-            >
-              Clear all
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Cross-page selection summary banner */}
-      {canEdit && selectedActive.length > 0 && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 px-3.5 py-2 text-xs text-[var(--text-secondary)]"
-        >
-          <span>
-            <strong className="font-semibold text-[var(--text-primary)] tabular-nums">
-              {selectedActive.length}
-            </strong>{" "}
-            case{selectedActive.length === 1 ? "" : "s"} selected
-            {selectedReady.length !== selectedActive.length ? ` (${selectedReady.length} ready to run)` : ""}
-            {visibleActive.length > pagedVisibleActive.length
-              ? ` across pages (${pagedVisibleActive.filter((item) => selected.includes(item.id)).length} on this page)`
-              : ""}
-            .
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              disabled={isBusy}
-              className="h-7 px-2.5 text-xs"
-              onClick={reviewOrRunBulk}
-            >
-              {isBulkRunning ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {isBulkRunning
-                ? "Running…"
-                : selectedPartition.unprepared.length ? "Check run setup" : `Run selected (${selectedReady.length})`}
-            </Button>
-            {!allVisibleSelected && visibleActive.length > pagedVisibleActive.length ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={isBusy}
-                className="h-7 px-2.5 text-xs"
-                onClick={() => {
-                  const ids = new Set(visibleActive.map((item) => item.id));
-                  setSelected((current) => [...new Set([...current, ...ids])]);
-                }}
-              >
-                Select all {visibleActive.length} matching
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={isBusy}
-              className="h-7 px-2.5 text-xs"
-              onClick={() => setSelected([])}
-            >
-              Clear selection
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Unified Compact Setup & Execution Exclusion Banner */}
-      {canEdit && excludedExecutionCases.length > 0 && (
-        <div
-          role="status"
-          className="rounded-xl border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/60 px-3.5 py-2.5 text-xs text-[var(--text-primary)]"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <AlertTriangle
-                className="h-4 w-4 shrink-0 text-[var(--status-flaky-fg)]"
-                aria-hidden="true"
-              />
-              <span className="font-semibold">
-                {actionableExcludedCases.length > 0 ? (
-                  <>
-                    {actionableExcludedCases.length}{" "}
-                    {hasRunSelection ? "selected " : ""}
-                    case{actionableExcludedCases.length === 1 ? "" : "s"} need setup before running
-                  </>
-                ) : (
-                  <>
-                    {excludedExecutionCases.length}{" "}
-                    {hasRunSelection ? "selected " : ""}
-                    case{excludedExecutionCases.length === 1 ? "" : "s"} excluded (skipped or unsupported)
-                  </>
                 )}
-              </span>
-              {bulkRunIds.length > 0 && (
-                <span className="text-[var(--text-secondary)]">
-                  · {bulkRunIds.length} ready case{bulkRunIds.length === 1 ? "" : "s"} can still run
-                </span>
-              )}
-              {actionableExcludedCases.length > 0 && nonActionableExcludedCount > 0 && (
-                <span className="text-[var(--text-secondary)]">
-                  · {nonActionableExcludedCount} skipped/unsupported
-                </span>
-              )}
-            </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {actionableExcludedCases.length > 0 && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="h-7 px-2.5 text-xs"
-                  disabled={isBusy}
-                  onClick={openBulkResolution}
-                >
-                  Resolve Setup ({actionableExcludedCases.length})
-                </Button>
-              )}
-              {actionableExcludedCases.length > 0 && statusFilter !== "needs_attention" && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs"
-                  disabled={isBusy}
-                  onClick={() => {
-                    setStatusFilter("needs_attention");
+                <SelectField
+                  aria-label="Filter by status or outcome"
+                  className="h-9 w-40 text-xs"
+                  value={statusFilter}
+                  onValueChange={next => {
+                    setStatusFilter(next as StatusFilter);
                     setCasePage(1);
                   }}
+                  options={statusOptions}
+                />
+
+                <label
+                  className={
+                    showApiCheckColumn
+                      ? "inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border border-[var(--primary)]/45 bg-[var(--primary)]/10 px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--primary)]/15"
+                      : "inline-flex h-9 cursor-pointer select-none items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-3 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-secondary)]/50 hover:text-[var(--text-primary)]"
+                  }
+                  title="Show or hide the optional API Check (Beta) column in the table"
                 >
-                  Filter table
-                </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs text-[var(--text-secondary)]"
-                aria-expanded={excludedListOpen}
-                onClick={() => setExcludedListOpen((prev) => !prev)}
-              >
-                {excludedListOpen ? "Hide list" : `Show list (${excludedExecutionCases.length})`}
-                {excludedListOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </Button>
-            </div>
-          </div>
-
-          {excludedListOpen && (
-            <ul className="mt-2.5 space-y-1.5 border-t border-[var(--status-flaky-border)]/60 pt-2.5">
-              {excludedExecutionCases.map((entry) => {
-                const canResolve =
-                  entry.kind === "qa_actionable" || entry.kind === "structural_error";
-                return (
-                  <li
-                    key={entry.item.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 py-1.5"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-                        {entry.item.case_key}
-                      </span>
-                      <Badge
-                        variant={
-                          entry.kind === "platform_limitation" || entry.kind === "skipped"
-                            ? "muted"
-                            : "gold"
-                        }
-                        className="px-1.5 py-0 text-[10px]"
-                      >
-                        {entry.readinessLabel}
-                      </Badge>
-                      <span className="text-[var(--text-secondary)]">
-                        {entry.reason}
-                      </span>
-                    </div>
-                    {canResolve && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 shrink-0 px-2.5 text-xs"
-                        disabled={isBusy}
-                        onClick={() => openCaseResolution(entry)}
-                      >
-                        Resolve
-                      </Button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
-
-      {/* Minimalist Test Case Table (content-aware column widths inside horizontal scroll container) */}
-      <TableContainer
-        className="case-library-table overflow-visible rounded-xl bg-[var(--surface-elevated)]"
-        style={{ containerName: showApiCheckColumn ? "cases-with-api" : "cases" }}
-      >
-        <Table className="table-fixed" aria-label="Test case library">
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              {canEdit && (
-                <TableHead className="w-10 text-center" scope="col">
-                  <label className="inline-flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all cases on this page"
-                      className="h-4 w-4 cursor-pointer rounded align-middle accent-[var(--primary)]"
-                      disabled={!pagedVisibleActive.length || isBusy}
-                      checked={allPageSelected}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        const ids = new Set(pagedVisibleActive.map((item) => item.id));
-                        setSelected((current) =>
-                          checked
-                            ? [...new Set([...current, ...ids])]
-                            : current.filter((id) => !ids.has(id)),
-                        );
-                      }}
-                    />
-                    <span className="case-select-label">Select all on this page</span>
-                  </label>
-                </TableHead>
-              )}
-              <TableHead scope="col">Case</TableHead>
-              <TableHead className="w-[74px]" scope="col">Version</TableHead>
-              {showApiCheckColumn && (
-                <TableHead className="w-[130px]" scope="col">
-                  <span className="inline-flex items-center gap-1">
-                    API Check
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--primary)]"
+                    checked={showApiCheckColumn}
+                    onChange={(event) => setShowApiCheckColumn(event.target.checked)}
+                  />
+                  <span>API Check</span>
+                  {allApiEnabledCases.length > 0 ? (
+                    <span className="tabular-nums text-[11px] opacity-75">
+                      ({allApiEnabledCases.length})
+                    </span>
+                  ) : (
                     <Badge variant="gold" className="px-1 py-0 text-[9.5px]">
                       Beta
                     </Badge>
-                  </span>
-                </TableHead>
-              )}
-              <TableHead className="w-[128px]" scope="col">Status</TableHead>
-              <TableHead className="w-[116px]" scope="col">Result</TableHead>
-              {showApiCheckColumn && showSeparateApiResultColumn && (
-                <TableHead className="w-[112px]" scope="col">
-                  API Result
-                </TableHead>
-              )}
-              <TableHead className="w-[154px]" scope="col">Certification</TableHead>
-              <TableHead className="w-24 text-right" scope="col">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {pagedVisible.map((item) => {
-              const preparation = prepFor(item);
-              const prepBadge = compactPrepBadge(item, preparation);
-              const scenarioPreview = safeCaseScenarioPreview(item.content.title);
-              const latest = currentCaseOutcome(item, outcomes);
-              const caseCertifications = certifications[item.id];
-              const currentCertification = caseCertifications?.find(
-                ({ version }) => version === item.current_version,
-              );
-              const isSelected = selectedActive.includes(item.id);
-              const isInActiveRun = isRunning && runningCaseIds.includes(item.id);
-              const completedInRun = activeProgress?.completedTestCaseIds ?? [];
-              const isFinishedInActiveRun =
-                isInActiveRun &&
-                (activeProgress?.phase === "writeback" ||
-                  activeProgress?.phase === "completed" ||
-                  completedInRun.includes(item.case_key) ||
-                  completedInRun.includes(item.id));
-              const isActivelyExecuting =
-                isInActiveRun &&
-                !isFinishedInActiveRun &&
-                activeProgress?.phase === "execution" &&
-                (activeProgress?.currentTestCaseId === item.case_key ||
-                  activeProgress?.currentTestCaseId === item.id ||
-                  runningCaseIds.length === 1);
-              const canRunCase = canEdit && !item.retired && ready.includes(item);
-              const canPrepareCase =
-                canEdit &&
-                !item.retired &&
-                !ready.includes(item) &&
-                !item.content.draft &&
-                !item.content.skipReason;
-
-              const isPreparing = pendingPreparation?.cases.some(target => target.id === item.id);
-              const canRestoreCase = canEdit && item.retired;
-              const isViewAction = !canRunCase && !canPrepareCase && !canRestoreCase;
-              const action = canRunCase
-                ? {
-                    label: isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run",
-                    Icon: isInActiveRun ? Loader2 : Play,
-                    onClick: () => startRun({
-                      selected: [item.id],
-                      label: `${item.case_key} — ${item.content.title}`,
-                      initiator: "single",
-                    }),
-                  }
-                : canPrepareCase
-                  ? {
-                      label: isPreparing ? "Preparing" : "Prepare",
-                      Icon: isPreparing ? Loader2 : WandSparkles,
-                      onClick: () => void submit({ action: "prepare", selected: [item.id] }, ""),
-                    }
-                  : canRestoreCase
-                    ? {
-                        label: "Restore",
-                        Icon: RotateCcw,
-                        onClick: () => void submit({ action: "restore", id: item.id }, "Case restored."),
-                      }
-                    : { label: "View", Icon: Eye, onClick: () => setPreviewCase(item) };
-              const actionLabel = action.label + " " + item.case_key;
-
-              const menuItems: ActionMenuItem[] = [
-                {
-                  id: "preview",
-                  label: "Details",
-                  icon: <Eye className="h-3.5 w-3.5" />,
-                  onSelect: () => setPreviewCase(item),
-                },
-                ...(preparation && !item.retired
-                  ? [
-                      {
-                        id: "prep-details",
-                        label: "Preparation",
-                        icon: <WandSparkles className="h-3.5 w-3.5" />,
-                        onSelect: () => setPrepDetailTarget({ item, preparation }),
-                      },
-                    ]
-                  : []),
-                ...(canEdit && !item.retired
-                  ? [
-                      {
-                        id: "edit",
-                        label: "Edit",
-                        icon: <Pencil className="h-3.5 w-3.5" />,
-                        disabled: isBusy,
-                        onSelect: () => setEditor(item),
-                      },
-                    ]
-                  : []),
-                {
-                  id: "history",
-                  label: "History",
-                  icon: <History className="h-3.5 w-3.5" />,
-                  href: `/projects/${projectId}/cases/${item.id}`,
-                },
-                ...(canEdit && !item.retired
-                  ? [
-                      {
-                        id: "retire",
-                        label: "Retire",
-                        icon: <Archive className="h-3.5 w-3.5" />,
-                        disabled: isBusy,
-                        onSelect: () => {
-                          setError("");
-                          setRetirement(hasRunSelection
-                            ? { ids: selectedActive, scope: "selected" }
-                            : { ids: [item.id], scope: "single", caseKey: item.case_key });
-                        },
-                      },
-                    ]
-                  : []),
-                ...(canEdit
-                  ? [
-                      {
-                        id: "delete",
-                        label: "Delete",
-                        icon: <Trash2 className="h-3.5 w-3.5" />,
-                        disabled: isBusy,
-                        destructive: true,
-                        onSelect: () => {
-                          setError("");
-                          setDeleteConfirmText("");
-                          setDeletionTarget(item);
-                        },
-                      },
-                    ]
-                  : []),
-              ];
-
-              return (
-                <TableRow
-                  key={item.id}
-                  className={
-                    isSelected
-                      ? "h-[66px] bg-[var(--primary)]/[0.06] transition-colors duration-150"
-                      : "h-[66px] transition-colors duration-150"
-                  }
-                >
-                  {canEdit && (
-                    <TableCell className="case-select text-center">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${item.case_key}`}
-                        className="h-4 w-4 cursor-pointer rounded align-middle accent-[var(--primary)]"
-                        disabled={item.retired || isBusy}
-                        checked={isSelected}
-                        onChange={(event) => {
-                          const checked = event.currentTarget.checked;
-                          setSelected((current) =>
-                            checked
-                              ? [...current.filter((id) => id !== item.id), item.id]
-                              : current.filter((id) => id !== item.id),
-                          );
-                        }}
-                      />
-                    </TableCell>
                   )}
+                </label>
 
-                  <TableCell className="case-description py-2.5">
-                    <div className="flex min-w-0 flex-col items-start gap-1">
+                {hasActiveFilters && !(fileFilter !== "all" || isWorksheetSubsetActive || statusFilter !== "all") && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-9 px-2.5 text-xs text-[var(--text-secondary)]"
+                    onClick={() => setFilter("")}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+
+              {/* Active Filter Chips (only shown when filters are narrowing the table/run scope) */}
+              {(fileFilter !== "all" || isWorksheetSubsetActive || statusFilter !== "all") && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {fileFilter !== "all" && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]">
+                      <span className="max-w-[200px] truncate" title={fileFilter === MANUAL_FILE_FILTER ? "Custom cases" : fileFilter}>
+                        {fileFilter === MANUAL_FILE_FILTER ? "Custom cases" : fileFilter}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setPreviewCase(item)}
-                        aria-label={`Open details for ${item.case_key}`}
-                        className="workbook-case-badge max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-elevated)]"
+                        aria-label="Remove workbook filter"
+                        className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]"
+                        onClick={() => {
+                          setFileFilter("all");
+                          setIncludedWorksheets(null);
+                        }}
                       >
-                        {item.case_key}
+                        <X className="h-3 w-3" aria-hidden="true" />
                       </button>
-                      <p
-                        title={scenarioPreview.text}
-                        className={
-                          scenarioPreview.muted
-                            ? "w-full min-w-0 text-[12.5px] font-normal italic leading-snug text-[var(--text-muted)]"
-                            : "w-full min-w-0 text-[12.5px] font-normal leading-snug text-[var(--text-secondary)]"
-                        }
-                      >
-                        {scenarioPreview.text}
-                      </p>
-                    </div>
-                  </TableCell>
-
-                  {/* Version: Clickable Soft Blue Version Badge -> Direct Version History */}
-                  <TableCell data-label="Version" className="tabular-nums">
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Link
-                          href={`/projects/${projectId}/cases/${item.id}`}
-                          aria-label={`View version history for ${item.case_key} (v${item.current_version})`}
-                          className="workbook-version-badge focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-elevated)]"
-                        >
-                          v{item.current_version}
-                        </Link>
-                      </TooltipTrigger>
-                      <TooltipContent side="top">
-                        View version history
-                      </TooltipContent>
-                    </Tooltip>
-                  </TableCell>
-
-                  {/* Optional API Validation Checkbox + Predefined Fields Modal Trigger Below */}
-                  {showApiCheckColumn && (
-                    <TableCell data-label="API Check">
-                      {(() => {
-                        const apiCfg = item.content.apiValidation;
-                        const apiEnabled = apiCfg?.enabled === true;
-                        const hints = detectPredefinedApiFieldHints(item.content);
-                        const subtext = formatApiValidationSubtext(apiCfg, hints);
-                        const isTogglingThis = togglingApiCaseId === item.id;
-                        return (
-                          <div className="flex flex-col items-start gap-0.5">
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] select-none">
-                              <input
-                                type="checkbox"
-                                aria-label={`Enable API validation for ${item.case_key}`}
-                                className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--primary)]"
-                                disabled={!canEdit || item.retired || isBusy || isTogglingThis}
-                                checked={apiEnabled}
-                                onChange={(event) => {
-                                  void handleToggleCaseApiValidation(item, event.currentTarget.checked);
-                                }}
-                              />
-                              <span>
-                                {isTogglingThis ? "Saving…" : "API Verify"}
-                              </span>
-                            </label>
-                            {(apiEnabled || hints.neededLabels.length > 0) && !item.retired && (
-                              <button
-                                type="button"
-                                disabled={!canEdit || isBusy}
-                                title={subtext.tooltip}
-                                onClick={() => setApiFieldsModalCaseId(item.id)}
-                                className={
-                                  subtext.highlightNeeded && apiEnabled
-                                    ? "max-w-full pl-5 text-left text-[11px] font-medium text-[var(--gold-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ring)]"
-                                    : "max-w-full pl-5 text-left text-[11px] text-[var(--text-secondary)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ring)]"
-                                }
-                              >
-                                {subtext.text}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </TableCell>
+                    </span>
                   )}
 
-                  {/* Status: Case Readiness ONLY */}
-                  <TableCell data-label="Status">
-                    <div className="flex flex-col items-start gap-0.5">
-                      {prepBadge.label === "Review" && preparation ? (
-                        <button
-                          type="button"
-                          aria-haspopup="dialog"
-                          aria-label={`Review preparation details for ${item.case_key}`}
-                          className="cursor-pointer rounded-full hover:underline focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-                          onClick={() => setPrepDetailTarget({ item, preparation })}
-                        >
-                          <Badge variant={prepBadge.variant} title={prepBadge.title}>
-                            Review
-                            <ChevronRight className="h-3 w-3" aria-hidden="true" />
-                          </Badge>
-                        </button>
-                      ) : (
-                        <Badge variant={prepBadge.variant} title={prepBadge.title}>
-                          {prepBadge.label}
-                        </Badge>
-                      )}
-                      {(() => {
-                        const itemPrep = prepFor(item);
-                        if (itemPrep?.verificationSource === "ai") {
-                          return (
-                            <span className="text-[10px] font-medium text-[var(--gold-primary)]">
-                              AI-verified
-                            </span>
-                          );
-                        }
-                        if (itemPrep?.verificationSource === "cached") {
-                          return (
-                            <span className="text-[10px] font-medium text-sky-600 dark:text-sky-300">
-                              Cached · 0 tokens
-                            </span>
-                          );
-                        }
-                        if (itemPrep?.verificationSource === "deterministic") {
-                          return (
-                            <span className="text-[10px] text-[var(--text-muted)]">
-                              Rules · 0 tokens
-                            </span>
-                          );
-                        }
-                        return null;
-                      })()}
-                    </div>
-                  </TableCell>
+                  {effectiveIncludedWorksheets !== null && effectiveIncludedWorksheets.length === 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/60 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]">
+                      <span>No worksheets selected</span>
+                      <button
+                        type="button"
+                        aria-label="Include all worksheets"
+                        className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        onClick={() => setIncludedWorksheets(null)}
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
 
-                  {/* Result: Latest Execution Outcome ONLY */}
-                  <TableCell data-label="Result">
-                    {isInActiveRun ? (
-                      isActivelyExecuting ? (
-                        <Badge
-                          variant="emerald"
-                          className="inline-flex items-center gap-1"
-                          title="Test case is currently executing"
-                        >
-                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                          Running
-                        </Badge>
-                      ) : isFinishedInActiveRun ? (
-                        <Badge
-                          variant="default"
-                          className="inline-flex items-center gap-1 border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                          title="Execution finished for this case; waiting for the run to finalize results."
-                        >
-                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                          Finished
-                        </Badge>
-                      ) : (
-                        <Badge
-                          variant="gold"
-                          className="inline-flex items-center gap-1"
-                          title="Test case is queued in the active execution run"
-                        >
-                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                          Queued
-                        </Badge>
-                      )
-                    ) : !item.retired && latest?.runId ? (
-                      <Link
-                        href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
-                        className="inline-flex items-center hover:opacity-85"
-                        title={`Open run ${latest.runId}`}
+                  {effectiveIncludedWorksheets !== null && effectiveIncludedWorksheets.map((sheetName) => (
+                    <span
+                      key={sheetName}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/35 bg-[var(--primary)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]"
+                    >
+                      <span className="max-w-[180px] truncate" title={sheetName}>
+                        {sheetName}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Exclude worksheet ${sheetName}`}
+                        className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--primary)]/15 hover:text-[var(--text-primary)]"
+                        onClick={() => toggleWorksheetIncluded(sheetName)}
                       >
-                        {renderCaseOutcomeBadge(latest.status)}
-                      </Link>
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+
+                  {statusFilter !== "all" && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/60 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)]">
+                      <span>
+                        Status:{" "}
+                        {statusLabels[statusFilter]}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Clear status filter"
+                        className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]"
+                        onClick={() => setStatusFilter("all")}
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    className="px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    onClick={() => {
+                      setFilter("");
+                      setFileFilter("all");
+                      setIncludedWorksheets(null);
+                      setStatusFilter("all");
+                    }}
+                  >
+                    Clear all
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Cross-page selection summary banner */}
+            {canEdit && selectedActive.length > 0 && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 px-3.5 py-2 text-xs text-[var(--text-secondary)]"
+              >
+                <span>
+                  <strong className="font-semibold text-[var(--text-primary)] tabular-nums">
+                    {selectedActive.length}
+                  </strong>{" "}
+                  case{selectedActive.length === 1 ? "" : "s"} selected
+                  {selectedReady.length !== selectedActive.length ? ` (${selectedReady.length} ready to run)` : ""}
+                  {visibleActive.length > pagedVisibleActive.length
+                    ? ` across pages (${pagedVisibleActive.filter((item) => selected.includes(item.id)).length} on this page)`
+                    : ""}
+                  .
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isBusy}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={reviewOrRunBulk}
+                  >
+                    {isBulkRunning ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     ) : (
-                      <span
-                        className="text-xs text-[var(--text-muted)]"
-                        aria-label="No execution result"
-                      >
-                        —
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {isBulkRunning
+                      ? "Running…"
+                      : selectedPartition.unprepared.length ? "Check run setup" : `Run selected (${selectedReady.length})`}
+                  </Button>
+                  {!allVisibleSelected && visibleActive.length > pagedVisibleActive.length ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isBusy}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => {
+                        const ids = new Set(visibleActive.map((item) => item.id));
+                        setSelected((current) => [...new Set([...current, ...ids])]);
+                      }}
+                    >
+                      Select all {visibleActive.length} matching
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isBusy}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setSelected([])}
+                  >
+                    Clear selection
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Unified Compact Setup & Execution Exclusion Banner */}
+            {canEdit && excludedExecutionCases.length > 0 && (
+              <div
+                role="status"
+                className="rounded-xl border border-[var(--status-flaky-border)] bg-[var(--status-flaky-bg)]/60 px-3.5 py-2.5 text-xs text-[var(--text-primary)]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <AlertTriangle
+                      className="h-4 w-4 shrink-0 text-[var(--status-flaky-fg)]"
+                      aria-hidden="true"
+                    />
+                    <span className="font-semibold">
+                      {actionableExcludedCases.length > 0 ? (
+                        <>
+                          {actionableExcludedCases.length}{" "}
+                          {hasRunSelection ? "selected " : ""}
+                          case{actionableExcludedCases.length === 1 ? "" : "s"} need setup before running
+                        </>
+                      ) : (
+                        <>
+                          {excludedExecutionCases.length}{" "}
+                          {hasRunSelection ? "selected " : ""}
+                          case{excludedExecutionCases.length === 1 ? "" : "s"} excluded (skipped or unsupported)
+                        </>
+                      )}
+                    </span>
+                    {bulkRunIds.length > 0 && (
+                      <span className="text-[var(--text-secondary)]">
+                        · {bulkRunIds.length} ready case{bulkRunIds.length === 1 ? "" : "s"} can still run
                       </span>
                     )}
-                  </TableCell>
-
-                  {/* Separate Conditional API Validation Result Column (Beta — Does not affect UI Result) */}
-                  {showApiCheckColumn && showSeparateApiResultColumn && (
-                    <TableCell data-label="API Result">
-                      {!item.retired && item.content.apiValidation?.enabled ? (
-                        latest?.apiValidation?.enabled && latest.runId ? (
-                          <Link
-                            href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
-                            className="inline-flex items-center hover:opacity-85"
-                            title={latest.apiValidation.summary}
-                          >
-                            <ApiValidationBadge result={latest.apiValidation} compact />
-                          </Link>
-                        ) : (
-                          <Badge
-                            variant="muted"
-                            className="text-[10.5px]"
-                            title="API validation is enabled for this test case and will run on the next execution."
-                          >
-                            Enabled
-                          </Badge>
-                        )
-                      ) : (
-                        <span
-                          className="text-xs text-[var(--text-muted)]"
-                          aria-label="API validation disabled"
-                        >
-                          —
-                        </span>
-                      )}
-                    </TableCell>
-                  )}
-
-                  {/* Certification: Independent Certification State */}
-                  <TableCell data-label="Certification">
-                    {certificationsUnavailable ? (
-                      <span className="text-xs text-[var(--text-secondary)]">Unavailable</span>
-                    ) : currentCertification ? (
-                      <QaCaseCertificationLink
-                        projectId={projectId}
-                        certification={currentCertification}
-                      />
-                    ) : (
-                      <Badge variant="muted">Not certified</Badge>
+                    {actionableExcludedCases.length > 0 && nonActionableExcludedCount > 0 && (
+                      <span className="text-[var(--text-secondary)]">
+                        · {nonActionableExcludedCount} skipped/unsupported
+                      </span>
                     )}
-                  </TableCell>
+                  </div>
 
-                  {/* Actions */}
-                  <TableCell className="case-actions text-right">
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <IconButton
-                            size="icon-sm"
-                            variant={canRunCase ? "secondary" : "outline"}
-                            aria-label={actionLabel}
-                            disabled={isBusy && !isViewAction}
-                            onClick={action.onClick}
-                          >
-                            <action.Icon aria-hidden="true" className={action.Icon === Loader2 ? "animate-spin" : undefined} />
-                          </IconButton>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">{actionLabel}</TooltipContent>
-                      </Tooltip>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {actionableExcludedCases.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 px-2.5 text-xs"
+                        disabled={isBusy}
+                        onClick={openBulkResolution}
+                      >
+                        Resolve Setup ({actionableExcludedCases.length})
+                      </Button>
+                    )}
+                    {actionableExcludedCases.length > 0 && statusFilter !== "needs_attention" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setStatusFilter("needs_attention");
+                          setCasePage(1);
+                        }}
+                      >
+                        Filter table
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs text-[var(--text-secondary)]"
+                      aria-expanded={excludedListOpen}
+                      onClick={() => setExcludedListOpen((prev) => !prev)}
+                    >
+                      {excludedListOpen ? "Hide list" : `Show list (${excludedExecutionCases.length})`}
+                      {excludedListOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
 
-                      <ActionMenu
-                        items={menuItems}
-                        triggerLabel={`More actions for ${item.case_key}`}
-                      />
-                    </div>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-            {!visible.length && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  className="p-6 text-center text-sm text-[var(--text-muted)]"
-                  colSpan={
-                    (canEdit ? 1 : 0)
-                    + 6
-                    + (showApiCheckColumn ? 1 : 0)
-                    + (showApiCheckColumn && showSeparateApiResultColumn ? 1 : 0)
-                  }
-                >
-                  {showRetired
-                    ? "No retired cases match this filter."
-                    : cases.length === 0
-                      ? "Upload an Excel workbook above or create a custom test case to get started."
-                      : "No active cases match this filter."}
-                </TableCell>
-              </TableRow>
+                {excludedListOpen && (
+                  <ul className="mt-2.5 space-y-1.5 border-t border-[var(--status-flaky-border)]/60 pt-2.5">
+                    {excludedExecutionCases.map((entry) => {
+                      const canResolve =
+                        entry.kind === "qa_actionable" || entry.kind === "structural_error";
+                      return (
+                        <li
+                          key={entry.item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-2.5 py-1.5"
+                        >
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                              {entry.item.case_key}
+                            </span>
+                            <Badge
+                              variant={
+                                entry.kind === "platform_limitation" || entry.kind === "skipped"
+                                  ? "muted"
+                                  : "gold"
+                              }
+                              className="px-1.5 py-0 text-[10px]"
+                            >
+                              {entry.readinessLabel}
+                            </Badge>
+                            <span className="text-[var(--text-secondary)]">
+                              {entry.reason}
+                            </span>
+                          </div>
+                          {canResolve && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 shrink-0 px-2.5 text-xs"
+                              disabled={isBusy}
+                              onClick={() => openCaseResolution(entry)}
+                            >
+                              Resolve
+                            </Button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             )}
-          </TableBody>
-        </Table>
-      </TableContainer>
 
-      {visible.length > 10 || casePageSize !== 10 ? (
-        <Pagination
-          currentPage={caseBounds.currentPage}
-          totalItems={visible.length}
-          pageSize={casePageSize}
-          pageSizeOptions={[10, 25, 50]}
-          itemLabel="test cases"
-          ariaLabel="Test case library pagination"
-          onPageChange={setCasePage}
-          onPageSizeChange={(nextSize) => {
-            setCasePageSize(nextSize);
-            setCasePage(1);
-          }}
-        />
-      ) : null}
+            {/* Minimalist Test Case Table (content-aware column widths inside horizontal scroll container) */}
+            <TableContainer
+              className="case-library-table overflow-visible rounded-xl bg-[var(--surface-elevated)]"
+              style={{ containerName: showApiCheckColumn ? "cases-with-api" : "cases" }}
+            >
+              <Table className="table-fixed" aria-label="Test case library">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    {canEdit && (
+                      <TableHead className="w-10 text-center" scope="col">
+                        <label className="inline-flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all cases on this page"
+                            className="h-4 w-4 cursor-pointer rounded align-middle accent-[var(--primary)]"
+                            disabled={!pagedVisibleActive.length || isBusy}
+                            checked={allPageSelected}
+                            onChange={(event) => {
+                              const checked = event.currentTarget.checked;
+                              const ids = new Set(pagedVisibleActive.map((item) => item.id));
+                              setSelected((current) =>
+                                checked
+                                  ? [...new Set([...current, ...ids])]
+                                  : current.filter((id) => !ids.has(id)),
+                              );
+                            }}
+                          />
+                          <span className="case-select-label">Select all on this page</span>
+                        </label>
+                      </TableHead>
+                    )}
+                    <TableHead scope="col">Case</TableHead>
+                    <TableHead className="w-[74px]" scope="col">Version</TableHead>
+                    {showApiCheckColumn && (
+                      <TableHead className="w-[130px]" scope="col">
+                        <span className="inline-flex items-center gap-1">
+                          API Check
+                          <Badge variant="gold" className="px-1 py-0 text-[9.5px]">
+                            Beta
+                          </Badge>
+                        </span>
+                      </TableHead>
+                    )}
+                    <TableHead className="w-[128px]" scope="col">Status</TableHead>
+                    <TableHead className="w-[116px]" scope="col">Result</TableHead>
+                    {showApiCheckColumn && showSeparateApiResultColumn && (
+                      <TableHead className="w-[112px]" scope="col">
+                        API Result
+                      </TableHead>
+                    )}
+                    <TableHead className="w-[154px]" scope="col">Certification</TableHead>
+                    <TableHead className="w-24 text-right" scope="col">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {pagedVisible.map((item) => {
+                    const preparation = prepFor(item);
+                    const prepBadge = compactPrepBadge(item, preparation);
+                    const scenarioPreview = safeCaseScenarioPreview(item.content.title);
+                    const latest = currentCaseOutcome(item, outcomes);
+                    const caseCertifications = certifications[item.id];
+                    const currentCertification = caseCertifications?.find(
+                      ({ version }) => version === item.current_version,
+                    );
+                    const isSelected = selectedActive.includes(item.id);
+                    const isInActiveRun = isRunning && runningCaseIds.includes(item.id);
+                    const completedInRun = activeProgress?.completedTestCaseIds ?? [];
+                    const isFinishedInActiveRun =
+                      isInActiveRun &&
+                      (activeProgress?.phase === "writeback" ||
+                        activeProgress?.phase === "completed" ||
+                        completedInRun.includes(item.case_key) ||
+                        completedInRun.includes(item.id));
+                    const isActivelyExecuting =
+                      isInActiveRun &&
+                      !isFinishedInActiveRun &&
+                      activeProgress?.phase === "execution" &&
+                      (activeProgress?.currentTestCaseId === item.case_key ||
+                        activeProgress?.currentTestCaseId === item.id ||
+                        runningCaseIds.length === 1);
+                    const canRunCase = canEdit && !item.retired && ready.includes(item);
+                    const canPrepareCase =
+                      canEdit &&
+                      !item.retired &&
+                      !ready.includes(item) &&
+                      !item.content.draft &&
+                      !item.content.skipReason;
+
+                    const isPreparing = pendingPreparation?.cases.some(target => target.id === item.id);
+                    const canRestoreCase = canEdit && item.retired;
+                    const isViewAction = !canRunCase && !canPrepareCase && !canRestoreCase;
+                    const action = canRunCase
+                      ? {
+                        label: isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run",
+                        Icon: isInActiveRun ? Loader2 : Play,
+                        onClick: () => startRun({
+                          selected: [item.id],
+                          label: `${item.case_key} — ${item.content.title}`,
+                          initiator: "single",
+                        }),
+                      }
+                      : canPrepareCase
+                        ? {
+                          label: isPreparing ? "Preparing" : "Prepare",
+                          Icon: isPreparing ? Loader2 : WandSparkles,
+                          onClick: () => void submit({ action: "prepare", selected: [item.id] }, ""),
+                        }
+                        : canRestoreCase
+                          ? {
+                            label: "Restore",
+                            Icon: RotateCcw,
+                            onClick: () => void submit({ action: "restore", id: item.id }, "Case restored."),
+                          }
+                          : { label: "View", Icon: Eye, onClick: () => setPreviewCase(item) };
+                    const actionLabel = action.label + " " + item.case_key;
+
+                    const menuItems: ActionMenuItem[] = [
+                      {
+                        id: "preview",
+                        label: "Details",
+                        icon: <Eye className="h-3.5 w-3.5" />,
+                        onSelect: () => setPreviewCase(item),
+                      },
+                      ...(preparation && !item.retired
+                        ? [
+                          {
+                            id: "prep-details",
+                            label: "Preparation",
+                            icon: <WandSparkles className="h-3.5 w-3.5" />,
+                            onSelect: () => setPrepDetailTarget({ item, preparation }),
+                          },
+                        ]
+                        : []),
+                      ...(canEdit && !item.retired
+                        ? [
+                          {
+                            id: "edit",
+                            label: "Edit",
+                            icon: <Pencil className="h-3.5 w-3.5" />,
+                            disabled: isBusy,
+                            onSelect: () => setEditor(item),
+                          },
+                        ]
+                        : []),
+                      {
+                        id: "history",
+                        label: "History",
+                        icon: <History className="h-3.5 w-3.5" />,
+                        href: `/projects/${projectId}/cases/${item.id}`,
+                      },
+                      ...(canEdit && !item.retired
+                        ? [
+                          {
+                            id: "retire",
+                            label: "Retire",
+                            icon: <Archive className="h-3.5 w-3.5" />,
+                            disabled: isBusy,
+                            onSelect: () => {
+                              setError("");
+                              setRetirement(hasRunSelection
+                                ? { ids: selectedActive, scope: "selected" }
+                                : { ids: [item.id], scope: "single", caseKey: item.case_key });
+                            },
+                          },
+                        ]
+                        : []),
+                      ...(canEdit
+                        ? [
+                          {
+                            id: "delete",
+                            label: "Delete",
+                            icon: <Trash2 className="h-3.5 w-3.5" />,
+                            disabled: isBusy,
+                            destructive: true,
+                            onSelect: () => {
+                              setError("");
+                              setDeleteConfirmText("");
+                              setDeletionTarget(item);
+                            },
+                          },
+                        ]
+                        : []),
+                    ];
+
+                    return (
+                      <TableRow
+                        key={item.id}
+                        className={
+                          isSelected
+                            ? "h-[66px] bg-[var(--primary)]/[0.06] transition-colors duration-150"
+                            : "h-[66px] transition-colors duration-150"
+                        }
+                      >
+                        {canEdit && (
+                          <TableCell className="case-select text-center">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${item.case_key}`}
+                              className="h-4 w-4 cursor-pointer rounded align-middle accent-[var(--primary)]"
+                              disabled={item.retired || isBusy}
+                              checked={isSelected}
+                              onChange={(event) => {
+                                const checked = event.currentTarget.checked;
+                                setSelected((current) =>
+                                  checked
+                                    ? [...current.filter((id) => id !== item.id), item.id]
+                                    : current.filter((id) => id !== item.id),
+                                );
+                              }}
+                            />
+                          </TableCell>
+                        )}
+
+                        <TableCell className="case-description py-2.5">
+                          <div className="flex min-w-0 flex-col items-start gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewCase(item)}
+                              aria-label={`Open details for ${item.case_key}`}
+                              className="workbook-case-badge max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-elevated)]"
+                            >
+                              {item.case_key}
+                            </button>
+                            <p
+                              title={scenarioPreview.text}
+                              className={
+                                scenarioPreview.muted
+                                  ? "w-full min-w-0 text-[12.5px] font-normal italic leading-snug text-[var(--text-muted)]"
+                                  : "w-full min-w-0 text-[12.5px] font-normal leading-snug text-[var(--text-secondary)]"
+                              }
+                            >
+                              {scenarioPreview.text}
+                            </p>
+                          </div>
+                        </TableCell>
+
+                        {/* Version: Clickable Soft Blue Version Badge -> Direct Version History */}
+                        <TableCell data-label="Version" className="tabular-nums">
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Link
+                                href={`/projects/${projectId}/cases/${item.id}`}
+                                aria-label={`View version history for ${item.case_key} (v${item.current_version})`}
+                                className="workbook-version-badge focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-elevated)]"
+                              >
+                                v{item.current_version}
+                              </Link>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                              View version history
+                            </TooltipContent>
+                          </Tooltip>
+                        </TableCell>
+
+                        {/* Optional API Validation Checkbox + Predefined Fields Modal Trigger Below */}
+                        {showApiCheckColumn && (
+                          <TableCell data-label="API Check">
+                            {(() => {
+                              const apiCfg = item.content.apiValidation;
+                              const apiEnabled = apiCfg?.enabled === true;
+                              const hints = detectPredefinedApiFieldHints(item.content);
+                              const subtext = formatApiValidationSubtext(apiCfg, hints);
+                              const isTogglingThis = togglingApiCaseId === item.id;
+                              return (
+                                <div className="flex flex-col items-start gap-0.5">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] select-none">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Enable API validation for ${item.case_key}`}
+                                      className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--primary)]"
+                                      disabled={!canEdit || item.retired || isBusy || isTogglingThis}
+                                      checked={apiEnabled}
+                                      onChange={(event) => {
+                                        void handleToggleCaseApiValidation(item, event.currentTarget.checked);
+                                      }}
+                                    />
+                                    <span>
+                                      {isTogglingThis ? "Saving…" : "API Verify"}
+                                    </span>
+                                  </label>
+                                  {(apiEnabled || hints.neededLabels.length > 0) && !item.retired && (
+                                    <button
+                                      type="button"
+                                      disabled={!canEdit || isBusy}
+                                      title={subtext.tooltip}
+                                      onClick={() => setApiFieldsModalCaseId(item.id)}
+                                      className={
+                                        subtext.highlightNeeded && apiEnabled
+                                          ? "max-w-full pl-5 text-left text-[11px] font-medium text-[var(--gold-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ring)]"
+                                          : "max-w-full pl-5 text-left text-[11px] text-[var(--text-secondary)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ring)]"
+                                      }
+                                    >
+                                      {subtext.text}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </TableCell>
+                        )}
+
+                        {/* Status: Case Readiness ONLY */}
+                        <TableCell data-label="Status">
+                          <div className="flex flex-col items-start gap-0.5">
+                            {prepBadge.label === "Review" && preparation ? (
+                              <button
+                                type="button"
+                                aria-haspopup="dialog"
+                                aria-label={`Review preparation details for ${item.case_key}`}
+                                className="cursor-pointer rounded-full hover:underline focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                                onClick={() => setPrepDetailTarget({ item, preparation })}
+                              >
+                                <Badge variant={prepBadge.variant} title={prepBadge.title}>
+                                  Review
+                                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                                </Badge>
+                              </button>
+                            ) : (
+                              <Badge variant={prepBadge.variant} title={prepBadge.title}>
+                                {prepBadge.label}
+                              </Badge>
+                            )}
+                            {(() => {
+                              const itemPrep = prepFor(item);
+                              if (itemPrep?.verificationSource === "ai") {
+                                return (
+                                  <span className="text-[10px] font-medium text-[var(--gold-primary)]">
+                                    AI-verified
+                                  </span>
+                                );
+                              }
+                              if (itemPrep?.verificationSource === "cached") {
+                                return (
+                                  <span className="text-[10px] font-medium text-sky-600 dark:text-sky-300">
+                                    Cached · 0 tokens
+                                  </span>
+                                );
+                              }
+                              if (itemPrep?.verificationSource === "deterministic") {
+                                return (
+                                  <span className="text-[10px] text-[var(--text-muted)]">
+                                    Rules · 0 tokens
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
+                          </div>
+                        </TableCell>
+
+                        {/* Result: Latest Execution Outcome ONLY */}
+                        <TableCell data-label="Result">
+                          {isInActiveRun ? (
+                            isActivelyExecuting ? (
+                              <Badge
+                                variant="emerald"
+                                className="inline-flex items-center gap-1"
+                                title="Test case is currently executing"
+                              >
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                Running
+                              </Badge>
+                            ) : isFinishedInActiveRun ? (
+                              <Badge
+                                variant="default"
+                                className="inline-flex items-center gap-1 border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                title="Execution finished for this case; waiting for the run to finalize results."
+                              >
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                                Finished
+                              </Badge>
+                            ) : (
+                              <Badge
+                                variant="gold"
+                                className="inline-flex items-center gap-1"
+                                title="Test case is queued in the active execution run"
+                              >
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                Queued
+                              </Badge>
+                            )
+                          ) : !item.retired && latest?.runId ? (
+                            <Link
+                              href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
+                              className="inline-flex items-center hover:opacity-85"
+                              title={`Open run ${latest.runId}`}
+                            >
+                              {renderCaseOutcomeBadge(latest.status)}
+                            </Link>
+                          ) : (
+                            <span
+                              className="text-xs text-[var(--text-muted)]"
+                              aria-label="No execution result"
+                            >
+                              —
+                            </span>
+                          )}
+                        </TableCell>
+
+                        {/* Separate Conditional API Validation Result Column (Beta — Does not affect UI Result) */}
+                        {showApiCheckColumn && showSeparateApiResultColumn && (
+                          <TableCell data-label="API Result">
+                            {!item.retired && item.content.apiValidation?.enabled ? (
+                              latest?.apiValidation?.enabled && latest.runId ? (
+                                <Link
+                                  href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
+                                  className="inline-flex items-center hover:opacity-85"
+                                  title={latest.apiValidation.summary}
+                                >
+                                  <ApiValidationBadge result={latest.apiValidation} compact />
+                                </Link>
+                              ) : (
+                                <Badge
+                                  variant="muted"
+                                  className="text-[10.5px]"
+                                  title="API validation is enabled for this test case and will run on the next execution."
+                                >
+                                  Enabled
+                                </Badge>
+                              )
+                            ) : (
+                              <span
+                                className="text-xs text-[var(--text-muted)]"
+                                aria-label="API validation disabled"
+                              >
+                                —
+                              </span>
+                            )}
+                          </TableCell>
+                        )}
+
+                        {/* Certification: Independent Certification State */}
+                        <TableCell data-label="Certification">
+                          {certificationsUnavailable ? (
+                            <span className="text-xs text-[var(--text-secondary)]">Unavailable</span>
+                          ) : currentCertification ? (
+                            <QaCaseCertificationLink
+                              projectId={projectId}
+                              certification={currentCertification}
+                            />
+                          ) : (
+                            <Badge variant="muted">Not certified</Badge>
+                          )}
+                        </TableCell>
+
+                        {/* Actions */}
+                        <TableCell className="case-actions text-right">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <IconButton
+                                  size="icon-sm"
+                                  variant={canRunCase ? "secondary" : "outline"}
+                                  aria-label={actionLabel}
+                                  disabled={isBusy && !isViewAction}
+                                  onClick={action.onClick}
+                                >
+                                  <action.Icon aria-hidden="true" className={action.Icon === Loader2 ? "animate-spin" : undefined} />
+                                </IconButton>
+                              </TooltipTrigger>
+                              <TooltipContent side="top">{actionLabel}</TooltipContent>
+                            </Tooltip>
+
+                            <ActionMenu
+                              items={menuItems}
+                              triggerLabel={`More actions for ${item.case_key}`}
+                            />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {!visible.length && (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell
+                        className="p-6 text-center text-sm text-[var(--text-muted)]"
+                        colSpan={
+                          (canEdit ? 1 : 0)
+                          + 6
+                          + (showApiCheckColumn ? 1 : 0)
+                          + (showApiCheckColumn && showSeparateApiResultColumn ? 1 : 0)
+                        }
+                      >
+                        {showRetired
+                          ? "No retired cases match this filter."
+                          : cases.length === 0
+                            ? "Upload an Excel workbook above or create a custom test case to get started."
+                            : "No active cases match this filter."}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+
+            {visible.length > 10 || casePageSize !== 10 ? (
+              <Pagination
+                currentPage={caseBounds.currentPage}
+                totalItems={visible.length}
+                pageSize={casePageSize}
+                pageSizeOptions={[10, 25, 50]}
+                itemLabel="test cases"
+                ariaLabel="Test case library pagination"
+                onPageChange={setCasePage}
+                onPageSizeChange={(nextSize) => {
+                  setCasePageSize(nextSize);
+                  setCasePage(1);
+                }}
+              />
+            ) : null}
           </div>
         )}
       </section>
@@ -3778,8 +3778,8 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
                     || Boolean(initialFocusRequirement)
                     || Boolean(
                       existingPrepStatus
-                        && existingPrepStatus !== "READY"
-                        && existingPrepStatus !== "SKIPPED",
+                      && existingPrepStatus !== "READY"
+                      && existingPrepStatus !== "SKIPPED",
                     ));
                 void submit(
                   {
@@ -4029,15 +4029,15 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
         currentCertification={
           previewCase
             ? certifications[previewCase.id]?.find(
-                ({ version }) => version === previewCase.current_version,
-              )
+              ({ version }) => version === previewCase.current_version,
+            )
             : undefined
         }
         previousCertification={
           previewCase
             ? certifications[previewCase.id]?.find(
-                ({ version }) => version < previewCase.current_version,
-              )
+              ({ version }) => version < previewCase.current_version,
+            )
             : undefined
         }
         certificationsUnavailable={certificationsUnavailable}
@@ -4050,8 +4050,8 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
         vaultTokenCount={
           previewCase
             ? collectVaultTokenIdsFromFields(
-                previewCase.content as unknown as Record<string, unknown>,
-              ).length
+              previewCase.content as unknown as Record<string, unknown>,
+            ).length
             : 0
         }
         isRevealed={previewCase ? Boolean(revealedCaseIds[previewCase.id]) : false}
@@ -4064,9 +4064,9 @@ if (activity && (signal?.aborted || (cause instanceof DOMException && cause.name
         canEdit={canEdit}
         canRun={Boolean(
           previewCase &&
-            canEdit &&
-            !previewCase.retired &&
-            ready.includes(previewCase),
+          canEdit &&
+          !previewCase.retired &&
+          ready.includes(previewCase),
         )}
         isBusy={isBusy}
         isRunningThisCase={Boolean(
@@ -4441,7 +4441,7 @@ function InlineRunResultsPanel({
             const showDetailed = detailedCaseIds.has(item.caseId);
             return (
               <details key={item.caseId} className="rounded-lg border p-3.5" open={item.status !== "PASS"}>
-                  <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
+                <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm font-medium">
                   <span>{item.key}</span>
                   <span>·</span>
                   <span>{maskText(item.title)}</span>
@@ -5217,9 +5217,8 @@ function CaseEditor({
                 </div>
               </div>
               <ChevronDown
-                className={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
-                  isAdvancedExpanded ? "rotate-180" : ""
-                }`}
+                className={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${isAdvancedExpanded ? "rotate-180" : ""
+                  }`}
                 aria-hidden="true"
               />
             </button>

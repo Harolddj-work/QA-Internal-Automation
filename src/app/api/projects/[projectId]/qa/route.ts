@@ -349,9 +349,9 @@ export async function POST(request: Request, context: { params: Promise<{ projec
               missing, zendesk, zendeskAccount: account, hasZendeskAccount,
               ...(accountValidation
                 ? {
-                    zendeskValidationOutcome: accountValidation.outcome,
-                    ...(accountValidation.reason ? { zendeskValidationReason: accountValidation.reason } : {}),
-                  }
+                  zendeskValidationOutcome: accountValidation.outcome,
+                  ...(accountValidation.reason ? { zendeskValidationReason: accountValidation.reason } : {}),
+                }
                 : {}),
             }, { headers: privateHeaders });
           }
@@ -390,33 +390,35 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         request.signal.throwIfAborted();
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
-              ...entry,
-              reasons: entry.reasons.map((r) => redactSecretValuesInText(r, secretValues)),
-              ...(entry.browserQuestions ? {
-                browserQuestions: entry.browserQuestions.map(question => ({
-                  field: question.field,
-                  prompt: redactSecretValuesInText(question.prompt, secretValues),
-                  ...(question.sharedKey ? { sharedKey: redactSecretValuesInText(question.sharedKey, secretValues) } : {}),
-                })),
-              } : {}),
-              ...(entry.actions
-                ? { actions: entry.actions.map((a) => redactSecretValuesInText(a, secretValues)) }
-                : {}),
-              ...(entry.assertions
-                ? {
-                    assertions: entry.assertions.map((a) =>
-                      redactSecretValuesInText(a, secretValues),
-                    ),
-                  }
-                : {}),
-            }))
+            ...entry,
+            reasons: entry.reasons.map((r) => redactSecretValuesInText(r, secretValues)),
+            ...(entry.browserQuestions ? {
+              browserQuestions: entry.browserQuestions.map(question => ({
+                field: question.field,
+                prompt: redactSecretValuesInText(question.prompt, secretValues),
+                ...(question.sharedKey ? { sharedKey: redactSecretValuesInText(question.sharedKey, secretValues) } : {}),
+              })),
+            } : {}),
+            ...(entry.actions
+              ? { actions: entry.actions.map((a) => redactSecretValuesInText(a, secretValues)) }
+              : {}),
+            ...(entry.assertions
+              ? {
+                assertions: entry.assertions.map((a) =>
+                  redactSecretValuesInText(a, secretValues),
+                ),
+              }
+              : {}),
+          }))
           : rawPreparation;
-        return Response.json({ preparation: preparation.map(entry => {
-          const reason = missingLogins.get(entry.id);
-          return reason && entry.status === "READY"
-            ? { ...entry, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: [reason] }
-            : entry;
-        }) }, { headers: privateHeaders });
+        return Response.json({
+          preparation: preparation.map(entry => {
+            const reason = missingLogins.get(entry.id);
+            return reason && entry.status === "READY"
+              ? { ...entry, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: [reason] }
+              : entry;
+          })
+        }, { headers: privateHeaders });
       }
 
       if (body.action === "reveal_credentials") {
@@ -560,11 +562,11 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           const currentConfig = item.content.apiValidation;
           const mergedConfig = nextApiValidation
             ? {
-                ...nextApiValidation,
-                enabled: preserveEnabledFlag
-                  ? Boolean(currentConfig?.enabled)
-                  : nextApiValidation.enabled,
-              }
+              ...nextApiValidation,
+              enabled: preserveEnabledFlag
+                ? Boolean(currentConfig?.enabled)
+                : nextApiValidation.enabled,
+            }
             : undefined;
           const updatedContent = {
             ...item.content,

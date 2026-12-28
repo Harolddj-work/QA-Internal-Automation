@@ -1023,7 +1023,7 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
         : undefined;
       const thresholdPolicy =
         rawIntent.thresholdPolicy === "reporting_only_pending_aiv06_calibration"
-        || rawIntent.thresholdPolicy === "approved_thresholds_enforced"
+          || rawIntent.thresholdPolicy === "approved_thresholds_enforced"
           ? rawIntent.thresholdPolicy
           : undefined;
       let approvedThresholds: IntentAlignmentConfig["approvedThresholds"];
