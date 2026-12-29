@@ -26,7 +26,7 @@ function unique(values: string[]): string[] {
   });
 }
 
-export function validatePlan(plan: PlannerResult, expectedOutput: string | null, channel: string | null = null): ValidationResult {
+export function validatePlan(plan: PlannerResult, expectedOutput: string | null, channel: string | null = null, hasTopicCheck = false): ValidationResult {
   const issues: string[] = [];
   const adapters = new Set<AdapterName>();
 
@@ -92,7 +92,7 @@ export function validatePlan(plan: PlannerResult, expectedOutput: string | null,
   }
   if (plan.clarificationQuestions.length > 0) issues.push("QA clarification is required.");
   if (!expectedOutput?.trim()) issues.push("Expected Output is missing; no default passing assertion will be invented.");
-  if (plan.assertions.length === 0 && plan.verificationRequirements.length === 0) {
+  if (!hasTopicCheck && plan.assertions.length === 0 && plan.verificationRequirements.length === 0) {
     issues.push("No measurable assertion or explicit verification requirement was generated.");
   }
 

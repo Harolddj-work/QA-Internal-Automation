@@ -55,6 +55,8 @@ export interface PrepareLibraryCasesOptions {
   environmentId?: string | undefined;
   enableAiAnalysis?: boolean | undefined;
   deterministicOnly?: boolean | undefined;
+  hasEmailConnection?: boolean | undefined;
+  connectedZendeskIdentities?: ReadonlySet<string> | undefined;
 }
 
 interface AiAnalyzerModule {
@@ -97,16 +99,19 @@ function mapPreparationStatusToReadiness(status: CasePreparation["status"]): Aut
   }
 }
 
-function regressionSetupHints(steps: string, testData: string): string[] {
+function regressionSetupHints(steps: string, testData: string, hasEmailConnection?: boolean): string[] {
   const hints: string[] = [];
+  const usesExplicitSmtp = /\bsend\s+email(?:\s+(?:using|from|with)\s+test\s+data|\s+to\s+")/i.test(steps);
   if (/\b(?:send(?:s)? (?:a|an|the|new) (?:[^\r\n.]{0,45} )?email|opens? (?:their|the customer's) (?:email )?inbox)\b/i.test(steps)) {
-    if (!/^\s*recipient\s*:/im.test(testData) && !/\b[\w.+-]+@[\w.-]+\.\w{2,}\b/.test(`${steps}\n${testData}`)) hints.push("Add the exact test recipient address in Test Data.");
-    if (!/^\s*(?:email )?subject\s*:/im.test(testData)) hints.push("Add a test email subject so the inbox and Zendesk cases can find the same message.");
-    if (!/^\s*(?:email body|message text|body)\s*:/im.test(testData)) hints.push("Add the exact test email body, including any keywords the case depends on.");
-    if (!/https?:\/\/(?:mail\.google\.com|outlook\.[^/]+)\b/i.test(`${steps}\n${testData}`)) hints.push("Add the test webmail URL and state which account sends the message or checks the inbox.");
+    if (!/^\s*(?:recipient|to|email_to)\s*:/im.test(testData) && !/\b[\w.+-]+@[\w.-]+\.\w{2,}\b/.test(`${steps}\n${testData}`)) hints.push("Test Data: Add the exact test recipient address (TO or RECIPIENT) in Test Data.");
+    if (!/^\s*(?:email )?subject\s*:/im.test(testData)) hints.push("Test Data: Add a test email SUBJECT so the inbox and Zendesk cases can correlate the same message.");
+    if (!/^\s*(?:email body|message text|body)\s*:/im.test(testData)) hints.push("Test Data: Add the exact test email BODY, including any keywords the case depends on.");
+    if (!hasEmailConnection && !usesExplicitSmtp && !/https?:\/\/(?:mail\.google\.com|outlook\.[^/]+)\b/i.test(`${steps}\n${testData}`)) {
+      hints.push("Connections: Connect an Email (SMTP / IMAP) mailbox in Connections, or add a webmail URL for browser-based email.");
+    }
   }
   if (/\b(?:previous test|previous case|same ticket|ticket you created)\b/i.test(steps)) {
-    hints.push("Provide the existing ticket URL or say which case creates the ticket and how this case should find it.");
+    hints.push("Dependencies: Provide the existing ticket URL or configure a prerequisite case dependency.");
   }
   return hints;
 }
@@ -249,14 +254,17 @@ export async function prepareLibraryCases(
       ] });
       return [];
     }
-    if (!content.identity?.observerCheck && (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
+    if (!content.identity?.observerCheck && !content.identity?.observer && (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
       || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`))) {
       results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
-        "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
+        "This case changes Zendesk accounts during the test. Configure an observer identity in Advanced → Identities (or split into separate cases).",
       ] });
       return [];
     }
-    const authoring = resolveBrowserAuthoring({ channel: content.channel, testData, testSteps: steps, expectedOutput: expected });
+    const authoring = resolveBrowserAuthoring(
+      { channel: content.channel, testData, testSteps: steps, expectedOutput: expected },
+      { hasSmtpConnection: options?.hasEmailConnection },
+    );
     if (authoring.questions.length) {
       results.set(id, {
         id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input",
@@ -264,10 +272,15 @@ export async function prepareLibraryCases(
       });
       return [];
     }
+    const hasStructuredVerification = Boolean(
+      content.semanticEvaluation?.enabled || content.asyncVerification,
+    );
     const missing = [
       ["Title", title],
       ["Test steps", steps],
-      ["Expected result", authoring.expectedOutput || resolvePlainWidgetAuthoring({ channel: content.channel, testSteps: steps, testData, expectedOutput: expected })?.reply],
+      ...(hasStructuredVerification
+        ? []
+        : [["Expected result", authoring.expectedOutput || resolvePlainWidgetAuthoring({ channel: content.channel, testSteps: steps, testData, expectedOutput: expected })?.reply] as const]),
     ].flatMap(([label, value]) => (value?.trim() ? [] : [`${label} is missing.`]));
     if (missing.length) {
       results.set(id, { id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: missing });
@@ -572,6 +585,7 @@ export async function prepareLibraryCases(
         undefined,
         {
           browserMode: process.env.CONVERSION_BROWSER_MODE ?? workerEnv.CONVERSION_BROWSER_MODE,
+          caseValidation: new Map([...rowToCase.values()].map(item => [item.case_key, item.content])),
           ...(options?.deterministicOnly ? { deterministicOnly: true } : {}),
         },
       );
@@ -581,10 +595,28 @@ export async function prepareLibraryCases(
       for (const instruction of instructions) {
         const item = rowToCase.get(instruction.sourceRow);
         if (!item) continue;
-        const why = [...instruction.clarificationQuestions];
+        const hasStructuredVerification = Boolean(
+          item.content.semanticEvaluation?.enabled || (item.content.asyncVerification && item.content.asyncVerification.source !== "zendesk_classification"),
+        );
+        const rawClarifications = hasStructuredVerification
+          ? instruction.clarificationQuestions.filter(
+              (q) => !/^Expected Output(?: line \d+)?:/i.test(q) && !/^Provide at least one measurable final Expected Output/i.test(q),
+            )
+          : instruction.clarificationQuestions;
+        const why = [...rawClarifications];
         const error = errors.get(instruction.sourceRow);
         if (error) why.push(error);
         let status: CasePreparation["status"] = instruction.status;
+        if (
+          hasStructuredVerification
+          && status === "NEEDS_CLARIFICATION"
+          && instruction.actions.length > 0
+          && instruction.unmappableSteps.length === 0
+          && rawClarifications.length === 0
+          && !error
+        ) {
+          status = "READY";
+        }
         if (instruction.executionProfile.mode !== "browser" && instruction.executionProfile.conversationTransport !== "webrtc") {
           status = "NEEDS_CLARIFICATION";
           why.unshift(browserChatSetupRequired);
@@ -604,6 +636,40 @@ export async function prepareLibraryCases(
             why.push("The instructions passed review. Save the case as ready before running it.");
           }
         }
+        const usesSmtp = instruction.actions.some((a) => a.type === "sendEmail" || a.type === "waitForEmailReply")
+          || instruction.assertions.some((a) => a.type === "emailReply");
+        if (usesSmtp && options?.hasEmailConnection === false) {
+          why.push("Connections: Connect an Email (SMTP / IMAP) mailbox in Connections before running this email case.");
+        }
+        // Stage B: Validate required Zendesk identity aliases against connected sessions when provided.
+        if (options?.connectedZendeskIdentities && item.content.identity) {
+          const requiredAliases = [
+            item.content.identity.primary ? { label: "Zendesk identity", alias: item.content.identity.primary.trim().toLowerCase() } : null,
+            item.content.identity.observer ? { label: "observer Zendesk identity", alias: item.content.identity.observer.trim().toLowerCase() } : null,
+          ].filter((entry): entry is { label: string; alias: string } => Boolean(entry && entry.alias));
+          for (const req of requiredAliases) {
+            if (!options.connectedZendeskIdentities.has(req.alias)) {
+              if (status === "READY") status = "NEEDS_CLARIFICATION";
+              why.push(`Connections: Required ${req.label} "${req.alias}" is not connected. Connect "${req.alias}" in Connections before running.`);
+            }
+          }
+        }
+        // Stage G: Validate that Zendesk async verification has a valid correlation source.
+        if (
+          item.content.asyncVerification
+          && (item.content.asyncVerification.source === "zendesk_ticket" || item.content.asyncVerification.source === "zendesk_classification")
+        ) {
+          const asyncCfg = item.content.asyncVerification;
+          const hasNumericTarget = /^(?:ticket[:#-])?\d+$/i.test(asyncCfg.target.trim());
+          const hasExplicitCorrelation = Boolean(asyncCfg.correlationInput?.trim());
+          const hasSendEmailProducer = instruction.actions.some((a) => a.type === "sendEmail");
+          if (!hasNumericTarget && !hasExplicitCorrelation && !hasSendEmailProducer) {
+            if (status === "READY") status = "NEEDS_CLARIFICATION";
+            why.push(
+              `Configuration: Async verification (${asyncCfg.source}) requires a numeric ticket target (e.g. ticket:402), a correlationInput, or a Send email step.`,
+            );
+          }
+        }
         const bindingIssue = checkBindings(graph?.configs.get(caseKey(item.case_key)), instruction.assertions, item.content);
         if (status === "READY" && bindingIssue) {
           status = "INVALID";
@@ -611,10 +677,21 @@ export async function prepareLibraryCases(
         }
         const mappedReadiness = mapPreparationStatusToReadiness(status);
         const source = inputsByRow.get(instruction.sourceRow);
-        const browserQuestions = source ? resolveBrowserAuthoring(source).questions : [];
+        const browserQuestions = source
+          ? resolveBrowserAuthoring(source, { hasSmtpConnection: options?.hasEmailConnection }).questions
+          : [];
         const caseMode = modeByRow.get(instruction.sourceRow);
         const verificationSource: CaseVerificationSource =
           caseMode?.verificationSource ?? (caseMode?.planningMode === "AI_ASSISTED" ? "ai" : "deterministic");
+        // Deduplicate strict step errors so each unmappable step appears once instead of twice.
+        const unmappableStepKeys = new Set(
+          instruction.unmappableSteps.map(({ step, reason }) => `${step.trim().toLowerCase()}::${reason.trim().toLowerCase()}`),
+        );
+        const dedupedWhy = why.filter((entry) => {
+          const m = entry.match(/^Test Steps:\s*(.+?)\s+—\s+(.+)$/);
+          if (!m) return true;
+          return !unmappableStepKeys.has(`${m[1]!.trim().toLowerCase()}::${m[2]!.trim().toLowerCase()}`);
+        });
         results.set(item.id, {
           id: item.id,
           version: item.current_version,
@@ -622,12 +699,16 @@ export async function prepareLibraryCases(
           ...(mappedReadiness ? { readiness: mappedReadiness } : {}),
           verificationSource,
           reasons: [...new Set([
-            ...(status === "READY" ? [] : regressionSetupHints(item.content.steps, item.content.testData)),
-            ...(status === "READY" ? [] : instruction.unmappableSteps.map(({ step, reason }) => `“${step}” — ${reason}`)),
-            ...(why.length ? why : status === "READY" ? [] : instruction.notes),
+            ...(status === "READY" ? [] : regressionSetupHints(item.content.steps, item.content.testData, options?.hasEmailConnection)),
+            ...(status === "READY" ? [] : instruction.unmappableSteps.map(({ step, reason }) => `Test Steps: “${step}” — ${reason}`)),
+            ...(dedupedWhy.length ? dedupedWhy : status === "READY" ? [] : instruction.notes),
           ])],
           actions: instruction.actions.map((action) => action.description),
-          assertions: instruction.assertions.map((assertion) => assertion.description),
+          assertions: [
+            ...instruction.assertions.map((assertion) => assertion.description),
+            ...(item.content.asyncVerification ? [`Async verification (${item.content.asyncVerification.source}/${item.content.asyncVerification.expectedField})`] : []),
+            ...(item.content.semanticEvaluation?.enabled ? [`Semantic evaluation (${item.content.semanticEvaluation.method})`] : []),
+          ],
           ...(browserQuestions.length ? { browserQuestions } : {}),
         });
       }

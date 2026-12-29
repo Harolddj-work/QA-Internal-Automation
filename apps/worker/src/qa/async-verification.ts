@@ -1,5 +1,22 @@
 import { z } from "zod";
 
+// A single correlated email can use the configured ticket topic as its final check.
+export function resolveEmailTopicCheck(expected: string | null | undefined, config: unknown): CaseAsyncVerificationConfig | undefined {
+  const topic = expected?.trim().match(/^Ticket is created from email and classified under Topic containing ([^\r\n.]+)\.?$/i)?.[1]?.trim();
+  if (!topic) return undefined;
+  const parsed = CaseAsyncVerificationConfigSchema.safeParse(config);
+  if (!parsed.success) return undefined;
+  const check = parsed.data;
+  if (check.source !== "zendesk_classification" || check.target !== "ticket_topic"
+    || check.expectedField !== "assigned_topic" || check.correlationInput
+    || !check.expectedState.toLowerCase().includes(topic.toLowerCase())) return undefined;
+  // The workbook's FCR display labels are not Zendesk paths. For the authored
+  // "Topic containing" check, search the entire path, including the leaf.
+  return check.match === "contains" && /^FCR\s+-\s+/i.test(check.expectedState)
+    ? { ...check, expectedState: topic }
+    : check;
+}
+
 export const asyncVerificationSources = [
   "zendesk_ticket",
   "zendesk_classification",

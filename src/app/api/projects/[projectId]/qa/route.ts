@@ -27,9 +27,13 @@ import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-ru
 import { isExecutionRunCancelled } from "@/modules/automation/services/run-cancellation";
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
-import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
+import { detectCaseListAuthRequirements, detectWorkbookConnections } from "@/modules/workbooks/services/auth-requirements";
 import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
-import { validateZendeskAccountSession } from "@/modules/workbooks/services/zendesk-account-session";
+import { getUserEmailConnection } from "@/modules/workbooks/services/email-connection-store";
+import {
+  listZendeskAccountSessions,
+  validateZendeskAccountSession,
+} from "@/modules/workbooks/services/zendesk-account-session";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 import { browserAccountForAuthoringSource } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
@@ -312,14 +316,43 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             return problem("The selected environment does not reuse a saved Zendesk browser session. For Zendesk staff pages, clear the environment selection to use Zendesk Account Sign-In, or configure Browser login with explicit login steps. For API checks, configure Zendesk OAuth in the environment.");
           }
           const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
-          const [statuses, accountValidation] = await Promise.all([
+          const namedAliases = new Set<string>();
+          for (const content of contents) {
+            if (content.identity?.primary && content.identity.primary.trim().toLowerCase() !== "default") {
+              namedAliases.add(content.identity.primary.trim().toLowerCase());
+            }
+            if (content.identity?.observer && content.identity.observer.trim().toLowerCase() !== "default") {
+              namedAliases.add(content.identity.observer.trim().toLowerCase());
+            }
+          }
+          const [statuses, accountValidation, namedIdentityChecks] = await Promise.all([
             Promise.all(Array.from(required, async provider => ({
               provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
             }))),
             !environment && zendesk.requiresZendeskAccountLogin
               ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
               : null,
+            !environment && namedAliases.size > 0
+              ? Promise.all(
+                  Array.from(namedAliases, async (alias) => {
+                    const res = await validateZendeskAccountSession(auth.user.id, {
+                      identityKey: alias,
+                      expectedSubdomain: accountSite,
+                    });
+                    const ok =
+                      (res.outcome === "valid" || res.outcome === "unavailable" || res.outcome === "permission_denied")
+                      && Boolean(res.session)
+                      && (!accountSite || res.session?.subdomain === accountSite);
+                    return { alias, ok, outcome: res.outcome, reason: res.reason ?? null };
+                  }),
+                )
+              : Promise.resolve([]),
           ]);
+          const emailConnection = getUserEmailConnection(auth.user.id);
+          const hasEmailConnection = Boolean(emailConnection);
+          const workbookConnections = detectWorkbookConnections(contents);
+          const requiresEmailConnection = workbookConnections.email_smtp.detected;
+          const missingIdentities = namedIdentityChecks.filter((c) => !c.ok);
           const account = accountValidation?.session ?? null;
           const hasZendeskAccount = Boolean(
             accountValidation
@@ -334,6 +367,9 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             zendesk,
             zendeskAccount: account,
             hasZendeskAccount,
+            hasEmailConnection,
+            requiresEmailConnection,
+            missingIdentities,
             ...(accountValidation
               ? {
                   zendeskValidationOutcome: accountValidation.outcome,
@@ -347,6 +383,14 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           : await hydrateCaseContentsWithVault(projectId, ordered);
         const policyState = await getProjectQaPolicy(auth.supabase, projectId);
         const hasPolicy = Object.keys(policyState.policy).length > 0;
+        const hasEmailConnection = Boolean(getUserEmailConnection(auth.user.id));
+        const savedZendeskIdentities = !environment
+          ? new Set(
+              (await listZendeskAccountSessions(auth.user.id)).map(
+                (s) => s.identityKey?.trim().toLowerCase() || "default",
+              ),
+            )
+          : undefined;
         const rawPreparation = await prepareLibraryCases(
           hydratedCases,
           projectId,
@@ -357,6 +401,8 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             ...(policyState.policyHash ? { policyHash: policyState.policyHash } : {}),
             ...(typeof environmentId === "string" ? { environmentId } : {}),
             ...(body.deterministicOnly === true ? { deterministicOnly: true } : {}),
+            hasEmailConnection,
+            ...(savedZendeskIdentities ? { connectedZendeskIdentities: savedZendeskIdentities } : {}),
           },
         );
         const preparation = secretValues.length

@@ -1,4 +1,6 @@
 import { dependencyScope } from "../../../../apps/worker/src/execution/dependency-run.ts";
+import { createAsyncAdapterRegistry } from "../../../../apps/worker/src/execution/async-verification-runner.ts";
+import { createZendeskAsyncAdapters } from "../../../../apps/worker/src/execution/zendesk-async-adapter.ts";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
@@ -547,6 +549,17 @@ export async function executeQaRunDirectly(input: {
       }
       const semantic = createSemanticEvaluator(runtimeEnv, thresholds);
       const intentAlignmentEvaluator = createIntentAlignmentEvaluator({ env: runtimeEnv });
+      const asyncAdapters = createAsyncAdapterRegistry(
+        resolvedZendeskSubdomain && (input.zendeskOAuthKey || zendeskStorageStatePath)
+          ? createZendeskAsyncAdapters({
+              subdomain: resolvedZendeskSubdomain,
+              projectId: input.projectId,
+              environmentId: environment?.id ?? null,
+              oauthToken: input.zendeskOAuthKey ?? null,
+              storageStatePath: zendeskStorageStatePath,
+            })
+          : [],
+      );
       stage = "execute the selected test cases";
       output = await runWorkflow({
         original: sourceWorkbookPath,
@@ -557,6 +570,7 @@ export async function executeQaRunDirectly(input: {
         signal: cancellation.signal,
         validation: {
           dependencyScope: dependencyScope(input.projectId, environment?.id ?? null, input.runId, selection),
+          asyncAdapters,
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
           ...(runtimeCaseSnapshots.size > 0 ? { caseSnapshots: runtimeCaseSnapshots } : {}),
           ...(projectPolicy ? { projectPolicy } : {}),

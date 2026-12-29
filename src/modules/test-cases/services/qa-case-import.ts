@@ -1,5 +1,11 @@
+import * as XLSX from "xlsx";
 import { executableWorksheets, assertUniqueCaseIds, WorkbookIntegrityError, type CaseLocation } from "../../../../apps/worker/src/pipeline/workbook-integrity.ts";
-import { parseOptionalWorkbookMetadata, WorkbookMetadataError } from "../../../../apps/worker/src/pipeline/workbook-metadata.ts";
+import {
+  parseOptionalWorkbookMetadata,
+  parseOptionalWorkbookMetadataFromRows,
+  QA_METADATA_SHEET_NAME,
+  WorkbookMetadataError,
+} from "../../../../apps/worker/src/pipeline/workbook-metadata.ts";
 import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.ts";
 import {
   extractWorksheetCases,
@@ -383,6 +389,18 @@ function normalizeImportComparableText(value: string | null | undefined): string
   return (value ?? "").replace(/\r\n/g, "\n").trim();
 }
 
+function stableCanonicalJson(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (Array.isArray(value)) return `[${value.map(stableCanonicalJson).join(",")}]`;
+  if (typeof value === "object") {
+    const keys = Object.keys(value as Record<string, unknown>)
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalJson((value as Record<string, unknown>)[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 /**
  * Compares resolved incoming Excel cases against existing active project cases
  * to identify unchanged, modified, and newly added test cases before import.
@@ -424,7 +442,12 @@ export function diffExcelImportAgainstExisting(
       && normalizeImportComparableText(existing.content.expected) === normalizeImportComparableText(entry.content.expected)
       && normalizeImportComparableText(existing.content.channel) === normalizeImportComparableText(entry.content.channel)
       && normalizeImportComparableText(existing.content.actorRole) === normalizeImportComparableText(entry.content.actorRole)
-      && Boolean(existing.content.draft) === Boolean(entry.content.draft);
+      && Boolean(existing.content.draft) === Boolean(entry.content.draft)
+      && stableCanonicalJson(existing.content.dependencies) === stableCanonicalJson(entry.content.dependencies)
+      && stableCanonicalJson(existing.content.identity) === stableCanonicalJson(entry.content.identity)
+      && stableCanonicalJson(existing.content.mutation) === stableCanonicalJson(entry.content.mutation)
+      && stableCanonicalJson(existing.content.asyncVerification) === stableCanonicalJson(entry.content.asyncVerification)
+      && stableCanonicalJson(existing.content.semanticEvaluation) === stableCanonicalJson(entry.content.semanticEvaluation);
 
     if (sameFields) {
       unchangedKeys.push(entry.key);
@@ -529,6 +552,38 @@ function prepareCaseWorkbookFallback(
   }
 
   const fallbackCases = prepareCaseWorkbook(bytes, fileName, fileSize, options);
+  if (fallbackCases.length > 0) {
+    const rawWb = XLSX.read(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { type: "array" });
+    const metaSheetName = rawWb.SheetNames.find(
+      (name) => name.trim().toLowerCase() === QA_METADATA_SHEET_NAME.toLowerCase(),
+    );
+    if (metaSheetName) {
+      const sheet = rawWb.Sheets[metaSheetName];
+      const matrix = sheet
+        ? (XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: "" }) as unknown[][])
+        : [];
+      const stringRows = matrix.map((r) => r.map((cell) => String(cell ?? "").trim()));
+      const metadata = parseOptionalWorkbookMetadataFromRows(
+        stringRows,
+        fallbackCases.map((entry) => ({ key: entry.key, version: 1 })),
+      );
+      if (metadata.errors.length > 0) {
+        throw new WorkbookMetadataError(metadata.errors[0]!);
+      }
+      for (const entry of fallbackCases) {
+        const meta = metadata.byCaseKey.get(entry.key.trim().toLowerCase());
+        if (!meta) continue;
+        entry.content = {
+          ...entry.content,
+          ...(meta.dependencies ? { dependencies: meta.dependencies } : {}),
+          ...(meta.identity ? { identity: meta.identity } : {}),
+          ...(meta.mutation ? { mutation: meta.mutation } : {}),
+          ...(meta.asyncVerification ? { asyncVerification: meta.asyncVerification } : {}),
+          ...(meta.semanticEvaluation ? { semanticEvaluation: meta.semanticEvaluation } : {}),
+        };
+      }
+    }
+  }
   const fallbackSheets = Array.from(
     new Set(
       fallbackCases
@@ -667,7 +722,11 @@ export async function prepareCaseWorkbookFromExcel(
         availableSheets,
       );
     } catch (fallbackError) {
-      if (fallbackError instanceof WorkbookIntegrityError || fallbackError instanceof RequestedWorksheetNotFoundError) {
+      if (
+        fallbackError instanceof WorkbookIntegrityError
+        || fallbackError instanceof WorkbookMetadataError
+        || fallbackError instanceof RequestedWorksheetNotFoundError
+      ) {
         throw fallbackError;
       }
       if (fallbackError instanceof WorkbookImportError) {

@@ -212,6 +212,7 @@ export interface WorkflowInput {
     env?: NodeJS.ProcessEnv;
     validation?: {
         dependencyScope?: import("../execution/dependency-run.ts").DependencyScope;
+        asyncAdapters?: import("../execution/async-verification-runner.ts").AsyncAdapterRegistry | undefined;
         caseValidation: ReadonlyMap<string, QaCaseContent>;
         caseSnapshots?: ReadonlyMap<string, EffectiveRunConfigSnapshot> | undefined;
         projectPolicy?: ProjectQaPolicy | undefined;
@@ -351,7 +352,7 @@ async function runPreparedWorkflow(
                         currentTestCaseId: redactEvidenceValue(match[3] ?? "", evidenceSecrets),
                     });
                 }
-            }, undefined, undefined, signal ? { signal } : undefined);
+            }, undefined, undefined, { ...(signal ? { signal } : {}), caseValidation: validation?.caseValidation });
             const outputs = await writeConversionOutputs(workDir, base, converted.instructions, converted.report);
             plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
             report = ReportSchema.parse(await readJson(outputs.reportFile));

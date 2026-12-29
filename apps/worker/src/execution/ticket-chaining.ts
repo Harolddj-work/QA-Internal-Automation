@@ -138,6 +138,7 @@ export function substituteRuntimeTokensInCase(
       const loc = { ...(next.locator as Record<string, unknown>) };
       if (typeof loc.value === "string") loc.value = sub(loc.value);
       if (typeof loc.name === "string") loc.name = sub(loc.name);
+      if (typeof loc.rowText === "string") loc.rowText = sub(loc.rowText);
       next.locator = loc;
     }
     return next as InstructionCase["actions"][number];
@@ -153,6 +154,7 @@ export function substituteRuntimeTokensInCase(
       const loc = { ...(next.locator as Record<string, unknown>) };
       if (typeof loc.value === "string") loc.value = sub(loc.value);
       if (typeof loc.name === "string") loc.name = sub(loc.name);
+      if (typeof loc.rowText === "string") loc.rowText = sub(loc.rowText);
       next.locator = loc;
     }
     return next as InstructionCase["assertions"][number];

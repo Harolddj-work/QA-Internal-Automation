@@ -59,23 +59,15 @@ function parseOptionalJson(raw: string, label: string, rowNumber: number): unkno
 }
 
 /**
- * Parses the optional versioned `QA Metadata` worksheet deterministically.
- * Validates schema version, uniqueness, referential integrity against imported
- * case IDs, strict G2–G7 schemas, and cycle-free dependencies.
+ * Shared deterministic row-based parser used by both ExcelJS and SheetJS paths
+ * so both readers enforce identical QA Metadata v1.0 validation rules.
  */
-export function parseOptionalWorkbookMetadata(
-  workbook: Workbook,
+export function parseOptionalWorkbookMetadataFromRows(
+  rows: readonly (readonly string[])[],
   importedCases: readonly { key: string; version?: number }[],
 ): WorkbookMetadataParseResult {
-  const sheet: Worksheet | undefined = workbook.worksheets.find(
-    (ws) => normalizeHeader(ws.name) === normalizeHeader(QA_METADATA_SHEET_NAME),
-  );
-  if (!sheet) {
-    return { present: false, schemaVersion: null, byCaseKey: new Map(), errors: [] };
-  }
-
-  const headerRow = sheet.findRow(1);
-  if (!headerRow) {
+  const headerRow = rows[0];
+  if (!headerRow || headerRow.every((c) => !c.trim())) {
     return {
       present: true,
       schemaVersion: null,
@@ -85,9 +77,9 @@ export function parseOptionalWorkbookMetadata(
   }
 
   const columns = new Map<string, number>();
-  headerRow.eachCell((cell, colNumber) => {
-    const name = normalizeHeader(cellText(cell));
-    if (name) columns.set(name, colNumber);
+  headerRow.forEach((raw, idx) => {
+    const name = normalizeHeader(raw);
+    if (name) columns.set(name, idx);
   });
 
   if (!columns.has("test case id") || !columns.has("schema version")) {
@@ -104,39 +96,40 @@ export function parseOptionalWorkbookMetadata(
   const errors: string[] = [];
   let detectedVersion: string | null = null;
 
-  sheet.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return;
+  for (let i = 1; i < rows.length; i += 1) {
+    const rowNumber = i + 1;
+    const row = rows[i] ?? [];
     const readCol = (header: string): string => {
       const colIdx = columns.get(header);
-      if (!colIdx) return "";
-      return cellText(row.getCell(colIdx));
+      if (colIdx === undefined) return "";
+      return (row[colIdx] ?? "").trim();
     };
 
     const rawId = readCol("test case id");
     const rawVersion = readCol("schema version");
-    if (!rawId && !rawVersion) return; // Blank trailing row
+    if (!rawId && !rawVersion) continue;
 
     if (rawVersion !== SUPPORTED_METADATA_SCHEMA_VERSION) {
       errors.push(
         `QA Metadata row ${rowNumber}: unsupported Schema Version "${rawVersion || "(empty)"}". Expected "${SUPPORTED_METADATA_SCHEMA_VERSION}".`,
       );
-      return;
+      continue;
     }
     detectedVersion = rawVersion;
 
     if (!rawId) {
       errors.push(`QA Metadata row ${rowNumber}: Test Case ID is required.`);
-      return;
+      continue;
     }
 
     const normalizedId = caseKey(rawId);
     if (byCaseKey.has(normalizedId)) {
       errors.push(`QA Metadata row ${rowNumber}: duplicate metadata entry for Test Case ID "${rawId}".`);
-      return;
+      continue;
     }
     if (importedCases.length > 0 && !importedByKey.has(normalizedId)) {
       errors.push(`QA Metadata row ${rowNumber}: referenced Test Case ID "${rawId}" was not found in imported test cases.`);
-      return;
+      continue;
     }
 
     try {
@@ -200,9 +193,8 @@ export function parseOptionalWorkbookMetadata(
     } catch (err) {
       errors.push(err instanceof Error ? err.message : `QA Metadata row ${rowNumber}: invalid configuration.`);
     }
-  });
+  }
 
-  // Validate dependency acyclicity across metadata entries
   if (errors.length === 0 && byCaseKey.size > 0 && importedCases.length > 0) {
     const nodes = importedCases.map((c) => {
       const meta = byCaseKey.get(caseKey(c.key));
@@ -224,4 +216,30 @@ export function parseOptionalWorkbookMetadata(
     byCaseKey,
     errors,
   };
+}
+
+/**
+ * Parses the optional versioned `QA Metadata` worksheet deterministically.
+ */
+export function parseOptionalWorkbookMetadata(
+  workbook: Workbook,
+  importedCases: readonly { key: string; version?: number }[],
+): WorkbookMetadataParseResult {
+  const sheet: Worksheet | undefined = workbook.worksheets.find(
+    (ws) => normalizeHeader(ws.name) === normalizeHeader(QA_METADATA_SHEET_NAME),
+  );
+  if (!sheet) {
+    return { present: false, schemaVersion: null, byCaseKey: new Map(), errors: [] };
+  }
+
+  const rows: string[][] = [];
+  const maxCol = Math.max(1, sheet.columnCount);
+  sheet.eachRow({ includeEmpty: false }, (row) => {
+    const line: string[] = [];
+    for (let c = 1; c <= maxCol; c += 1) {
+      line.push(cellText(row.getCell(c)));
+    }
+    rows.push(line);
+  });
+  return parseOptionalWorkbookMetadataFromRows(rows, importedCases);
 }

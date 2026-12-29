@@ -77,6 +77,7 @@ import {
   readStoredPreparedCases,
   subscribePreparedCases,
   summarizePreparedVerificationSources,
+  writeStoredPreparedCases,
 } from "@/modules/test-cases/services/prepared-state-storage";
 import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
 import {
@@ -85,6 +86,7 @@ import {
 } from "@/modules/automation/components/api-validation-result-view";
 import { ApiValidationFieldsModal } from "@/modules/test-cases/components/api-validation-fields-modal";
 import { AdvancedExecutionPanel } from "@/modules/test-cases/components/advanced-execution-panel";
+import { readyDependencySelection, resolveMissingPrerequisites } from "@/modules/test-cases/services/dependency-selection";
 import {
   detectPredefinedApiFieldHints,
   formatApiValidationSubtext,
@@ -235,6 +237,7 @@ interface InlineRunResult {
 
 interface WorkbookRunRequest {
   selected: string[];
+  requestedIds?: string[];
   label: string;
   initiator: "all" | "selected" | "single";
 }
@@ -1130,17 +1133,17 @@ export function QaCaseLibrary({
     try {
       const { preparation } = await qaRequest<{ preparation: CasePreparation[] }>(path, {
         action: "prepare",
-        selected: [id],
+        selected: resolveMissingPrerequisites([id], active).orderedIds,
         ...(environmentId ? { environmentId } : {}),
       });
       const result = preparation.find(item => item.id === id);
       if (!result) throw new Error("Workbench did not return setup details for this case.");
-      mergeStoredPreparedCases(projectId, environmentId, [result]);
+      mergeStoredPreparedCases(projectId, environmentId, preparation);
       return result;
     } finally {
       router.refresh();
     }
-  }, [path, projectId, environmentId, router]);
+  }, [path, projectId, environmentId, router, active]);
 
   const submit = useCallback(
     async (
@@ -1750,6 +1753,10 @@ export function QaCaseLibrary({
 
   async function startRun(payload: WorkbookRunRequest, confirmingZendesk = false) {
     if (isBusy || browserAccountCheckInFlight.current || !payload.selected.length) return;
+    if (payload.initiator === "single" && !confirmingZendesk) {
+      const item = active.find(candidate => candidate.id === payload.selected[0]);
+      if (item?.content.dependencies?.requires?.length) return reviewOrRunCases([item], true);
+    }
     const targetCases = effectiveCases.filter((item) => payload.selected.includes(item.id));
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
@@ -1765,17 +1772,25 @@ export function QaCaseLibrary({
     let authReq: WorkbookAuthRequirements;
     let hasZendeskAccount: boolean;
     try {
-      const { missing, zendesk, zendeskAccount, hasZendeskAccount: signedIn } = await qaRequest<{
+      const { missing, zendesk, zendeskAccount, hasZendeskAccount: signedIn, missingIdentities } = await qaRequest<{
         missing: BrowserAccountProvider[];
         zendesk: WorkbookAuthRequirements;
         zendeskAccount: SignedInZendeskAccount | null;
         hasZendeskAccount: boolean;
+        missingIdentities?: Array<{ alias: string; reason: string }>;
       }>(path, {
         action: "check_browser_accounts",
         selected: payload.selected,
         ...(environmentId ? { environmentId } : {}),
       });
       if (zendesk.requiresZendeskAccountLogin && !environmentId) setZendeskAccountSession(zendeskAccount);
+      if (missingIdentities && missingIdentities.length > 0) {
+        const aliasSummary = missingIdentities.map((m) => `"${m.alias}" (${m.reason})`).join("; ");
+        const msg = `Connect required Zendesk identity alias(es) in Connections before running: ${aliasSummary}`;
+        if (confirmingZendesk) setAccountSetupError(msg);
+        else setRunSetupError(msg);
+        return;
+      }
       if (missing.length) {
         setPendingAccountModalOpen(false);
         setPendingRunPayload(null);
@@ -1835,7 +1850,12 @@ export function QaCaseLibrary({
     checked: Record<string, CasePreparation>,
     allowedIds = request.selected,
   ) {
-    const { selected, excluded, errors } = preparedBulkSelection(targets, checked, allowedIds);
+    const { selected: eligible, excluded, errors } = preparedBulkSelection(targets, checked, allowedIds);
+    const selected = readyDependencySelection(request.requestedIds, eligible, targets);
+    if (request.requestedIds && !selected.length) {
+      setMessage("The requested cases need review. No prerequisites were run on their own.");
+      return;
+    }
     if (excluded.length) {
       const details = excluded.map(item => {
         const result = checked[item.id];
@@ -1851,19 +1871,46 @@ export function QaCaseLibrary({
     if (selected.length) void startRun({ ...request, selected, label: "Ready cases (" + selected.length + ")" });
   }
 
-  async function reviewOrRunBulk() {
-    const targets = hasRunSelection ? selectedCases : scopedActive;
-    const missing = targets.filter(item => !item.content.draft && prepared[item.id]?.version !== item.current_version && !item.content.skipReason?.trim());
+  function reviewOrRunBulk() {
+    return reviewOrRunCases(hasRunSelection ? selectedCases : scopedActive, hasRunSelection);
+  }
+
+  async function reviewOrRunCases(requested: LibraryCase[], explicit: boolean) {
+    let targets = requested;
+    if (explicit) {
+      const prereqCheck = resolveMissingPrerequisites(
+        targets.map((item) => item.id),
+        active,
+      );
+      if (prereqCheck.missingCases.length > 0) {
+        const missingKeys = prereqCheck.missingCases.map((c) => c.case_key).join(", ");
+        const mutationNote = prereqCheck.includesMutatingPrerequisite
+          ? "\n\nNote: One or more included prerequisites perform sandbox mutations or email submissions."
+          : "";
+        const include = window.confirm(
+          `Selected cases depend on unselected prerequisite(s): ${missingKeys}.${mutationNote}\n\nInclude prerequisite(s) and run in dependency order?`,
+        );
+        if (!include) return;
+      }
+      const byId = new Map(active.map((c) => [c.id, c]));
+      targets = prereqCheck.orderedIds
+        .map((id) => byId.get(id))
+        .filter((item): item is LibraryCase => Boolean(item));
+    }
+    // A dependent prepared alone can have a cached INVALID result at the same version.
+    const missing = targets.filter(item => !item.content.draft && !item.content.skipReason?.trim() &&
+      (!prepFor(item) || (item.content.dependencies?.requires?.length && prepFor(item)?.status !== "READY")));
     const runReady: WorkbookRunRequest = {
       selected: targets.map(item => item.id),
-      label: hasRunSelection
-        ? `Selected cases (${bulkRunIds.length})`
+      ...(targets.length > requested.length ? { requestedIds: requested.map(item => item.id) } : {}),
+      label: explicit
+        ? `Selected cases (${targets.length})`
         : isWorksheetSubsetActive
           ? `${effectiveIncludedWorksheets.length} selected ${effectiveIncludedWorksheets.length === 1 ? "worksheet" : "worksheets"} (${bulkRunIds.length})`
           : fileFilter !== "all"
             ? `Filtered workbook cases (${bulkRunIds.length})`
             : `All ready cases (${bulkRunIds.length})`,
-      initiator: hasRunSelection ? "selected" : "all",
+      initiator: explicit ? "selected" : "all",
     };
     if (missing.length) {
       const preparation = await submit({ action: "prepare", selected: targets.filter(item => !item.content.draft).map(item => item.id) }, "", { run: runReady });
@@ -2377,7 +2424,7 @@ export function QaCaseLibrary({
                   disabled={isBusy || !preparationIds.length}
                   title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`}
                   onClick={() =>
-                    void submit({ action: "prepare", selected: preparationIds }, "")
+                    void submit({ action: "prepare", selected: resolveMissingPrerequisites(preparationIds, active).orderedIds }, "")
                   }
                 >
                   <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3479,7 +3526,7 @@ export function QaCaseLibrary({
                           disabled={isBusy}
                           title={`Prepare ${item.case_key}`}
                           onClick={() =>
-                            void submit({ action: "prepare", selected: [item.id] }, "")
+                            void submit({ action: "prepare", selected: resolveMissingPrerequisites([item.id], active).orderedIds }, "")
                           }
                         >
                           <WandSparkles className="h-3 w-3" aria-hidden="true" />
@@ -3572,20 +3619,30 @@ export function QaCaseLibrary({
           zendeskSubdomain={projectAuthRequirements.zendeskSubdomain}
           zendeskApiSubdomain={projectAuthRequirements.zendeskApiSubdomain}
           zendeskAccountSession={zendeskAccountSession}
-          onZendeskAccountChange={setZendeskAccountSession}
+          onZendeskAccountChange={(nextSession) => {
+            setZendeskAccountSession(nextSession);
+            writeStoredPreparedCases(projectId, environmentId, {});
+          }}
           connectedOAuth={connectedOAuth}
           manualOAuthKey={manualOAuthKey}
           onOAuthConnected={(session) => {
             setConnectedOAuth(session);
             setManualOAuthKey("");
+            writeStoredPreparedCases(projectId, environmentId, {});
           }}
-          onOAuthDisconnected={() => setConnectedOAuth(null)}
+          onOAuthDisconnected={() => {
+            setConnectedOAuth(null);
+            writeStoredPreparedCases(projectId, environmentId, {});
+          }}
           onChangeManualOAuthKey={(next) => {
             setManualOAuthKey(next);
             if (next.trim()) setConnectedOAuth(null);
           }}
           emailAccount={emailAccount}
-          onEmailAccountChange={setEmailAccount}
+          onEmailAccountChange={(nextEmail) => {
+            setEmailAccount(nextEmail);
+            writeStoredPreparedCases(projectId, environmentId, {});
+          }}
           browserAccountSignedIn={browserAccountSignedIn}
           onBrowserAccountStatusChange={handleBrowserAccountStatusChange}
         />
@@ -3596,6 +3653,7 @@ export function QaCaseLibrary({
           open={editor === null}
           cases={active}
           reviewIds={preparationReview.ids}
+          requestedIds={preparationReview.runReady?.requestedIds}
           preparation={prepared}
           endpoint={path}
           onClose={() => setPreparationReview(null)}

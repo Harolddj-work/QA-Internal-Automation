@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -250,6 +250,62 @@ export async function getZendeskAccountSessionStatus(
   const stored = await readStoredSession(userId, identityKey);
   if (!stored) return { signedIn: false, verificationState: "disconnected" };
   return toSummary(stored);
+}
+
+/**
+ * Lists all active saved Zendesk account sessions belonging strictly to `userId`
+ * (including `default` and any named G3 aliases like `primary` or `observer`).
+ * Never exposes encrypted storage state, cookies, or credentials.
+ */
+export async function listZendeskAccountSessions(
+  userId: string,
+): Promise<ZendeskAccountSessionSummary[]> {
+  const byAlias = new Map<string, StoredEncryptedZendeskSession>();
+  const now = Date.now();
+
+  const consider = (record: StoredEncryptedZendeskSession | null | undefined) => {
+    if (!record || record.version !== 1 || record.userId !== userId) return;
+    const expiresAtMs = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now) return;
+    let alias: string;
+    try {
+      alias = normalizeIdentityKey(record.identityKey);
+    } catch {
+      return;
+    }
+    const existing = byAlias.get(alias);
+    if (!existing || Date.parse(record.signedInAt) >= Date.parse(existing.signedInAt)) {
+      byAlias.set(alias, { ...record, identityKey: alias });
+    }
+  };
+
+  for (const cached of getCache().values()) {
+    consider(cached);
+  }
+
+  try {
+    const entries = await readdir(SESSION_DIR);
+    for (const file of entries) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const raw = await readFile(path.join(SESSION_DIR, file), "utf8");
+        const parsed = JSON.parse(raw) as StoredEncryptedZendeskSession;
+        consider(parsed);
+      } catch {
+        // Ignore unreadable/corrupt unrelated session files
+      }
+    }
+  } catch {
+    // SESSION_DIR may not exist yet for a fresh user
+  }
+
+  return [...byAlias.entries()]
+    .sort(([a], [b]) => {
+      if (a === "default" && b !== "default") return -1;
+      if (b === "default" && a !== "default") return 1;
+      return a.localeCompare(b);
+    })
+    .map(([, record]) => toSummary(record));
 }
 
 export async function clearZendeskAccountSession(

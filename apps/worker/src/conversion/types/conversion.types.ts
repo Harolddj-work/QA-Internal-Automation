@@ -6,6 +6,9 @@ export const LocatorSchema = z.object({
   name: z.string().optional(),
   exact: z.boolean().optional(),
   scope: z.string().min(1).optional(),
+  rowSelector: z.string().min(1).optional(),
+  rowText: z.string().min(1).optional(),
+  frames: z.array(z.string().min(1)).min(1).max(4).optional(),
 }).strict();
 
 export const MappingSourceSchema = z.enum(["DETERMINISTIC", "AI"]);
@@ -38,6 +41,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend({ type: z.literal("sendEmail"), to: z.string().min(1), subject: z.string().min(1), body: z.string() }).strict(),
   BaseAction.extend({ type: z.literal("waitForEmailReply"), subject: z.string().min(1), timeoutMs: z.number().int().positive().optional() }).strict(),
   BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
+  BaseAction.extend({ type: z.literal("ensureVisible"), locator: LocatorSchema, trigger: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("reload") }).strict(),
   BaseAction.extend({
     type: z.literal("extract"),

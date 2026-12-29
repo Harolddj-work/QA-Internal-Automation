@@ -2,6 +2,7 @@ import { requireApiUser } from "@/infrastructure/supabase/require-api-user";
 import {
   clearZendeskAccountSession,
   getZendeskAccountSessionStatus,
+  listZendeskAccountSessions,
   startInteractiveZendeskBrowserLogin,
   validateZendeskAccountSession,
 } from "@/modules/workbooks/services/zendesk-account-session";
@@ -16,14 +17,21 @@ export async function GET(request: Request): Promise<Response> {
   if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
+  const shouldList = url.searchParams.get("list") === "1" || url.searchParams.get("list") === "true";
   const shouldVerify = url.searchParams.get("verify") === "1" || url.searchParams.get("verify") === "true";
   const expectedSubdomain = url.searchParams.get("subdomain")?.trim() || null;
   const identityKey = url.searchParams.get("identityKey")?.trim() || null;
+
+  if (shouldList) {
+    const accounts = await listZendeskAccountSessions(auth.user.id);
+    return Response.json({ accounts }, { headers: NO_STORE_HEADERS });
+  }
 
   if (shouldVerify) {
     const validation = await validateZendeskAccountSession(auth.user.id, {
       expectedSubdomain,
       forceRefresh: true,
+      identityKey,
     });
     if (validation.session) {
       return Response.json(
@@ -56,10 +64,30 @@ export async function POST(request: Request): Promise<Response> {
   if (!auth.ok) return auth.response;
 
   const body = (await request.json().catch(() => null)) as
-    | { subdomain?: unknown; identityKey?: unknown }
+    | { subdomain?: unknown; identityKey?: unknown; replace?: unknown }
     | null;
   const subdomain = typeof body?.subdomain === "string" ? body.subdomain : "";
   const identityKey = typeof body?.identityKey === "string" ? body.identityKey : null;
+  const replace = body?.replace === true;
+
+  if (!replace) {
+    try {
+      const existing = await getZendeskAccountSessionStatus(auth.user.id, identityKey);
+      if (existing.signedIn) {
+        const displayAlias = identityKey?.trim().toLowerCase() || "default";
+        return Response.json(
+          {
+            error: `Identity alias "${displayAlias}" is already connected (${existing.accountEmail ?? existing.subdomain}). Choose a different alias or explicitly replace the existing connection.`,
+            code: "DUPLICATE_ALIAS",
+            existingAlias: displayAlias,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+    } catch {
+      // Let startInteractiveZendeskBrowserLogin surface the exact alias validation error
+    }
+  }
 
   const result = await startInteractiveZendeskBrowserLogin(
     auth.user.id,

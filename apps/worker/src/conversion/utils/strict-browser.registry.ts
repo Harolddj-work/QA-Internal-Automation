@@ -8,7 +8,7 @@ type Input = {
   testData?: string | null | undefined;
 };
 type Item = Record<string, unknown>;
-type Locator = { strategy: "css" | "xpath" | "role" | "label" | "text"; value: string; name?: string; exact?: boolean; scope?: string };
+type Locator = { strategy: "css" | "xpath" | "role" | "label" | "text"; value: string; name?: string; exact?: boolean; scope?: string; rowSelector?: string; rowText?: string; frames?: string[] };
 const quoted = '"(?:[^"\\\\\\r\\n]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*"';
 const runtimeToken = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}$/i;
 const runtimeTokenGlobal = /\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}/gi;
@@ -56,7 +56,7 @@ function url(raw: string): string {
 // Intentionally limited CSS subset. Browser preflight must still validate syntax,
 // uniqueness, element type and existence. No XPath/regex/selector-engine chains.
 const ident = '[A-Za-z_][A-Za-z0-9_-]*';
-const attr = `\\[${ident}(?:=${quoted})?\\]`;
+const attr = `\\[${ident}(?:[\\^$*~|]?=${quoted})?\\]`;
 const tag = '(?:a|button|input|select|option|textarea|form|div|span|p|label|ul|ol|li|table|thead|tbody|tr|td|th|main|section|article|header|footer|nav|h[1-6]|img|svg|path|fieldset|legend|details|summary|dialog)';
 const simpleAlternative = `(?:${tag}|${attr})`;
 const qualifier = `(?:[#.]${ident}|${attr}|:(?:visible|first-child|last-child|nth-child\\([1-9][0-9]*\\)|is\\(${simpleAlternative}(?:,${simpleAlternative})+\\)))`;
@@ -107,10 +107,19 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   click: {
     method: 'locator.click', rules: [
       { syntax: 'Click the Nth dropdown menu', pattern: /^Click (?:the )?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) dropdown(?: menu)?$/i, parse: m => locAction('click', { strategy: 'xpath', value: `(//*[@role="combobox"])[${ORDINAL_INDEX[m[1]!.toLowerCase()] ?? 1}]` }) },
+      { syntax: 'Click ROLE "NAME" in row ROW_SELECTOR matching "TEXT" in SCOPE', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted}) in row (.+?) matching (${quoted}) in (.+)$`, 'i'), parse: m => locAction('click', { ...role(m[1]!, m[2]!, m[5]!), rowSelector: css(m[3]!).value, rowText: literal(m[4]!) }) },
+      { syntax: 'Click ROLE "NAME" in row ROW_SELECTOR matching "TEXT"', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted}) in row (.+?) matching (${quoted})$`, 'i'), parse: m => locAction('click', { ...role(m[1]!, m[2]!), rowSelector: css(m[3]!).value, rowText: literal(m[4]!) }) },
+      { syntax: 'Click SELECTOR in row ROW_SELECTOR matching "TEXT" in SCOPE', pattern: new RegExp(`^Click (.+?) in row (.+?) matching (${quoted}) in (.+)$`, 'i'), parse: m => locAction('click', { ...css(m[1]!), scope: css(m[4]!).value, rowSelector: css(m[2]!).value, rowText: literal(m[3]!) }) },
+      { syntax: 'Click SELECTOR in row ROW_SELECTOR matching "TEXT"', pattern: new RegExp(`^Click (.+?) in row (.+?) matching (${quoted})$`, 'i'), parse: m => locAction('click', { ...css(m[1]!), rowSelector: css(m[2]!).value, rowText: literal(m[3]!) }) },
       { syntax: 'Click ROLE "NAME" in SELECTOR', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted}) in (.+)$`, 'i'), parse: m => locAction('click', role(m[1]!, m[2]!, m[3]!)) },
       { syntax: 'Click button "NAME"', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted})$`, 'i'), parse: m => locAction('click', role(m[1]!, m[2]!)) },
       { syntax: 'Click "TEXT"', pattern: new RegExp(`^Click (${quoted})$`, 'i'), parse: m => locAction('click', named('text', m[1]!)) },
       { syntax: 'Click SELECTOR', pattern: /^Click (.+)$/i, parse: m => locAction('click', css(m[1]!)) },
+    ]
+  },
+  ensure: {
+    method: 'locator.ensureVisible', rules: [
+      { syntax: 'Ensure SELECTOR is visible using TRIGGER_SELECTOR', pattern: /^Ensure (.+?) is visible using (.+)$/i, parse: m => ({ type: 'ensureVisible', locator: css(m[1]!), trigger: css(m[2]!) }) },
     ]
   },
   fill: {
@@ -230,11 +239,33 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   { syntax: 'SELECTOR displays "TEXT" / SUBJECT displays "TEXT"', pattern: new RegExp(`^(.+?) (displays|contains) (${quoted})$`, 'i'), parse: (m, d) => { let locator: Locator; if (keyName.test(m[1]!)) locator = css(dataValue(d, `${m[1]} selector`)); else locator = css(m[1]!); const expected = literal(m[3]!); if (!expected.length) fail('Text assertion must be nonempty.'); return locAction('text', locator, { expected, match: m[2]!.toLowerCase() === 'contains' ? 'contains' : 'exact' }); } },
   { syntax: 'SELECTOR has value "VALUE"', pattern: new RegExp(`^(.+?) has value (${quoted})$`, 'i'), parse: m => locAction('value', css(m[1]!), { expected: literal(m[2]!) }) },
 ];
+const MAX_NESTED_FRAMES = 4;
+const framePrefixPattern = /^In frame (.+?),\s*(.+)$/i;
+function extractFrameChain(rawLine: string): { frames: string[]; inner: string } {
+  const frames: string[] = [];
+  let remaining = rawLine.trim();
+  while (true) {
+    const match = remaining.match(framePrefixPattern);
+    if (!match) break;
+    if (frames.length >= MAX_NESTED_FRAMES) {
+      fail(`Nested iframe depth cannot exceed ${MAX_NESTED_FRAMES}.`);
+    }
+    frames.push(css(match[1]!).value);
+    remaining = match[2]!.trim();
+  }
+  return { frames, inner: remaining };
+}
+function attachFrames(item: Item, frames: string[]): Item {
+  if (!frames.length) return item;
+  const loc = item.locator as Locator | undefined;
+  if (!loc) fail('Frame scoping ("In frame ...") can only be used with locator-based actions or assertions.');
+  return { ...item, locator: { ...loc, frames } };
+}
 function parseRule(rules: Rule[], line: string, data: Map<string, string>): Item {
   for (const rule of rules) { const match = line.match(rule.pattern); if (match) return rule.parse(match, data); }
   return fail('Instruction does not match a registered syntax.');
 }
-export function mapStrictBrowserCase(input: Input): DeterministicMapping {
+export function mapStrictBrowserCase(input: Input, verifiedEmailTopic = false): DeterministicMapping {
   const sourceSteps = lines(input.testSteps), expectedLines = lines(input.expectedOutput);
   const actions: Item[] = [], assertions: Item[] = [], mappedSteps: string[] = [], clarificationQuestions: string[] = [], unmappableSteps: DeterministicMapping['unmappableSteps'] = [], stepDispositions: DeterministicMapping['stepDispositions'] = [];
   let data = new Map<string, string>();
@@ -244,9 +275,10 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
     try {
       const numbered = sourceStep.match(/^(\d+)\. (.+)$/);
       if (!numbered || Number(numbered[1]) !== index + 1) fail(`Use consecutive numbering; expected ${index + 1}. Verb ...`);
-      const body = numbered[2]!, verb = body.split(/\s+/)[0]!.toLowerCase();
+      const { frames, inner: body } = extractFrameChain(numbered[2]!);
+      const verb = body.split(/\s+/)[0]!.toLowerCase();
       if (!Object.hasOwn(STRICT_BROWSER_ACTIONS, verb)) fail(`Unknown or unsupported verb: ${verb}.`);
-      const action = parseRule(STRICT_BROWSER_ACTIONS[verb]!.rules, body, data);
+      const action = attachFrames(parseRule(STRICT_BROWSER_ACTIONS[verb]!.rules, body, data), frames);
       actions.push({ ...action, description: `Registered ${verb} action from step ${index + 1}.`, sourceStep, mappingSource: 'DETERMINISTIC' });
       mappedSteps.push(sourceStep); stepDispositions.push({ sourceStep, disposition: 'MAPPED' });
     } catch (e) { recordError(sourceStep, (e as Error).message); }
@@ -257,15 +289,18 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
   // named selectors must be explicitly present; no heuristic subject matching.
   const sortPattern = /^The first product displayed is ([A-Za-z0-9][A-Za-z0-9 -]*) and its price is (\$\d+\.\d{2})\.$/;
   for (const [index, line] of expectedLines.entries()) {
+    if (verifiedEmailTopic && expectedLines.length === 1 && actions.length === 1 && actions[0]?.type === 'sendEmail') continue;
     try {
-      const submitted = submittedTicketField(line);
+      const { frames, inner } = extractFrameChain(line);
+      const submitted = submittedTicketField(inner);
       if (submitted) {
+        if (frames.length) fail('Frame scoping ("In frame ...") cannot be used with external Zendesk API assertions.');
         assertions.push({ ...submitted, mappingSource: 'DETERMINISTIC' });
         continue;
       }
-      const sort = line.match(sortPattern);
-      const results = sort ? [locAction('text', css(dataValue(data, 'First product name selector')), { expected: sort[1], match: 'exact' }), locAction('text', css(dataValue(data, 'First product price selector')), { expected: sort[2], match: 'exact' })] : [parseRule(STRICT_BROWSER_ASSERTIONS, line, data)];
-      for (const item of results) assertions.push({ ...item, description: `Registered final assertion from Expected Output line ${index + 1}.`, sourceStep: line, mappingSource: 'DETERMINISTIC' });
+      const sort = inner.match(sortPattern);
+      const results = sort ? [locAction('text', css(dataValue(data, 'First product name selector')), { expected: sort[1], match: 'exact' }), locAction('text', css(dataValue(data, 'First product price selector')), { expected: sort[2], match: 'exact' })] : [parseRule(STRICT_BROWSER_ASSERTIONS, inner, data)];
+      for (const item of results) assertions.push({ ...attachFrames(item, frames), description: `Registered final assertion from Expected Output line ${index + 1}.`, sourceStep: line, mappingSource: 'DETERMINISTIC' });
     } catch (e) { clarificationQuestions.push(`Expected Output line ${index + 1}: ${line} — ${(e as Error).message}`); }
   }
   if (!expectedLines.length) clarificationQuestions.push('Provide at least one measurable final Expected Output.');

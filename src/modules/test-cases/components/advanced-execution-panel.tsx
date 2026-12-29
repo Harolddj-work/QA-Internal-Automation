@@ -361,6 +361,95 @@ export function AdvancedExecutionPanel({
             />
           </div>
         </div>
+        {identity.observer?.trim() && (
+          <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-2.5">
+            <span className="block text-xs font-medium text-[var(--text-secondary)]">
+              Observer Visibility / Privacy Check (optional)
+            </span>
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              <div className="space-y-1">
+                <Label className="text-[11px] text-[var(--text-muted)]">Observer Navigation URL</Label>
+                <Input
+                  placeholder="https://subdomain.zendesk.com/qa/conversations"
+                  value={identity.observerCheck?.url ?? ""}
+                  onChange={(e) => {
+                    const url = e.target.value;
+                    if (!url.trim() && !identity.observerCheck?.locator.value && !identity.observerCheck?.workspaceReadySelector) {
+                      updateIdentity({ observerCheck: undefined });
+                      return;
+                    }
+                    updateIdentity({
+                      observerCheck: {
+                        url,
+                        locator: identity.observerCheck?.locator ?? { strategy: "text", value: "" },
+                        expect: identity.observerCheck?.expect ?? "absent",
+                        workspaceReadySelector: identity.observerCheck?.workspaceReadySelector ?? "#workspace-root",
+                      },
+                    });
+                  }}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-[var(--text-muted)]">Workspace Ready CSS Selector</Label>
+                <Input
+                  placeholder="#workspace-root"
+                  value={identity.observerCheck?.workspaceReadySelector ?? ""}
+                  onChange={(e) =>
+                    updateIdentity({
+                      observerCheck: {
+                        url: identity.observerCheck?.url ?? "",
+                        locator: identity.observerCheck?.locator ?? { strategy: "text", value: "" },
+                        expect: identity.observerCheck?.expect ?? "absent",
+                        workspaceReadySelector: e.target.value,
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-[var(--text-muted)]">Target Text / Locator Value</Label>
+                <Input
+                  placeholder="Exact private item name"
+                  value={identity.observerCheck?.locator.value ?? ""}
+                  onChange={(e) =>
+                    updateIdentity({
+                      observerCheck: {
+                        url: identity.observerCheck?.url ?? "",
+                        locator: {
+                          strategy: identity.observerCheck?.locator.strategy ?? "text",
+                          value: e.target.value,
+                        },
+                        expect: identity.observerCheck?.expect ?? "absent",
+                        workspaceReadySelector: identity.observerCheck?.workspaceReadySelector ?? "#workspace-root",
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] text-[var(--text-muted)]">Expected Visibility</Label>
+                <SelectField
+                  aria-label="Observer expected visibility"
+                  value={identity.observerCheck?.expect ?? "absent"}
+                  onValueChange={(val) =>
+                    updateIdentity({
+                      observerCheck: {
+                        url: identity.observerCheck?.url ?? "",
+                        locator: identity.observerCheck?.locator ?? { strategy: "text", value: "" },
+                        expect: val as "absent" | "visible",
+                        workspaceReadySelector: identity.observerCheck?.workspaceReadySelector ?? "#workspace-root",
+                      },
+                    })
+                  }
+                  options={[
+                    { value: "absent", label: "absent (private)" },
+                    { value: "visible", label: "visible (shared)" },
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </fieldset>
 
       {/* Safe Mutation & Cleanup Policy (G4) */}

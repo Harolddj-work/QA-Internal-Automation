@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { readyDependencySelection } from "../services/dependency-selection";
 import { formatCredentialsForDisplay } from "@/infrastructure/security/qa-credentials";
 import { Button } from "@/shared/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/shared/components/ui/dialog";
@@ -8,10 +9,11 @@ import { Input } from "@/shared/components/ui/input";
 import { qaRequest, type CasePreparation, type LibraryCase } from "@/modules/reviews/services/qa-workflow";
 import { savedBrowserAuthoringDestination, writeBrowserAuthoringAnswer, type BrowserAuthoringQuestion } from "../../../../apps/worker/src/conversion/utils/browser-authoring";
 
-export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWithoutReview, preparation, endpoint, onClose, onPrepare, onEdit, onRunReady }: {
+export function BrowserPreparationQuestions({ open, cases, reviewIds, requestedIds, readyWithoutReview, preparation, endpoint, onClose, onPrepare, onEdit, onRunReady }: {
   open: boolean;
   cases: readonly LibraryCase[];
   reviewIds: readonly string[];
+  requestedIds?: readonly string[] | undefined;
   readyWithoutReview: readonly string[];
   preparation: Readonly<Record<string, CasePreparation>>;
   endpoint: string;
@@ -27,7 +29,7 @@ export function BrowserPreparationQuestions({ open, cases, reviewIds, readyWitho
   const result = item ? preparation[item.id] : undefined;
   const done = confirmed.length === reviewIds.length;
   const reviewedReady = confirmed.filter(entry => entry.ready).map(entry => entry.id);
-  const readyIds = [...readyWithoutReview, ...reviewedReady];
+  const readyIds = readyDependencySelection(requestedIds, [...readyWithoutReview, ...reviewedReady], cases);
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!next && !busy) onClose(); }}>

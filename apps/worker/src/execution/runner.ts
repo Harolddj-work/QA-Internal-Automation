@@ -1,8 +1,10 @@
 import { bindComparisons, createDependencyRun, type DependencyScope } from "./dependency-run.ts";
 import { normalizeIdentityAlias, resolveAuthorizedIdentityState, type IdentitySessionDescriptor } from "../qa/identities.ts";
 import { isMutatingMode } from "../qa/mutations.ts";
+import { createMutationLedger } from "./mutation-ledger.ts";
 import { executeObserverVisibilityCheck } from "./identity-run.ts";
 import { runAsyncVerification, type AsyncAdapterRegistry } from "./async-verification-runner.ts";
+import { resolveEmailTopicCheck } from "../qa/async-verification.ts";
 import { evaluateBrowserContentHybrid } from "../qa/browser-semantic.ts";
 import { assertUniqueCaseIds } from "../pipeline/workbook-integrity.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,7 +23,7 @@ import type { Browser, BrowserContext, Page, Request } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
-import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, captureBoundedSemanticText, extractSafeBrowserValue, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, captureBoundedSemanticText, extractSafeBrowserValue, ProcedureFieldError, ProcedureSaveError, resolveLocator, resolveProcedureAction, restoreProcedureName, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
@@ -112,9 +114,62 @@ function submittedTicketNavigation(item: InstructionCase) {
     return item.actions.find((action): action is Extract<InstructionCase["actions"][number], { type: "navigate" }> =>
         action.type === "navigate" && action.url.includes(SUBMITTED_TICKET_ID));
 }
+function substituteRunTokenInLocator<T extends { value: string; name?: string | undefined; rowText?: string | undefined }>(
+    loc: T,
+    runToken: string,
+): T {
+    return {
+        ...loc,
+        value: loc.value.replaceAll(TICKET_RUN_ID, runToken),
+        ...(loc.name !== undefined ? { name: loc.name.replaceAll(TICKET_RUN_ID, runToken) } : {}),
+        ...(loc.rowText !== undefined ? { rowText: loc.rowText.replaceAll(TICKET_RUN_ID, runToken) } : {}),
+    };
+}
+
+function substituteRunTokenInCase(item: InstructionCase, runToken: string): InstructionCase {
+    const hasTicketChaining = Boolean(submittedTicketNavigation(item))
+        || item.assertions.some(a => a.type === "external" && a.resource === SUBMITTED_TICKET_RESOURCE);
+    if (hasTicketChaining) return item;
+    return {
+        ...item,
+        actions: item.actions.map((action) => {
+            if (action.type === "fill") {
+                return {
+                    ...action,
+                    value: action.value.replaceAll(TICKET_RUN_ID, runToken),
+                    locator: substituteRunTokenInLocator(action.locator, runToken),
+                };
+            }
+            if (action.type === "ensureVisible") {
+                return {
+                    ...action,
+                    locator: substituteRunTokenInLocator(action.locator, runToken),
+                    trigger: substituteRunTokenInLocator(action.trigger, runToken),
+                };
+            }
+            if ("locator" in action) {
+                return { ...action, locator: substituteRunTokenInLocator(action.locator, runToken) };
+            }
+            return action;
+        }),
+        assertions: item.assertions.map((assertion) => {
+            const withLoc = "locator" in assertion
+                ? { ...assertion, locator: substituteRunTokenInLocator(assertion.locator, runToken) }
+                : assertion;
+            if ((withLoc.type === "text" || withLoc.type === "value") && typeof withLoc.expected === "string") {
+                return { ...withLoc, expected: withLoc.expected.replaceAll(TICKET_RUN_ID, runToken) };
+            }
+            return withLoc;
+        }),
+    };
+}
+
+function isTicketSubjectCandidate(action: InstructionCase["actions"][number]): action is Extract<InstructionCase["actions"][number], { type: "fill" }> {
+    return action.type === "fill" && action.value.includes(TICKET_RUN_ID) &&
+        !(action.locator.strategy === "css" && /^\[data-testid="add-(?:tier|sub-tier|root-cause)-input"\]$/.test(action.locator.value));
+}
 function ticketSubjectFill(item: InstructionCase) {
-    return item.actions.find((action): action is Extract<InstructionCase["actions"][number], { type: "fill" }> =>
-        action.type === "fill" && action.value.includes(TICKET_RUN_ID));
+    return item.actions.find(isTicketSubjectCandidate);
 }
 
 interface TicketSubmission {
@@ -221,17 +276,22 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
-    const conversation = options.caseValidation?.get(item.testCaseId)?.conversation;
+    const content = options.caseValidation?.get(item.testCaseId);
+    const conversation = content?.conversation;
+    const topicCheck = item.actions.length === 1 && item.actions[0]?.type === "sendEmail"
+        && resolveEmailTopicCheck(content?.expected, content?.asyncVerification);
     const origins = conversation ? options.conversationOrigins ?? options.origins : options.origins;
     if (item.status !== "READY" || item.defaultAssertionApplied !== false || item.verificationRequirements.length || item.unmappableSteps.length || item.clarificationQuestions.length)
         return "Plan is not an unblocked READY instruction.";
-    if (!item.actions.length || (!item.assertions.length && !conversation?.turns.length) || item.actions.some(a => !a.sourceStep || !a.mappingSource) || item.assertions.some(a => !a.mappingSource))
+    if (topicCheck && !options.asyncAdapters?.has("zendesk_classification"))
+        return "Connect Zendesk for ticket topic verification before sending email.";
+    if (!item.actions.length || (!item.assertions.length && !conversation?.turns.length && !topicCheck) || item.actions.some(a => !a.sourceStep || !a.mappingSource) || item.assertions.some(a => !a.mappingSource))
         return "Missing executable actions, assertions or source provenance.";
     if (item.executionProfile.mode !== "browser" || item.executionProfile.conversationTransport !== null)
         return options.caseValidation && item.executionProfile.conversationTransport !== "webrtc"
             ? browserChatSetupRequired : "Conversation/hybrid adapter is not implemented.";
     const ticketNavigation = submittedTicketNavigation(item);
-    const subjectFills = item.actions.filter(action => action.type === "fill" && action.value.includes(TICKET_RUN_ID));
+    const subjectFills = item.actions.filter(isTicketSubjectCandidate);
     const submissionCase = options.ticketSubmissionCases?.get(sourceKey(item))
         ?? parseSubmissionCaseDependency(options.caseValidation?.get(item.testCaseId), item);
     const verifiesSubmittedTicket = item.assertions.some(assertion =>
@@ -309,7 +369,9 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
 // Error output is deliberately limited; raw Playwright logs may contain secrets and input values.
 export function errorKind(error: unknown): string {
     if (
-        error instanceof TwoFactorTimeoutError
+        error instanceof ProcedureFieldError
+        || error instanceof ProcedureSaveError
+        || error instanceof TwoFactorTimeoutError
         || error instanceof TwoFactorCancelledError
         || error instanceof MissingZendeskOAuthError
         || error instanceof MissingZendeskAccountSessionError
@@ -366,6 +428,13 @@ export async function executeAttempt(
         linkedAgentTicket?: { url: string; subject: string };
         semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>>;
         intentCache?: Map<string, IntentAlignmentResult>;
+        emailSubmissions?: Map<string, {
+            correlationId: string;
+            status: "not_attempted" | "in_progress" | "confirmed" | "uncertain";
+            subject: string;
+            sentAtMs?: number;
+        }>;
+        runToken?: string;
     },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
@@ -622,7 +691,8 @@ export async function executeAttempt(
         let lastSentEmail: SentEmailRecord | undefined;
         let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
-        for (const [index, action] of item.actions.entries()) {
+        for (const [index, plannedAction] of item.actions.entries()) {
+            const action = resolveProcedureAction(item.testCaseId, plannedAction);
             activeStepIndex = index;
             if (isMutatingMode(validation?.mutation?.mode) && action.type !== "navigate" && action.type !== "waitFor") {
                 result.runtime.mutationAttempted = true;
@@ -631,18 +701,60 @@ export async function executeAttempt(
                 options.signal?.throwIfAborted();
                 if (action.type === "sendEmail") {
                     if (!options.emailConfig) throw new MissingEmailConnectionError();
-                    progress?.(`Sending email via SMTP (${options.emailConfig.email}) to ${action.to}...`);
-                    lastSentEmail = await sendEmailViaSmtp(options.emailConfig, {
-                        to: action.to,
-                        subject: action.subject,
-                        body: action.body,
-                        ...(options.allowedEmailRecipients !== undefined ? { allowedRecipientsCsv: options.allowedEmailRecipients } : {}),
-                        onSendAttempt: () => { result.runtime.emailSendAttempted = true; },
-                    });
+                    const submissionKey = `${item.testCaseId}::${index}`;
+                    const submissionStore = extra?.emailSubmissions;
+                    let submission = submissionStore?.get(submissionKey);
+                    if (!submission) {
+                        const runPrefix = (options.dependencyScope?.runId ?? randomUUID()).replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase() || "RUN";
+                        const tokenSuffix = randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase();
+                        const correlationId = `QA-${runPrefix}-${tokenSuffix}`;
+                        const correlatedSubject = action.subject.includes(correlationId)
+                            ? action.subject
+                            : `${action.subject} [${correlationId}]`;
+                        submission = {
+                            correlationId,
+                            status: "not_attempted",
+                            subject: correlatedSubject,
+                        };
+                        submissionStore?.set(submissionKey, submission);
+                    }
+                    result.runtime.emailCorrelationId = submission.correlationId;
+                    if (submission.status === "confirmed" || submission.status === "uncertain") {
+                        result.runtime.emailSubmissionState = submission.status;
+                        result.actions.push({
+                            index,
+                            status: "PASS",
+                            detail: `Action ${index + 1} (sendEmail) duplicate-send prevented (${submission.status}); reusing correlation "${submission.correlationId}" for ticket discovery.`,
+                        });
+                        continue;
+                    }
+                    submission.status = "in_progress";
+                    result.runtime.emailSubmissionState = "in_progress";
+                    progress?.(`Sending email via SMTP (${options.emailConfig.email}) to ${action.to} [${submission.correlationId}]...`);
+                    let attemptedSend = false;
+                    try {
+                        lastSentEmail = await sendEmailViaSmtp(options.emailConfig, {
+                            to: action.to,
+                            subject: submission.subject,
+                            body: action.body,
+                            ...(options.allowedEmailRecipients !== undefined ? { allowedRecipientsCsv: options.allowedEmailRecipients } : {}),
+                            onSendAttempt: () => {
+                                attemptedSend = true;
+                                result.runtime.emailSendAttempted = true;
+                            },
+                        });
+                        submission.status = "confirmed";
+                        submission.sentAtMs = lastSentEmail.sentAtMs;
+                        result.runtime.emailSubmissionState = "confirmed";
+                    } catch (sendErr) {
+                        submission.status = attemptedSend ? "uncertain" : "not_attempted";
+                        result.runtime.emailSubmissionState = submission.status;
+                        throw sendErr;
+                    }
                     result.actions.push({
                         index,
                         status: "PASS",
-                        detail: `Action ${index + 1} (sendEmail) sent email to ${action.to} with subject "${action.subject}".`,
+                        detail: `Action ${index + 1} (sendEmail) sent email to ${action.to} with subject "${submission.subject}".`,
                     });
                     continue;
                 }
@@ -780,6 +892,7 @@ export async function executeAttempt(
                         zendeskOAuthToken: effectiveOAuthToken,
                         ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                     });
+                    await restoreProcedureName(page, item.actions[index - 1], action, options.timeout);
                 } catch (navError) {
                     // During login/2FA flows, an in-flight auth redirect can interrupt an immediate
                     // page.goto() with ERR_ABORTED / navigation interrupted. Wait for the redirect
@@ -1169,12 +1282,15 @@ export async function executeAttempt(
             }
         }
         if (!result.assertions.some(a => a.status === "FAIL") && validation?.asyncVerification) {
-            const asyncCfg = validation.asyncVerification;
+            const asyncCfg = item.actions.length === 1 && item.actions[0]?.type === "sendEmail"
+                ? resolveEmailTopicCheck(validation.expected, validation.asyncVerification) ?? validation.asyncVerification
+                : validation.asyncVerification;
             const extractedMap = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
                 ? result.runtime.extractedValues
                 : {}) as Record<string, string>;
             const correlationId = (asyncCfg.correlationInput && extractedMap[asyncCfg.correlationInput])
                 ?? (typeof result.runtime.submittedTicketId === "number" ? String(result.runtime.submittedTicketId) : null)
+                ?? (typeof result.runtime.emailCorrelationId === "string" ? result.runtime.emailCorrelationId : null)
                 ?? (typeof result.runtime.fixtureId === "string" ? result.runtime.fixtureId : null)
                 ?? asyncCfg.correlationInput
                 ?? null;
@@ -1270,11 +1386,23 @@ export async function executeAttempt(
             if (!browser) {
                 throw new Error("Chromium is required for observer visibility verification.");
             }
+            const observerCheckWithToken = extra?.runToken
+                ? {
+                    ...validation.identity.observerCheck,
+                    locator: {
+                        ...validation.identity.observerCheck.locator,
+                        value: validation.identity.observerCheck.locator.value.replaceAll(TICKET_RUN_ID, extra.runToken),
+                        ...(validation.identity.observerCheck.locator.name !== undefined
+                            ? { name: validation.identity.observerCheck.locator.name.replaceAll(TICKET_RUN_ID, extra.runToken) }
+                            : {}),
+                    },
+                }
+                : validation.identity.observerCheck;
             const observerOutcome = await executeObserverVisibilityCheck({
                 browser,
                 observerAlias,
                 storageStatePath: observerResolution.storageStatePath,
-                check: validation.identity.observerCheck,
+                check: observerCheckWithToken,
                 origins,
                 timeout: options.assertionTimeout,
                 signal: options.signal,
@@ -1419,6 +1547,17 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     const runToken = generateQaRunId();
     const dependencies = options.caseValidation && items.some(item => options.caseValidation?.get(item.testCaseId)?.dependencies !== undefined)
         ? createDependencyRun(items, options.caseValidation, options.dependencyScope, runToken, options.origins, options.signal)
+        : undefined;
+    const hasMutatingCases = Boolean(
+        options.caseValidation && items.some(item => isMutatingMode(options.caseValidation?.get(item.testCaseId)?.mutation?.mode)),
+    );
+    const mutationLedger = hasMutatingCases
+        ? createMutationLedger({
+            projectId: options.dependencyScope?.projectId ?? "default",
+            environmentId: options.dependencyScope?.environmentId ?? null,
+            runId: options.dependencyScope?.runId ?? runToken,
+            runToken,
+        })
         : undefined;
     const results: CaseResult[] = [];
     const blockedLoginGroups = new Set<string>();
@@ -1622,6 +1761,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
                 if (inputs) runnableItem = bindComparisons(runnableItem, inputs.values);
+                runnableItem = substituteRunTokenInCase(runnableItem, runToken);
                 const requiresBrowser = needsBrowserPage(runnableItem, options);
                 if (requiresBrowser && !(await ensureBrowser())) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
@@ -1632,6 +1772,12 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 const maxAttempts = MAX_ATTEMPTS;
                 const caseSemanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
                 const caseIntentCache = new Map<string, IntentAlignmentResult>();
+                const caseEmailSubmissions = new Map<string, {
+                    correlationId: string;
+                    status: "not_attempted" | "in_progress" | "confirmed" | "uncertain";
+                    subject: string;
+                    sentAtMs?: number;
+                }>();
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
                     const activeBrowser = requiresBrowser ? await ensureBrowser() : undefined;
@@ -1684,6 +1830,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                         semanticCache: caseSemanticCache,
                         intentCache: caseIntentCache,
+                        emailSubmissions: caseEmailSubmissions,
+                        runToken,
                     });
                     attempts.push(result);
                     if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {
@@ -1749,6 +1897,36 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 await attachApiValidation(summary, capturedTicket);
                 dependencies?.commit(item, summary, capturedTicket);
+                if (mutationLedger) {
+                    const lastAttemptRef = summary.attempts.at(-1);
+                    if (isMutatingMode(caseContent?.mutation?.mode) && (summary.status === "PASS" || summary.status === "FLAKY")) {
+                        const extracted = (lastAttemptRef?.runtime.extractedValues && typeof lastAttemptRef.runtime.extractedValues === "object"
+                            ? lastAttemptRef.runtime.extractedValues
+                            : {}) as Record<string, string>;
+                        const fixtureId = (typeof lastAttemptRef?.runtime.fixtureId === "string" && lastAttemptRef.runtime.fixtureId)
+                            || extracted.createdId
+                            || extracted.fixtureId
+                            || `${item.testCaseId}-${runToken}`;
+                        const fixtureName = (typeof lastAttemptRef?.runtime.fixtureName === "string" && lastAttemptRef.runtime.fixtureName)
+                            || extracted.createdName
+                            || extracted.createdRecordName
+                            || extracted.createdTierName
+                            || `${caseContent?.mutation?.uniqueNamePrefix ?? "QA"}-${runToken}`;
+                        if (caseContent?.mutation?.mode === "create" || caseContent?.mutation?.mode === "publish") {
+                            mutationLedger.registerCreated({
+                                fixtureId,
+                                fixtureName,
+                                resourceType: caseContent.mutation.resourceType ?? "record",
+                                producerCaseKey: item.testCaseId,
+                            });
+                        }
+                    }
+                    const cleaned = await mutationLedger.markCaseCompleted(item.testCaseId);
+                    if (lastAttemptRef) {
+                        lastAttemptRef.runtime.mutationLedgerSummary = mutationLedger.getSummary();
+                        if (cleaned.length > 0) lastAttemptRef.runtime.cleanupRecords = cleaned;
+                    }
+                }
                 results.push(summary);
                 markCaseCompleted(item.testCaseId);
                 const completionStatus = summary.passedAfterRetry
@@ -1812,6 +1990,14 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         }
     }
     finally {
+        if (mutationLedger) {
+            const flushReason = options.signal?.aborted
+                ? "run_cancelled"
+                : results.some((r) => r.status === "FAIL" || r.status === "CANNOT RUN")
+                    ? "run_failed"
+                    : "run_complete";
+            await mutationLedger.flushPendingCleanups(flushReason).catch(() => undefined);
+        }
         dependencies?.clear();
         options.signal?.removeEventListener("abort", closeBrowserOnAbort);
         if (closingBrowser) await closingBrowser;
