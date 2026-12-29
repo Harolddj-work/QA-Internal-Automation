@@ -1,12 +1,17 @@
-import { browserAccountProviderForUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl } from "../../execution/browser-account-session.js";
+import { isExplicitLoginUrl, isZendeskHost, isZendeskStaffUrl } from "../../execution/oauth.js";
+import { browserAccountProviders, type BrowserAccountProvider, browserAccountProviderForUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl } from "../../execution/browser-account-session.js";
+import { resolveZendeskTicketCheck } from "./zendesk-ticket-check.js";
+import { facebookPostQuestion, facebookTestMessage, isRequesterId, resolveSocialAuthoring, zendeskOrigin } from "./social-authoring.js";
+import { facebookPost } from "../../execution/facebook-page.js";
+import { socialSearchReference } from "./social-ticket.js";
 
 export interface BrowserAuthoringQuestion {
-  field: "URL" | "Message text" | "Ticket subject" | "Expected text" | "Expected reply" | "Recipient" | "Email subject" | "Email body";
+  field: "Requester ID" | "Ticket reference" | "Ticket source case" | "Ticket ID" | "Agent ID" | "Transfer agent ID" | "Offer event" | "Skills field ID" | "View ID" | "SLA policy" | "SLA minutes" | "Priority" | "Field values" | "Escalation form" | "Submit control" | "Public composer" | "Public reply" | "Macro" | "Rating control" | "Feedback" | "Feedback control" | "Rating submit" | "Session event" | "CSAT event" | "Automation ID" | `Field ${number}` | "URL" | "Platform" | "Zendesk URL" | "Zendesk search" | "Message text" | "Ticket subject" | "Expected text" | "Expected reply" | "Recipient" | "Email subject" | "Email body";
   prompt: string;
   sharedKey?: string;
 }
 
-interface BrowserAuthoringSource {
+export interface BrowserAuthoringSource {
   channel?: string | null | undefined;
   testData?: string | null | undefined;
   testSteps?: string | null | undefined;
@@ -84,10 +89,32 @@ export function isBrowserAuthoringUrl(value: string): boolean {
 }
 
 export function writeBrowserAuthoringAnswer(data: string, field: BrowserAuthoringQuestion["field"], answer: string): string {
-  const value = answer.trim();
+  let value = answer.trim();
+  if (field === "Requester ID" && !isRequesterId(value)) throw new Error("Enter a numeric Zendesk requester ID.");
   if (!value || /[\r\n]/.test(value) || value.length > 1500) throw new Error(`Enter one value for ${field}.`);
+  if ((field.endsWith(" ID") || field === "SLA minutes") && !/^[1-9]\d*$/.test(value)) throw new Error("Enter a positive number for " + field + ".");
+  if (field === "Field values") {
+    const fields: unknown = JSON.parse(value);
+    if (!fields || typeof fields !== "object" || Array.isArray(fields) || !Object.keys(fields).length
+      || Object.entries(fields).some(([key, text]) => !/^\d+$/.test(key) || typeof text !== "string" || !text.trim())) {
+      throw new Error("Enter field values as a JSON object with numeric IDs and text values.");
+    }
+  }
+  if (field === "Platform" && !/^Facebook (?:Post|Messenger)$/i.test(value)) throw new Error("Enter Facebook Post or Facebook Messenger.");
+  if (field === "Zendesk URL") {
+    const origin = zendeskOrigin(value);
+    if (!origin) throw new Error("Enter a Zendesk subdomain or HTTPS account URL.");
+    value = origin;
+  }
+  if (field === "Zendesk search" && !socialSearchReference(value)) throw new Error("Enter the Zendesk ticket search URL containing the message reference.");
   if (field === "URL" && !isBrowserAuthoringUrl(value)) throw new Error("Enter a full HTTP or HTTPS page URL without credentials.");
   if (field === "Recipient" && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value)) throw new Error("Enter the test recipient's email address.");
+  if (field === "Ticket reference") {
+    const source = value.match(/^case:(.+)$/i)?.[1]?.trim();
+    if (!source && !/^[1-9]\d*$/.test(value)) throw new Error("Enter a numeric ticket ID or select a source case.");
+    const cleaned = data.split(/\r?\n/).filter(line => !/^\s*(?:ticket id|ticket source case|submission case|social source case)\s*:/i.test(line)).join("\n");
+    return writeBrowserAuthoringAnswer(cleaned, source ? "Ticket source case" : "Ticket ID", source ?? value);
+  }
   const key = dataKey(field);
   const retained = data.split(/\r?\n/).filter(line => {
     const colon = line.indexOf(":");
@@ -101,28 +128,120 @@ export function savedBrowserAuthoringDestination(source: BrowserAuthoringSource)
   if (!url || !isBrowserAuthoringUrl(url)) return undefined;
   const withoutUrl = (source.testData ?? "").split(/\r?\n/).filter(line => !/^\s*url\s*:/i.test(line)).join("\n");
   const key = resolveBrowserAuthoring({ ...source, testData: withoutUrl }).questions.find(question => question.field === "URL")?.sharedKey;
+  if (key === facebookPostQuestion.sharedKey && !facebookPost(url)) return undefined;
   return key ? { key, url } : undefined;
 }
 
 export function browserAccountForAuthoringSource(source: BrowserAuthoringSource) {
-  const { testSteps, questions } = resolveBrowserAuthoring(source);
+  const { testSteps, questions, testData, sessionProvider } = resolveBrowserAuthoring(source);
+  if (sessionProvider) return sessionProvider === "zendesk" ? undefined : sessionProvider;
   if (questions.some(question => question.field === "URL")) return undefined;
   const startingStep = testSteps.split(/\r?\n/).map(stripNumber).find(Boolean)?.replace(/[.]$/, "") ?? "";
   const destination = startingStep.match(needsNavigation)?.[1];
   if (!destination) return undefined;
   const url = /\b(?:in|from|given in|specified in) test data$/i.test(destination)
-    ? fields(source.testData).get("url")
+    ? fields(testData).get("url")
     : destination;
   if (!url) return undefined;
   const provider = browserAccountProviderForUrl(url);
   return provider && !isBrowserAccountSignInUrl(provider, url) ? provider : undefined;
 }
 
+type SessionProvider = BrowserAccountProvider | "zendesk";
+
+function sessionForUrl(url: string): SessionProvider | undefined {
+  if (isZendeskStaffUrl(url) && isBrowserAuthoringUrl(url) && url.startsWith("https://") && !new URL(url).port) return "zendesk";
+  const provider = browserAccountProviderForUrl(url);
+  return provider && !isBrowserAccountSignInUrl(provider, url) ? provider : undefined;
+}
+
+function sessionForName(name: string): SessionProvider | undefined {
+  if (/^facebook(?: (?:post|message|messenger|direct message))?$|^messenger$/i.test(name)) return "facebook";
+  if (/^instagram(?: (?:dm|direct message))?$/i.test(name)) return "instagram";
+  if (/^gmail$/i.test(name)) return "gmail";
+  if (/^tik ?tok$/i.test(name)) return "tiktok";
+  if (/^zendesk(?: (?:agent|staff|workspace))?$/i.test(name)) return "zendesk";
+  return undefined;
+}
+
+const loginStep = /^(?:(?:the )?(?:customer|user|agent|tester) )?(?:log(?:s)? ?in|sign(?:s)? ?in)(?: ?(?:to|on) (?:the )?(facebook(?: messenger)?|messenger|instagram|gmail|tik ?tok|zendesk(?: agent)?)(?: (?:app|account|workspace|portal|platform))?)?(?: (?:as (?:an? |the )?(?:customer|user|agent|tester)|(?:using|with) (?:a |the |my )?test account))?$/i;
+
+function savedSessionSteps(source: BrowserAuthoringSource) {
+  const steps = (source.testSteps ?? "").split(/\r?\n/).map(line => stripNumber(line).replace(/\.$/, "")).filter(Boolean);
+  const combined = steps[0]?.match(/^(.+?) (?:and|then) ((?:send|message via|open|click|tap|navigate to|go to|visit|post|leave) .+)$/i);
+  if (combined && loginStep.test(combined[1]!)) steps.splice(0, 1, combined[1]!, combined[2]!);
+  const firstUrl = steps[0]?.match(needsNavigation)?.[1] ?? "";
+  const index = loginStep.test(steps[0] ?? "") ? 0 : firstUrl && loginStep.test(steps[1] ?? "") ? 1 : -1;
+  if (index < 0) return;
+  const login = steps[index]!.match(loginStep)!;
+  const remaining = steps.filter((_, i) => i !== index);
+  if (/\b(?:password|credentials?|invalid|incorrect|unauthorized|login|log[ -]?in|sign[ -]?in|sign[ -]?out|log[ -]?out|switch account|two.factor|2fa|otp|verification code)\b/i.test(
+    [...remaining.slice(index), source.expectedOutput ?? ""].join("\n"),
+  )) return;
+
+  const data = fields(source.testData);
+  const supplied = data.get("url") ?? "";
+  const named = sessionForName(login[1] ?? "");
+  const channelProvider = sessionForName(source.channel?.trim() ?? "");
+  if (named && channelProvider && named !== channelProvider) return;
+  if (index === 1 && isBrowserAuthoringUrl(firstUrl)) {
+    const provider = browserAccountProviderForUrl(firstUrl);
+    const loginPage = provider ? isBrowserAccountSignInUrl(provider, firstUrl) :
+      isZendeskHost(firstUrl) && isExplicitLoginUrl(firstUrl);
+    if (loginPage) {
+      const site = provider ?? "zendesk";
+      if ((named ?? channelProvider) !== site || !remaining[1]) return;
+      remaining.shift();
+    }
+  }
+  const destination = remaining[0]?.match(needsNavigation)?.[1] ?? "";
+  const url = isBrowserAuthoringUrl(destination) ? destination : supplied;
+  const platform = named ?? channelProvider ?? sessionForUrl(url);
+  if (!platform) return;
+  if (index === 1 && !isBrowserAuthoringUrl(firstUrl) && !/^url in test data$/i.test(firstUrl)) return;
+  if (remaining.some(step => {
+    const target = step.match(needsNavigation)?.[1] ?? "";
+    return isBrowserAuthoringUrl(target) && sessionForUrl(target) !== platform;
+  })) return;
+
+  const site = platform === "zendesk" ? zendeskOrigin(data.get("zendeskurl") ?? data.get("zendesksubdomain") ?? "") : undefined;
+  if (!remaining.length && !source.expectedOutput?.trim()) return;
+  if (!destination && (supplied || site) && !/^(?:message via|send |(?:customer )?(?:posts?|leaves?|writes?) )/i.test(remaining[0] ?? "")) {
+    remaining.unshift(site && !supplied ? "Navigate to " + site + "/agent/" : "Navigate to the URL in Test Data");
+  }
+  if (!destination && !supplied && platform !== "zendesk" && (!remaining.length || /^(?:click|tap|expand) /i.test(remaining[0]!))) {
+    const entry = browserAccountProviders[platform].loginUrl;
+    remaining.unshift("Navigate to " + (platform === "gmail" ? entry : new URL(entry).origin + "/"));
+  }
+  if (!remaining.length) remaining.push("Navigate to the URL in Test Data");
+  const channel = channelProvider || (named && !source.channel?.trim()) ? "Web Browser" : source.channel;
+  return { platform, source: { ...source, channel, testSteps: remaining.map((step, i) => (i + 1) + ". " + step).join("\n") } };
+}
+
 export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
+  const ticket = resolveZendeskTicketCheck(source, fields(source.testData));
+  if (ticket) return ticket;
+  const login = savedSessionSteps(source);
+  const result = resolveBrowserSteps(login?.source ?? source, login?.platform);
+  if (!login) return { ...result, sessionProvider: undefined };
+  const first = result.testSteps.split(/\r?\n/).map(stripNumber).find(Boolean)?.replace(/[.]$/, "") ?? "";
+  const target = first.match(needsNavigation)?.[1] ?? "";
+  const url = /\b(?:in|from|given in|specified in) test data$/i.test(target) ? fields(result.testData).get("url") : target;
+  if (!result.questions.some(q => q.field === "URL") && (!url || sessionForUrl(url) !== login.platform)) {
+    result.questions.push({
+      field: "URL",
+      prompt: login.platform === "zendesk" ? "Enter the Zendesk agent workspace URL for the test account." :
+        "Enter the signed-in " + browserAccountProviders[login.platform].label + " page URL for this test.",
+    });
+  }
+  return { ...result, sessionProvider: login.platform };
+}
+
+function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: SessionProvider) {
   const originalSteps = source.testSteps ?? "";
   const originalExpected = source.expectedOutput ?? "";
   const questions: BrowserAuthoringQuestion[] = [];
-  const result = { testSteps: originalSteps, expectedOutput: originalExpected, questions, executionChannel: source.channel };
+  const result = { testSteps: originalSteps, expectedOutput: originalExpected, questions, executionChannel: source.channel, testData: source.testData };
   const channel = source.channel?.trim();
   if (!originalSteps.trim() || /^(?:\s*\d+[.)]\s*)?send chat message\s*:/im.test(originalSteps) || /^\s*customer input\s+\d+\s*:/im.test(source.testData ?? "")) return result;
   const widget = resolvePlainWidgetAuthoring(source);
@@ -130,7 +249,75 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
   if (/^\s*chat url\s*:/im.test(source.testData ?? "")) return result;
 
   const values = fields(source.testData);
-  const steps = originalSteps.split(/\r?\n/).filter(line => line.trim()).map(stripNumber);
+  if (/^2\. Zendesk social: /m.test(originalSteps)) {
+    const operation = originalSteps.match(/^2\. Zendesk social: (.+)$/m)?.[1];
+    const requireField = (field: BrowserAuthoringQuestion["field"], prompt?: string) => {
+      if (!values.get(dataKey(field)) && !questions.some(q => q.field === field)) {
+        questions.push({ field, prompt: prompt ?? "Enter the exact " + field + " for this test case." });
+      }
+    };
+    const changes = operation && !["Send Messenger message", "Post Facebook comment", "Find social ticket"].includes(operation);
+    if (operation === "Post Facebook comment" && !facebookPost(values.get("url") ?? "")) {
+      questions.push(facebookPostQuestion);
+    }
+    if ((operation === "Post Facebook comment" || operation === "Send Messenger message") && !values.get("messagetext")) {
+      const reference = socialSearchReference(values.get("zendesksearch") ?? "");
+      if (reference) result.testData = writeBrowserAuthoringAnswer(source.testData ?? "", "Message text", facebookTestMessage(reference));
+    }
+    if (changes || values.get("dedicatedticket") === "yes") {
+      requireField("Ticket ID", "Which dedicated sandbox ticket should this case use?");
+      if (values.get("messagetext")?.includes("{{QA_RUN_ID}}")) {
+        questions.push({ field: "Message text", prompt: "Enter the original customer message including the reference on this ticket." });
+      }
+      if (values.get("zendesksearch")?.includes("{{QA_RUN_ID}}")) {
+        questions.push({ field: "Zendesk search", prompt: "Enter the search URL for that same reference." });
+      }
+    }
+    if (operation === "Submit positive CSAT") {
+      for (const field of ["Rating control", "Feedback control", "Feedback", "Rating submit"] as const) requireField(field);
+    } else if (changes && operation !== "Accept Omnichannel offer") {
+      requireField("Submit control");
+      if (operation === "Escalate ticket") requireField("Escalation form");
+      else {
+        requireField("Public composer");
+        requireField("Public reply");
+      }
+      if (operation === "Apply FCR macro") requireField("Macro");
+      if (operation === "Escalate ticket" || operation === "Resolve with custom reply") {
+        const data = values.get("fieldvalues");
+        if (data) {
+          try {
+            for (const key of Object.keys(JSON.parse(data))) {
+              if (/^\d+$/.test(key)) requireField(`Field ${Number(key)}`, "What is the label of Zendesk field " + key + "?");
+            }
+          } catch {
+            questions.push({ field: "Field values", prompt: "Enter the field IDs and saved values as a JSON object." });
+          }
+        }
+      }
+    }
+    const checks = new Set(originalExpected.split(/\r?\n/).map(line => line.match(/^Zendesk social check: (.+?) = /)?.[1]));
+    if (checks.has("Assignment") || checks.has("Online offer")) requireField("Agent ID");
+    if (checks.has("Assignment") && values.get("platform") === "Facebook Post") requireField("Transfer agent ID");
+    if (checks.has("Online offer")) requireField("Offer event");
+    if (checks.has("Skills")) requireField("Skills field ID");
+    if (changes && checks.has("View")) requireField("View ID");
+    if (checks.has("SLA")) {
+      requireField("SLA policy", "Which Zendesk SLA policy should apply?");
+      requireField("SLA minutes", "What is the target in minutes for this priority?");
+    }
+    if (checks.has("Priority")) requireField("Priority");
+    if (checks.has("FCR fields") || checks.has("Escalation")) requireField("Field values", 'Enter the field IDs and stored values as JSON, such as {"123":"value"}.');
+    if (checks.has("Session ended")) requireField("Session event");
+    if (checks.has("CSAT sent")) requireField("CSAT event");
+    if (checks.has("Auto-close")) requireField("Automation ID");
+    return result;
+  }
+  const social = resolveSocialAuthoring(source, values);
+  if (social) return { ...result, ...social };
+  const steps = originalSteps.split(/\r?\n/).filter(line => line.trim()).map(stripNumber)
+    .map(step => /^(?:message|send (?:a )?message) via (?:facebook )?messenger\.?$/i.test(step)
+      ? "Send a test message on Facebook Messenger" : step);
   const first = steps[0] ?? "";
   const firstDestination = first.replace(/[.]$/, "").match(needsNavigation)?.[1];
   const suppliedUrl = values.get("url");
@@ -150,7 +337,7 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
       questions.push({ field: "Email body", prompt: "What exact text should the test email contain, including any required keywords?" });
     }
   }
-  const accountHint = `${channel ?? ""} ${originalSteps}`;
+  const accountHint = `${channel ?? ""} ${sessionProvider ?? ""} ${originalSteps}`;
   const urlProvider = browserAccountProviderForUrl(firstDestination ?? "") ?? browserAccountProviderForUrl(suppliedUrl ?? "");
   const dmProvider = /\binstagram\b/i.test(accountHint) ? "instagram"
     : /\b(?:facebook|messenger)\b/i.test(accountHint) ? "facebook"
@@ -158,6 +345,11 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
     : undefined;
   const hasDmStep = steps.some(isDmStep);
   const socialDm = hasDmStep && Boolean(dmProvider);
+  if (socialDm && dmProvider === "facebook" && !values.get("messagetext")) {
+    const message = facebookTestMessage();
+    values.set("messagetext", message);
+    result.testData = writeBrowserAuthoringAnswer(source.testData ?? "", "Message text", message);
+  }
   const unassignedDm = !dmProvider && hasDmStep && /\b(?:dm|direct message)\b/i.test(originalSteps) && !urlProvider;
   if (channel && !browserChannel.test(channel) && !(socialDm && /^(?:instagram(?: direct message)?|facebook(?: messenger| message| direct message)?|messenger)$/i.test(channel))) return result;
   if (unassignedDm) {
@@ -234,6 +426,11 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
         ];
       }
     }
+    const control = clean.match(/^(?:click|tap) (?:on )?(?:the )?["\u201c]?([\p{L}\p{N}][\p{L}\p{N} _-]{0,100})["\u201d]? (button|link|tab)$/iu);
+    if (control && !compoundInstruction.test(clean) && !/\b(?:and|or|then|if|when)\b/i.test(control[1]!)) {
+      changedSteps = true;
+      return ["Click " + control[2]!.toLowerCase() + " " + JSON.stringify(control[1])];
+    }
     const input = clean.match(fieldInput);
     if (input?.[1] && input[2]) {
       const value = neededValue(input[1]);
@@ -262,7 +459,10 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
   });
 
   let expectedOutput = originalExpected.split(/\r?\n/).map(line => {
-    const valueType = stripNumber(line).replace(/[.]$/, "").match(visibleValue)?.[1];
+    const resultText = stripNumber(line).replace(/[.]$/, "");
+    const explicitText = resultText.match(/^(?:verify|check|confirm) (?:that )?(?:the )?text ["?]([^"?]+)["?] (?:is visible|is displayed|appears on screen)$/i);
+    if (explicitText) return "The text " + JSON.stringify(explicitText[1]) + " is visible";
+    const valueType = resultText.match(visibleValue)?.[1];
     if (!valueType) return line;
     const value = neededValue(valueType);
     if (!value) return line;
@@ -283,5 +483,6 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
     expectedOutput,
     questions,
     executionChannel: socialDm ? "Web Browser" : source.channel,
+    testData: result.testData,
   };
 }

@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import Script from "next/script";
-import { ThemeProvider } from "@/shared/components/theme/theme-provider";
 import { THEME_INIT_SCRIPT } from "@/shared/components/theme/theme-script";
 import { TooltipProvider } from "@/shared/components/ui/tooltip";
 import { AuthSessionProvider } from "@/modules/auth/components/auth-context";
@@ -90,11 +89,9 @@ export default function RootLayout({
         <Script id="paw-theme-init" strategy="beforeInteractive">
           {THEME_INIT_SCRIPT}
         </Script>
-        <ThemeProvider>
-          <AuthSessionProvider>
-            <TooltipProvider delayDuration={200}>{children}</TooltipProvider>
-          </AuthSessionProvider>
-        </ThemeProvider>
+        <AuthSessionProvider>
+          <TooltipProvider delayDuration={200}>{children}</TooltipProvider>
+        </AuthSessionProvider>
       </body>
     </html>
   );

@@ -3,6 +3,7 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { computeAiCacheKey, readAiPlanCache, writeAiPlanCache } from "../../../../apps/worker/src/conversion/ai/plan-cache.ts";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
+import { isTicketCheckAssertion } from "../../../../apps/worker/src/execution/zendesk-ticket-check.js";
 import { resolveBrowserAuthoring, resolvePlainWidgetAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
 import {
@@ -21,6 +22,7 @@ import {
   type QaCaseContent,
 } from "../../../../apps/worker/src/qa/contracts.ts";
 import { getOrComputeCaseAnalysis } from "./case-analysis-cache.ts";
+import { applySocialSetup } from "../../../../apps/worker/src/qa/social-setup.js";
 import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { hasNluExpectation } from "../../../../apps/worker/src/qa/nlu-validation.ts";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, ProjectEnvironmentError, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
@@ -44,6 +46,7 @@ async function loadWorkerEnvDefaults(): Promise<Record<string, string>> {
 }
 
 export interface PrepareLibraryCasesOptions {
+  signal?: AbortSignal;
   projectPolicy?: ProjectQaPolicy | undefined;
   policyVersion?: string | undefined;
   policyHash?: string | undefined;
@@ -60,6 +63,7 @@ interface AiAnalyzerModule {
   ) => boolean) | undefined;
   analyzeConversationCaseWithAi?: ((
     input: AnalyzeConversationCaseInput & {
+      signal?: AbortSignal | undefined;
       deterministicSummary?: CaseAnalysisSummary | undefined;
       env?: NodeJS.ProcessEnv | undefined;
     },
@@ -118,6 +122,8 @@ export async function prepareLibraryCases(
   environment?: RunEnvironment,
   options?: PrepareLibraryCasesOptions,
 ): Promise<CasePreparation[]> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   const results = new Map<string, CasePreparation>();
   const rowToCase = new Map<number, LibraryCase>();
   const workerEnv = await loadWorkerEnvDefaults();
@@ -141,8 +147,9 @@ export async function prepareLibraryCases(
   }> = [];
 
   const candidateCases = cases.flatMap((item, index) => {
+    signal?.throwIfAborted();
     const { id, current_version: version } = item;
-    let content = item.content;
+    let content = applySocialSetup(item.content, environment?.id ?? options?.environmentId);
     if (environment && !content.skipReason?.trim()) {
       try {
         content = applyProjectEnvironment(content, environment);
@@ -172,16 +179,20 @@ export async function prepareLibraryCases(
     }
     if (/\b(?:after|wait)\s+(?:for\s+)?\d+\s+(?:(?:business|calendar)\s+)?(?:hours?|days?)\b/i.test(steps)
       || /\bafter (?:the )?\d+[- ]hours?\b/i.test(steps)) {
-      results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
-        "This case depends on elapsed hours or days. Use a sandbox ticket that has already reached the required age and put its URL and the event or status to check in the case.",
-      ] });
+      results.set(id, {
+        id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
+          "This case depends on elapsed hours or days. Use a sandbox ticket that has already reached the required age and put its URL and the event or status to check in the case.",
+        ]
+      });
       return [];
     }
     if (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
       || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`)) {
-      results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
-        "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
-      ] });
+      results.set(id, {
+        id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
+          "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
+        ]
+      });
       return [];
     }
     const authoring = resolveBrowserAuthoring({ channel: content.channel, testData, testSteps: steps, expectedOutput: expected });
@@ -293,7 +304,9 @@ export async function prepareLibraryCases(
           environmentId,
           availableNluSources,
           handoverEvidenceAvailable: options?.projectPolicy?.handoverEvidenceAvailable,
+          signal,
           compute: async () => {
+            signal?.throwIfAborted();
             const deterministic = analyzeConversationCase({
               content,
               conversation,
@@ -306,7 +319,7 @@ export async function prepareLibraryCases(
               && (aiModule?.shouldInvokeAiAnalysis
                 ? aiModule.shouldInvokeAiAnalysis(deterministic, content)
                 : deterministic.readiness === "needs_human_input"
-                  || deterministic.readiness === "auto_ready_with_warnings");
+                || deterministic.readiness === "auto_ready_with_warnings");
             if (!shouldInvokeAi || !aiModule?.analyzeConversationCaseWithAi) {
               return {
                 ...deterministic,
@@ -342,6 +355,7 @@ export async function prepareLibraryCases(
               kind: "case_analysis",
               env: process.env,
             });
+            signal?.throwIfAborted();
             if (persistedAnalysis && persistedAnalysis.mode === "hybrid") {
               loadedFromPersistentCache = true;
               return {
@@ -365,9 +379,11 @@ export async function prepareLibraryCases(
                 conversation,
                 projectPolicy: options?.projectPolicy,
                 availableNluSources,
+                signal,
                 deterministicSummary: deterministic,
                 env: aiCallEnv,
               });
+              signal?.throwIfAborted();
               const enrichedHybrid: CaseAnalysisSummary = {
                 ...hybrid,
                 ...(policyVersion ? { policyVersion } : {}),
@@ -386,6 +402,7 @@ export async function prepareLibraryCases(
               }
               return enrichedHybrid;
             } catch (error) {
+              signal?.throwIfAborted();
               return {
                 ...deterministic,
                 aiFallbackReason:
@@ -399,6 +416,7 @@ export async function prepareLibraryCases(
           },
         });
 
+        signal?.throwIfAborted();
         const effectiveConversation = analysis.effectiveConversation ?? conversation;
         const effectiveTurns = effectiveConversation.turns;
         const convDetectsRepeats = effectiveConversation.contextValidation?.detectRepeatedRequests === true;
@@ -499,6 +517,7 @@ export async function prepareLibraryCases(
         undefined,
         undefined,
         {
+          ...(signal ? { signal } : {}),
           browserMode: process.env.CONVERSION_BROWSER_MODE ?? workerEnv.CONVERSION_BROWSER_MODE,
           ...(options?.deterministicOnly ? { deterministicOnly: true } : {}),
         },
@@ -512,6 +531,7 @@ export async function prepareLibraryCases(
         const why = [...instruction.clarificationQuestions];
         const error = errors.get(instruction.sourceRow);
         if (error) why.push(error);
+        const ticketCheck = instruction.assertions.some(isTicketCheckAssertion);
         let status: CasePreparation["status"] = instruction.status;
         if (instruction.executionProfile.mode !== "browser" && instruction.executionProfile.conversationTransport !== "webrtc") {
           status = "NEEDS_CLARIFICATION";
@@ -519,9 +539,10 @@ export async function prepareLibraryCases(
         } else if (status === "READY") {
           if (
             instruction.executionProfile.mode !== "browser"
-            || instruction.requiredAdapters.some((adapter) => adapter !== "playwright")
+            || instruction.requiredAdapters.some((adapter) => adapter !== "playwright"
+              && !(adapter === "zendesk_api" && (ticketCheck || instruction.actions.some(action => action.type === "socialTicket"))))
             || instruction.actions.some((action) => !BROWSER_ACTIONS.has(action.type))
-            || instruction.assertions.some((assertion) => !BROWSER_ASSERTIONS.has(assertion.type))
+            || instruction.assertions.some((assertion) => !BROWSER_ASSERTIONS.has(assertion.type) && !isTicketCheckAssertion(assertion))
           ) {
             status = "UNSUPPORTED";
             why.push("The instructions require a capability outside browser automation.");
@@ -534,7 +555,10 @@ export async function prepareLibraryCases(
         }
         const mappedReadiness = mapPreparationStatusToReadiness(status);
         const source = inputsByRow.get(instruction.sourceRow);
-        const browserQuestions = source ? resolveBrowserAuthoring(source).questions : [];
+        const authored = source ? resolveBrowserAuthoring(source) : undefined;
+        const browserQuestions = authored?.questions ?? [];
+        const rewritten = authored && authored.testSteps !== source?.testSteps
+          && (ticketCheck || instruction.actions.some(action => action.type === "socialTicket"));
         const caseMode = modeByRow.get(instruction.sourceRow);
         const verificationSource: CaseVerificationSource =
           caseMode?.verificationSource ?? (caseMode?.planningMode === "AI_ASSISTED" ? "ai" : "deterministic");
@@ -549,8 +573,20 @@ export async function prepareLibraryCases(
             ...(status === "READY" ? [] : instruction.unmappableSteps.map(({ step, reason }) => `“${step}” — ${reason}`)),
             ...(why.length ? why : status === "READY" ? [] : instruction.notes),
           ])],
-          actions: instruction.actions.map((action) => action.description),
-          assertions: instruction.assertions.map((assertion) => assertion.description),
+          ...(rewritten ? { rewritten: true } : {}),
+          actions: instruction.actions.map(action => {
+            if (action.type === "socialTicket") {
+              return action.operation === "Find social ticket" ? action.operation + " using " + action.searchUrl
+                : action.operation + " with message " + JSON.stringify(action.message);
+            }
+            if (action.type === "navigate" && (ticketCheck || instruction.actions.some(step => step.type === "socialTicket"))) return "Open " + action.url;
+            return action.description;
+          }),
+          assertions: instruction.assertions.map(assertion => assertion.type === "socialCheck"
+            ? assertion.check + " = " + assertion.expected
+            : isTicketCheckAssertion(assertion)
+              ? "Check " + assertion.field?.split(":")[0] + " = " + assertion.expected + " for " + assertion.correlation?.replace(/^ticket:/, "ticket #").replace(/^case:/, "the ticket from case ")
+              : assertion.description),
           ...(browserQuestions.length ? { browserQuestions } : {}),
         });
       }
@@ -562,6 +598,7 @@ export async function prepareLibraryCases(
     }
   }
 
+  signal?.throwIfAborted();
   return cases.map(
     (item) =>
       results.get(item.id) ?? {

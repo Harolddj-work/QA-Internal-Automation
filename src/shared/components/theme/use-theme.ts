@@ -1,12 +1,7 @@
 "use client";
 
 import * as React from "react";
-import {
-  THEME_INIT_SCRIPT,
-  THEME_STORAGE_KEY,
-} from "@/shared/components/theme/theme-script";
-
-export { THEME_INIT_SCRIPT, THEME_STORAGE_KEY };
+import { THEME_STORAGE_KEY } from "@/shared/components/theme/theme-script";
 
 export type Theme = "dark" | "light";
 
@@ -67,16 +62,11 @@ function subscribeClientReady(): () => void {
   return () => {};
 }
 
-export interface ThemeContextValue {
-  theme: Theme;
-  isHydrated: boolean;
-  setTheme: (theme: Theme) => void;
-  toggleTheme: () => void;
+function toggleTheme(): void {
+  applyThemeToDocument(readDocumentTheme() === "dark" ? "light" : "dark");
 }
 
-const ThemeContext = React.createContext<ThemeContextValue | null>(null);
-
-export function ThemeProvider({ children }: { children: React.ReactNode }) {
+export function useTheme() {
   const theme = React.useSyncExternalStore<Theme>(
     subscribeTheme,
     readDocumentTheme,
@@ -89,34 +79,5 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     () => false,
   );
 
-  const setTheme = React.useCallback((next: Theme) => {
-    applyThemeToDocument(next);
-  }, []);
-
-  const toggleTheme = React.useCallback(() => {
-    const current = readDocumentTheme();
-    applyThemeToDocument(current === "dark" ? "light" : "dark");
-  }, []);
-
-  const value = React.useMemo<ThemeContextValue>(
-    () => ({
-      theme,
-      isHydrated,
-      setTheme,
-      toggleTheme,
-    }),
-    [theme, isHydrated, setTheme, toggleTheme],
-  );
-
-  return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
-  );
-}
-
-export function useTheme(): ThemeContextValue {
-  const ctx = React.useContext(ThemeContext);
-  if (!ctx) {
-    throw new Error("useTheme must be used within a ThemeProvider");
-  }
-  return ctx;
+  return { theme, isHydrated, setTheme: applyThemeToDocument, toggleTheme };
 }

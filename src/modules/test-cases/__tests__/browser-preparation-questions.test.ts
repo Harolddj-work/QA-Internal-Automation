@@ -13,6 +13,8 @@ import { facebookMessengerThreadId } from "../../../../apps/worker/src/execution
 import { resolveBrowserConversation } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { prepareCaseWorkbookFromExcel } from "../services/qa-case-import.ts";
 import { prepareLibraryCases } from "../services/qa-preparation.ts";
+import { applySocialSetup, buildSocialUpdates, socialPlan } from "../../../../apps/worker/src/qa/social-setup.ts";
+import { parseCaseContent } from "../../reviews/services/qa-workflow.ts";
 
 test("an imported SMTP and IMAP case can be ready without a browser URL", async () => {
   const workbook = new ExcelJS.Workbook();
@@ -189,6 +191,56 @@ test("uses the Instagram step from the supplied regression worksheet layout", as
   assert.equal(browserAccountForAuthoringSource({ testSteps: "1. Navigate to https://www.tiktok.com/messages" }), "tiktok");
 });
 
+test("Prepare and Run use a saved session for leading login instructions and preserve the raw steps", async () => {
+  const examples = [
+    ["Facebook Messenger", "1. Login to Facebook.\n2. Message via Facebook Messenger.", "https://www.messenger.com/t/123", "facebook"],
+    ["Instagram Direct Message", "1. Customer logs in to Instagram.\n2. Send a test DM to the test profile.", "https://www.instagram.com/demo.hub.page/", "instagram"],
+    ["TikTok", "1. Sign in to TikTok.\n2. Click the Inbox button.", "https://www.tiktok.com/messages", "tiktok"],
+    ["Gmail", "1. Log into Gmail.\n2. Click the Inbox link.", "https://mail.google.com/mail/u/0/", "gmail"],
+    ["Zendesk", "1. Log in to Zendesk as an agent.\n2. Click the Views button.", "https://example.zendesk.com/agent/", "zendesk"],
+    ["Facebook", "1. Go to https://www.facebook.com/login/\n2. Sign in to Facebook\n3. Message via Facebook Messenger.", "https://www.messenger.com/t/123", "facebook"],
+  ] as const;
+  const cases = examples.map(([channel, steps, url, provider], index) => {
+    const expected = index === 0 ? "A new Zendesk ticket is created." :
+      index === 1 || index === 5 ? "The sent message is visible." : 'The text "Inbox" is visible';
+    const testData = "URL: " + url + "\nMessage text: Test message\nZendesk URL: example";
+    const source = { channel, testSteps: steps, testData, expectedOutput: expected };
+    const authored = resolveBrowserAuthoring(source);
+    assert.equal(authored.sessionProvider, provider);
+    assert.equal(browserAccountForAuthoringSource(source), provider === "zendesk" ? undefined : provider);
+    assert.deepEqual(authored.questions, []);
+    assert.match(authored.testSteps, /^1\. Navigate to /);
+    assert.doesNotMatch(authored.testSteps, /sign in|log ?in/i);
+    return { id: String(index), case_key: "CASE-" + index, current_version: 1, retired: false,
+      content: { title: "Test", channel, steps, expected, testData, precondition: "", draft: false, method: "exact" as const, assertionMethods: {} } };
+  });
+  const results = await prepareLibraryCases(cases, undefined, undefined, { deterministicOnly: true });
+  assert.deepEqual(results.map(result => result.status), examples.map(() => "READY"));
+  const { instructions } = await convertPipelineData({ cases: cases.map(({ content, case_key }, index) => ({
+    sourceSheet: "Accounts", sourceRow: index + 2, testCaseId: case_key, classification: "READY_FOR_PLANNING" as const,
+    channel: content.channel, testSteps: content.steps, testData: content.testData, expectedOutput: content.expected,
+  })) }, undefined, undefined, undefined, { deterministicOnly: true });
+  assert.deepEqual(instructions.map(plan => plan.sourceTestSteps), examples.map(row => row[1]));
+  assert.ok(instructions.every(plan => plan.actions[0]?.type === "navigate" && plan.assertions.length > 0));
+});
+
+test("login setup cannot replace a credential test, a different account or an unrelated website", () => {
+  const source = { channel: "Facebook", testData: "URL: https://www.facebook.com/", expectedOutput: 'The text "Home" is visible' };
+  for (const steps of [
+    "1. Log in to Facebook.\n2. Enter the password.",
+    "1. Sign in with another account.\n2. Click Home.",
+    "1. Log into Facebook.\n2. Open https://www.instagram.com/",
+    "1. Login to Facebook.\n2. Sign out.",
+  ]) {
+    assert.equal(resolveBrowserAuthoring({ ...source, testSteps: steps }).sessionProvider, undefined);
+  }
+  const missing = { testSteps: "1. Login to Facebook.\n2. Message via Facebook Messenger.", expectedOutput: "The sent message is visible." };
+  assert.equal(browserAccountForAuthoringSource(missing), "facebook");
+  assert.ok(resolveBrowserAuthoring(missing).questions.some(q => q.field === "URL"));
+  const mismatch = resolveBrowserAuthoring({ ...source, testSteps: "Login to Facebook.\nClick Home.", testData: "URL: https://www.instagram.com/" });
+  assert.ok(mismatch.questions.some(q => q.field === "URL"));
+});
+
 test("the Instagram sent-message check accepts visible duplicates while keeping ordinary checks strict", async () => {
   const message = "This is a test. #1";
   const { instructions } = await convertPipelineData({ cases: [{
@@ -260,7 +312,8 @@ test("a plain send instruction chooses Facebook Messenger for a direct conversat
     testSteps: "1. Send a test message on Facebook Messenger.", expectedOutput: "The sent message is visible.",
     testData: "", classification: "READY_FOR_PLANNING" as const,
   };
-  assert.deepEqual(resolveBrowserAuthoring(source).questions.map(q => q.field), ["URL", "Message text"]);
+  assert.deepEqual(resolveBrowserAuthoring(source).questions.map(q => q.field), ["URL"]);
+  assert.equal(resolveBrowserAuthoring(source).testData, "Message text: test");
   assert.deepEqual(resolveBrowserAuthoring({ ...source, channel: "Web Browser", testSteps: "Send a test DM." }).questions.map(q => q.field), ["URL", "Message text"]);
   const inbox = { ...source, testData: "URL: https://www.facebook.com/messages/\nMessage text: Hello, this is a test." };
   assert.deepEqual(resolveBrowserAuthoring(inbox).questions.map(q => q.field), ["URL"]);
@@ -319,4 +372,104 @@ test("a plain chatbot widget reaches the native runner from an Excel case", asyn
   assert.equal(execution.cases.length, 1);
   assert.equal(execution.cases[0]?.disposition, "PREFLIGHT_BLOCKED");
   assert.match(execution.cases[0]?.remarks ?? "", /Invalid or unapproved navigation URL/);
+});
+test("Prepare and Run derive the same social ticket workflow from the original Excel wording", async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Facebook");
+  sheet.addRow(["Regression ID", "Module", "Test Scenario", "Actor", "Pre-Condition", "Test Data", "Test Steps", "Expected Result"]);
+  const steps = "1. Go to the BIMB testing Facebook Page.\n2. Message via Facebook Messenger.";
+  const expected = "Ticket is automatically created with correct requester/Facebook profile, correct source/channel, and unique Ticket ID.";
+  sheet.addRow(["FBM-01", "Facebook Message", "Create a ticket", "Customer", "Connected testing page", "", steps, expected]);
+  const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
+  const { cases: [imported] } = await prepareCaseWorkbookFromExcel(bytes, "raw.xlsx", bytes.length);
+  assert.ok(imported);
+  const item = { id: "1", current_version: 1, case_key: imported.key, retired: false, content: imported.content };
+  const prepare = () => prepareLibraryCases([item], undefined, undefined, { deterministicOnly: true });
+  const [missing] = await prepare();
+  assert.deepEqual(missing?.browserQuestions?.map(q => q.field), ["URL", "Zendesk URL"]);
+  const environmentId = "11111111-1111-1111-1111-111111111111";
+  const check = { ...item, id: "2", case_key: "FBM-02", content: {
+    ...item.content, steps: "1. Agent opens ticket.\n2. Agent checks left panel fields.",
+    expected: "Brand should be Bank Islam.",
+  } };
+  const input = {
+    postUrl: "", messengerUrl: "https://www.messenger.com/t/123", zendeskUrl: "example",
+    messages: { "1": "I need help." }, sources: { "2": item.case_key },
+    overrides: { "1": { url: "https://www.messenger.com/t/456" } },
+  };
+  const updates = buildSocialUpdates([item, check], input, environmentId);
+  const configured = [item, check].map(entry => ({ ...entry, content: parseCaseContent(updates.get(entry.id)) }));
+  const [creator, linked] = configured;
+  assert.ok(creator && linked);
+  assert.equal(applySocialSetup(creator.content).testData, item.content.testData);
+  assert.equal(socialPlan(creator.content, environmentId)?.data.get("url"), "https://www.facebook.com/messages/t/456");
+  assert.equal(socialPlan(linked.content, environmentId)?.data.get("social source case"), item.case_key);
+  assert.equal(buildSocialUpdates(configured, input, environmentId).size, 0);
+  const results = await prepareLibraryCases(configured, undefined, undefined, { deterministicOnly: true, environmentId });
+  assert.deepEqual(results.map(result => result.status), ["READY", "READY"]);
+  assert.throws(() => buildSocialUpdates([item, { ...item, id: "3", case_key: "FBM-03" }], {
+    ...input, messages: { ...input.messages, "3": "Another request." },
+  }, environmentId), /shares a ticket reference/);
+
+  let data = writeBrowserAuthoringAnswer("", "URL", "https://www.messenger.com/t/123");
+  data = writeBrowserAuthoringAnswer(data, "Message text", "I need help.");
+  item.content.testData = writeBrowserAuthoringAnswer(data, "Zendesk URL", "example");
+  const [ready] = await prepare();
+  assert.equal(ready?.status, "READY");
+  assert.equal(ready.rewritten, true);
+  assert.equal(item.content.steps, steps);
+  assert.equal(item.content.expected, expected);
+  const { instructions: [plan] } = await convertPipelineData({ cases: [{
+    sourceSheet: "Facebook", sourceRow: 2, testCaseId: imported.key, classification: "READY_FOR_PLANNING",
+    testSteps: item.content.steps, expectedOutput: item.content.expected, testData: item.content.testData,
+    channel: item.content.channel ?? null,
+  }] }, undefined, undefined, undefined, { deterministicOnly: true });
+  assert.equal(plan?.sourceTestSteps, steps);
+  const action = plan?.actions[1];
+  assert.equal(action?.type, "socialTicket");
+  assert.equal(action.operation, "Send Messenger message");
+  assert.equal(action.data.url, "https://www.facebook.com/messages/t/123");
+  assert.ok(ready.actions?.[1]?.includes(action.message));
+  assert.ok(action.message.includes("{{QA_RUN_ID}}"));
+  assert.ok(action.searchUrl.includes("example.zendesk.com"));
+  assert.deepEqual(ready.assertions, ["New ticket = 1", "Requester = Test customer", "Channel = Facebook Messenger"]);
+  item.content.testData = data;
+  assert.equal((await prepare())[0]?.status, "NEEDS_CLARIFICATION");
+});
+
+test("social authoring preserves additional actions and rejects conflicting destinations and search references", () => {
+  const source = {
+    testSteps: "1. Navigate to https://www.messenger.com/t/123\n2. Message via Facebook Messenger.",
+    expectedOutput: "A new Zendesk ticket is created.",
+    testData: "URL: https://www.messenger.com/t/456\nMessage text: Hello.\nZendesk URL: https://example.zendesk.com",
+  };
+  assert.deepEqual(resolveBrowserAuthoring(source).questions.map(q => q.field), ["URL"]);
+  const search = "https://example.zendesk.com/api/v2/search.json?query=type%3Aticket%20comment%3A%22ABC123%22";
+  const data = source.testData.replace("456", "123") + "\nZendesk search: " + search;
+  assert.deepEqual(resolveBrowserAuthoring({ ...source, testData: data }).questions.map(q => q.field), ["Zendesk search"]);
+  const extra = resolveBrowserAuthoring({ ...source, testSteps: source.testSteps + "\n3. Click the Save button." });
+  assert.match(extra.testSteps, /Save/);
+  assert.doesNotMatch(extra.testSteps, /Zendesk social:/);
+  const read = resolveBrowserAuthoring({
+    channel: "Facebook Message", testSteps: "1. Check the Brand field in the left panel.",
+    expectedOutput: "Brand should be Bank Islam.",
+    testData: "Message text: Hello ABC123\nZendesk search: " + search,
+  });
+  assert.deepEqual(read.questions, []);
+  assert.match(read.testSteps, /Find social ticket/);
+  assert.equal(read.expectedOutput, "Zendesk social check: Brand = Bank Islam");
+});
+test("plain browser actions with named controls compile in strict mode without AI", async () => {
+  const steps = "1. Navigate to https://example.test/\n2. Click on the Save button.";
+  const { instructions: [item] } = await convertPipelineData({ cases: [{
+    sourceSheet: "Cases", sourceRow: 2, testCaseId: "SAVE", channel: "Browser",
+    testScenario: "Save changes", preCondition: "A form is open", classification: "READY_FOR_PLANNING",
+    testSteps: steps, expectedOutput: 'Verify that the text "Saved" is displayed.',
+  }] }, undefined, undefined, undefined, { deterministicOnly: true, browserMode: "strict" });
+  assert.equal(item?.status, "READY");
+  assert.equal(item.sourceTestSteps, steps);
+  const click = item.actions[1];
+  assert.equal(click?.type, "click");
+  assert.equal(click.locator.name, "Save");
+  assert.equal(item.assertions[0]?.type, "visible");
 });

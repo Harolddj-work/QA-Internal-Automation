@@ -13,6 +13,7 @@ import { createIntentAlignmentEvaluator } from "./intent-alignment.ts";
 import { openResponse } from "./sealed-response.ts";
 import { createSemanticEvaluator } from "./semantic.ts";
 import { safeParseQaThresholdConfig } from "./thresholds.ts";
+import { applySocialSetup } from "./social-setup.js";
 import { writeQaWorkbook } from "./workbook.ts";
 import { runWorkflow } from "../workflow/workflow.ts";
 import type { CaseResult } from "../execution/results.ts";
@@ -126,8 +127,9 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
         sync();
         const source = path.join(root, "qa-cases.xlsx");
         const credentials = job.environment ? readEnvironmentCredentials(job.environmentCredentials, secret, job.projectId, job.environment) : {};
-        const selection = job.environment ? applyEnvironmentToSelection(job.selection, job.environment, credentials.login?.originalUsername) : job.selection;
-        const runtime = job.environment ? projectEnvironmentRuntime(job.environment, credentials, process.env) : process.env;
+        const selection = job.environment ? applyEnvironmentToSelection(job.selection, job.environment, credentials.login?.originalUsername)
+            : job.selection.map(item => ({ ...item, content: applySocialSetup(item.content) }));
+        const runtime = job.environment ? projectEnvironmentRuntime(job.environment, credentials, process.env, selection) : process.env;
         await writeQaWorkbook(source, selection);
         process.env.QA_USAGE_PROJECT_ID = job.projectId;
         process.env.QA_USAGE_ACTIVITY = "Automation planning";

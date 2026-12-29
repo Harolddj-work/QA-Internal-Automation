@@ -26,14 +26,18 @@ import {
 import { executeQaRunDirectly } from "@/modules/automation/services/qa-direct-runner";
 import { isExecutionRunCancelled } from "@/modules/automation/services/run-cancellation";
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
+import { applySocialSetup } from "../../../../../../apps/worker/src/qa/social-setup.js";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
 import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
-import { validateZendeskAccountSession } from "@/modules/workbooks/services/zendesk-account-session";
+import {
+  getZendeskAccountSessionStatus,
+  validateZendeskAccountSession,
+} from "@/modules/workbooks/services/zendesk-account-session";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
-import { browserAccountForAuthoringSource } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
-import type { BrowserAccountProvider } from "../../../../../../apps/worker/src/execution/browser-account-session.ts";
+import { browserAccountForAuthoringSource, resolveBrowserAuthoring } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
+import { browserAccountProviders, type BrowserAccountProvider } from "../../../../../../apps/worker/src/execution/browser-account-session.ts";
 import type { EffectiveRunConfigSnapshot, QaCaseSnapshot } from "../../../../../../apps/worker/src/qa/contracts.ts";
 
 export const runtime = "nodejs";
@@ -285,18 +289,23 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         ) {
           return problem("Select a project environment before preparing cases that use environment variables (such as {{BASE_URL}}).");
         }
-        if (body.action === "check_browser_accounts") {
-          const contents = ordered.filter(item => !item.content.skipReason?.trim()).map(
-            item => environment ? applyProjectEnvironment(item.content, environment) : item.content,
-          );
+        const preparing = body.action === "prepare";
+        const missingLogins = new Map<string, string>();
+        if (!preparing || body.checkAccounts === true || body.deterministicOnly === true) {
+          const candidates = ordered.filter(item => !item.content.skipReason?.trim());
+          const contents = candidates.map(item => environment ? applyProjectEnvironment(item.content, environment) : applySocialSetup(item.content));
           const required = new Set<BrowserAccountProvider>();
           const staffSites = new Set<string>();
           const staffRoles = new Set<string>();
-          for (const content of contents) {
-            const provider = browserAccountForAuthoringSource({
+          const loginCases = new Map<string, BrowserAccountProvider | "zendesk">();
+          for (const [index, content] of contents.entries()) {
+            const source = {
               channel: content.channel, testData: content.testData, testSteps: content.steps, expectedOutput: content.expected,
-            });
-            if (provider) required.add(provider);
+            };
+            const login = preparing ? resolveBrowserAuthoring(source).sessionProvider : undefined;
+            const provider = !preparing || body.checkAccounts === true ? browserAccountForAuthoringSource(source) : login;
+            if (provider && provider !== "zendesk") required.add(provider);
+            if (login) loginCases.set(candidates[index]!.id, login);
             const requirements = detectCaseListAuthRequirements([content]);
             if (requirements.requiresStrictBrowserSession) {
               if (requirements.zendeskStaffSubdomain) staffSites.add(requirements.zendeskStaffSubdomain);
@@ -304,49 +313,67 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             }
           }
           const zendesk = detectCaseListAuthRequirements(contents);
+          const needsStaffSession = Boolean(zendesk.zendeskStaffSubdomain && [...loginCases.values()].includes("zendesk"));
           for (const role of staffRoles) zendesk.apiCallSignals.push(`Role listed in the test cases: ${role}`);
-          if (staffSites.size > 1) {
+          if (staffSites.size > 1 && (!preparing || (body.checkAccounts === true && needsStaffSession))) {
             return problem(`Run the Zendesk staff cases separately for each site: ${Array.from(staffSites).join(", ")}. Each run uses one saved Zendesk browser session.`);
           }
-          if (environment && (zendesk.requiresStrictBrowserSession || ((zendesk.requiresZendeskOAuth || zendesk.requiresZendeskAccountLogin) && environment.auth_mode !== "zendesk_oauth"))) {
+          if (environment && (!preparing || (body.checkAccounts === true && needsStaffSession)) && (zendesk.requiresStrictBrowserSession || ((zendesk.requiresZendeskOAuth || zendesk.requiresZendeskAccountLogin) && environment.auth_mode !== "zendesk_oauth"))) {
             return problem("The selected environment does not reuse a saved Zendesk browser session. For Zendesk staff pages, clear the environment selection to use Zendesk Account Sign-In, or configure Browser login with explicit login steps. For API checks, configure Zendesk OAuth in the environment.");
           }
           const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
-          const [statuses, accountValidation] = await Promise.all([
+          const [statuses, savedAccount, accountValidation] = await Promise.all([
             Promise.all(Array.from(required, async provider => ({
               provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
             }))),
-            !environment && zendesk.requiresZendeskAccountLogin
+            // Preparation only needs a saved session for the site. Run checks verify it live.
+            preparing && needsStaffSession && !environment
+              ? getZendeskAccountSessionStatus(auth.user.id)
+              : null,
+            !preparing && !environment && zendesk.requiresZendeskAccountLogin
               ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
               : null,
           ]);
-          const account = accountValidation?.session ?? null;
+          const account = savedAccount?.signedIn ? savedAccount : accountValidation?.session ?? null;
           const hasZendeskAccount = Boolean(
-            accountValidation
-            && (accountValidation.outcome === "valid"
-              || accountValidation.outcome === "unavailable"
-              || accountValidation.outcome === "permission_denied")
-            && account
-            && (!accountSite || account.subdomain === accountSite),
+            account
+            && (!accountSite || account.subdomain === accountSite)
+            && (preparing
+              || accountValidation?.outcome === "valid"
+              || accountValidation?.outcome === "unavailable"
+              || accountValidation?.outcome === "permission_denied"),
           );
-          return Response.json({
-            missing: statuses.filter(status => !status.signedIn).map(status => status.provider),
-            zendesk,
-            zendeskAccount: account,
-            hasZendeskAccount,
-            ...(accountValidation
-              ? {
+          const missing = statuses.filter(status => !status.signedIn).map(status => status.provider);
+          if (!preparing) {
+            return Response.json({
+              missing, zendesk, zendeskAccount: account, hasZendeskAccount,
+              ...(accountValidation
+                ? {
                   zendeskValidationOutcome: accountValidation.outcome,
                   ...(accountValidation.reason ? { zendeskValidationReason: accountValidation.reason } : {}),
                 }
-              : {}),
-          }, { headers: privateHeaders });
+                : {}),
+            }, { headers: privateHeaders });
+          }
+          if (body.checkAccounts === true && (missing.length || (needsStaffSession && !hasZendeskAccount))) {
+            return Response.json({
+              ...(needsStaffSession ? { zendeskAccount: account } : {}),
+              signIn: { providers: missing, zendeskSite: needsStaffSession && !hasZendeskAccount ? accountSite : null },
+            }, { headers: privateHeaders });
+          }
+          for (const [id, login] of loginCases) {
+            if (login === "zendesk" ? needsStaffSession && !hasZendeskAccount : missing.includes(login)) {
+              const label = login === "zendesk" ? "Zendesk" : browserAccountProviders[login].label;
+              missingLogins.set(id, "Choose Prepare to sign in to " + label + " with the test account.");
+            }
+          }
         }
         const { items: hydratedCases, secretValues } = environment
           ? { items: ordered, secretValues: [] }
           : await hydrateCaseContentsWithVault(projectId, ordered);
         const policyState = await getProjectQaPolicy(auth.supabase, projectId);
         const hasPolicy = Object.keys(policyState.policy).length > 0;
+        request.signal.throwIfAborted();
         const rawPreparation = await prepareLibraryCases(
           hydratedCases,
           projectId,
@@ -356,33 +383,42 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             ...(policyState.policyVersion ? { policyVersion: policyState.policyVersion } : {}),
             ...(policyState.policyHash ? { policyHash: policyState.policyHash } : {}),
             ...(typeof environmentId === "string" ? { environmentId } : {}),
+            signal: request.signal,
             ...(body.deterministicOnly === true ? { deterministicOnly: true } : {}),
           },
         );
+        request.signal.throwIfAborted();
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
-              ...entry,
-              reasons: entry.reasons.map((r) => redactSecretValuesInText(r, secretValues)),
-              ...(entry.browserQuestions ? {
-                browserQuestions: entry.browserQuestions.map(question => ({
-                  field: question.field,
-                  prompt: redactSecretValuesInText(question.prompt, secretValues),
-                  ...(question.sharedKey ? { sharedKey: redactSecretValuesInText(question.sharedKey, secretValues) } : {}),
-                })),
-              } : {}),
-              ...(entry.actions
-                ? { actions: entry.actions.map((a) => redactSecretValuesInText(a, secretValues)) }
-                : {}),
-              ...(entry.assertions
-                ? {
-                    assertions: entry.assertions.map((a) =>
-                      redactSecretValuesInText(a, secretValues),
-                    ),
-                  }
-                : {}),
-            }))
+            ...entry,
+            reasons: entry.reasons.map((r) => redactSecretValuesInText(r, secretValues)),
+            ...(entry.browserQuestions ? {
+              browserQuestions: entry.browserQuestions.map(question => ({
+                field: question.field,
+                prompt: redactSecretValuesInText(question.prompt, secretValues),
+                ...(question.sharedKey ? { sharedKey: redactSecretValuesInText(question.sharedKey, secretValues) } : {}),
+              })),
+            } : {}),
+            ...(entry.actions
+              ? { actions: entry.actions.map((a) => redactSecretValuesInText(a, secretValues)) }
+              : {}),
+            ...(entry.assertions
+              ? {
+                assertions: entry.assertions.map((a) =>
+                  redactSecretValuesInText(a, secretValues),
+                ),
+              }
+              : {}),
+          }))
           : rawPreparation;
-        return Response.json({ preparation }, { headers: privateHeaders });
+        return Response.json({
+          preparation: preparation.map(entry => {
+            const reason = missingLogins.get(entry.id);
+            return reason && entry.status === "READY"
+              ? { ...entry, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input", reasons: [reason] }
+              : entry;
+          })
+        }, { headers: privateHeaders });
       }
 
       if (body.action === "reveal_credentials") {
@@ -526,11 +562,11 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           const currentConfig = item.content.apiValidation;
           const mergedConfig = nextApiValidation
             ? {
-                ...nextApiValidation,
-                enabled: preserveEnabledFlag
-                  ? Boolean(currentConfig?.enabled)
-                  : nextApiValidation.enabled,
-              }
+              ...nextApiValidation,
+              enabled: preserveEnabledFlag
+                ? Boolean(currentConfig?.enabled)
+                : nextApiValidation.enabled,
+            }
             : undefined;
           const updatedContent = {
             ...item.content,
@@ -810,6 +846,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       { headers: privateHeaders },
     );
   } catch (error) {
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     return problem(error instanceof Error ? error.message : "Unable to read the request.");
   }
 }

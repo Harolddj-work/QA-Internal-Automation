@@ -68,6 +68,16 @@ test("runs are restricted to the approved target and credentials are bound to th
     assert.throws(() => readEnvironmentCredentials(envelope, "fixture-key", "project-id", { ...auth, base_url: source }), /credentials are unavailable/);
 });
 
+test("shared Facebook setup uses only approved origins for the selected environment", () => {
+    const facebook = "https://www.facebook.com";
+    const env = { QA_ALLOWED_ORIGINS: [target, facebook, source].join(",") };
+    const content = { ...saved, socialSetup: { uat: { url: facebook + "/messages/t/123" } } };
+    const selection = [{ caseId: "1", key: "FBM-01", version: 1, content }];
+    assert.equal(projectEnvironmentRuntime(environment, {}, env, selection).QA_ALLOWED_ORIGINS, target + "," + facebook);
+    assert.equal(projectEnvironmentRuntime(environment, {}, env).QA_ALLOWED_ORIGINS, target);
+    assert.equal(projectEnvironmentRuntime(environment, {}, { QA_ALLOWED_ORIGINS: target }, selection).QA_ALLOWED_ORIGINS, target);
+});
+
 test("resolves credentials at browser fill time and withholds login screenshots", async () => {
     const auth: RunEnvironment = { ...environment, auth_mode: "login" };
     const input = applyProjectEnvironment({
@@ -86,7 +96,7 @@ test("resolves credentials at browser fill time and withholds login screenshots"
     let url = "about:blank";
     const page = {
         goto: async (next: string) => { url = next; }, url: () => url,
-        on() {}, setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, isClosed: () => false,
+        on() {}, off() {}, setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, isClosed: () => false,
         locator: (locator: string) => ({ fill: async (value: string) => { fills.push([locator, value]); } }),
     };
     const browser = {
@@ -116,7 +126,7 @@ test("Zendesk environment authorization stays on the selected origin when an API
     let aborted = false;
     const page = {
         goto: async () => handleRoute?.({
-            request: () => ({ url: () => targetUrl, isNavigationRequest: () => true, headers: () => ({}) }),
+            request: () => ({ frame: () => ({ parentFrame: () => null }), url: () => targetUrl, isNavigationRequest: () => true, headers: () => ({}) }),
             fetch: async (options: Parameters<Route["fetch"]>[0]) => {
                 assert.equal(options?.maxRedirects, 0);
                 assert.equal(options?.headers?.authorization, "Bearer synthetic-access-token");
@@ -124,6 +134,7 @@ test("Zendesk environment authorization stays on the selected origin when an API
             },
             abort: async () => { aborted = true; },
         } as unknown as Route),
+        locator: () => ({ first: () => ({ textContent: async () => null }) }),
         url: () => targetUrl, on() {}, setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, isClosed: () => false,
     };
     const browser = {
@@ -156,6 +167,7 @@ test("reports rejected managed Zendesk OAuth navigation before a URL assertion c
         } as InstructionCase;
         const page = {
             goto: async () => ({ url: () => url, status: () => status }),
+            locator: () => ({ first: () => ({ textContent: async () => null }) }),
             url: () => url, on() {}, setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, isClosed: () => false,
         };
         const browser = {

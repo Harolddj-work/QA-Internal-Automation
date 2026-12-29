@@ -1,7 +1,7 @@
 "use client";
 
 import { ThemeSwitch } from "@/shared/components/layout/theme-switch";
-import { useTheme } from "@/shared/components/theme/theme-provider";
+import { useTheme } from "@/shared/components/theme/use-theme";
 import {
   Tooltip,
   TooltipContent,

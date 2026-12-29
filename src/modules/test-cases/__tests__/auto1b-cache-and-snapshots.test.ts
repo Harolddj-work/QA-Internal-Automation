@@ -98,6 +98,26 @@ describe("AUTO-1B Project-Isolated Content-Hash Cache & Immutable Run Snapshots"
     clearAllAnalysisCaches();
   });
 
+  it("does not cache cancelled preparation or interrupt a concurrent request for the same case", async () => {
+    const controller = new AbortController();
+    const params = {
+      projectId: "proj-cancel", caseId: "case-1", caseVersion: 1, content: makeChatContent(),
+    };
+    const cancelled = getOrComputeCaseAnalysis({
+      ...params,
+      signal: controller.signal,
+      compute: async () => {
+        controller.abort();
+        return makeSampleSummary();
+      },
+    });
+    const retry = getOrComputeCaseAnalysis({ ...params, compute: () => makeSampleSummary() });
+    await assert.rejects(cancelled, { name: "AbortError" });
+    assert.equal((await retry).cacheHit, false);
+    assert.equal(getAnalysisCacheStats().totalEntries, 1);
+    await assert.rejects(prepareLibraryCases([], "proj-cancel", undefined, { signal: controller.signal }), { name: "AbortError" });
+  });
+
   it("returns a cache hit on unchanged case and invokes compute callback only once", async () => {
     const content = makeChatContent();
     let computeCalls = 0;

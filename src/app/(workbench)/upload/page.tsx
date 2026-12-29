@@ -24,7 +24,7 @@ type UploadPageProps = {
 export default async function UploadPage({
   searchParams,
 }: UploadPageProps) {
-  await requireUser();
+  const { user } = await requireUser();
 
   const supabase = await createSupabaseServerClient();
   const params = await searchParams;
@@ -101,7 +101,8 @@ export default async function UploadPage({
           </p>
         ) : (
           <QaCaseLibrary
-            key={selectedProject.id}
+            key={user.id + ":" + selectedProject.id}
+            userId={user.id}
             projectId={selectedProject.id}
             cases={loaded.data.cases}
             canEdit={loaded.data.canEdit}

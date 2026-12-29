@@ -103,6 +103,7 @@ export interface AiAnalyzerClient {
 }
 
 export type AnalyzeConversationCaseWithAiInput = AnalyzeConversationCaseInput & {
+    signal?: AbortSignal | undefined;
     deterministicSummary?: CaseAnalysisSummary | undefined;
     env?: NodeJS.ProcessEnv | undefined;
     aiClient?: AiAnalyzerClient | undefined;
@@ -322,6 +323,7 @@ export function shouldInvokeAiAnalysis(
 export async function analyzeConversationCaseWithAi(
     input: AnalyzeConversationCaseWithAiInput,
 ): Promise<CaseAnalysisSummary> {
+    input.signal?.throwIfAborted();
     const deterministic = input.deterministicSummary ?? analyzeConversationCase(input);
     const env = input.env ?? process.env;
 
@@ -407,7 +409,7 @@ export async function analyzeConversationCaseWithAi(
                     { role: "system", content: SYSTEM_PROMPT },
                     { role: "user", content: userPayload },
                 ],
-            });
+            }, input.signal ? { signal: input.signal } : undefined);
             rawContent = completion.choices[0]?.message?.content;
             modelUsed = completion.model || env.OPENAI_MODEL;
 
@@ -430,6 +432,7 @@ export async function analyzeConversationCaseWithAi(
             }
         }
     } catch (error) {
+        input.signal?.throwIfAborted();
         const message = error instanceof Error ? error.message : "Unknown AI analyzer error";
         return buildFallbackSummary(
             deterministic,

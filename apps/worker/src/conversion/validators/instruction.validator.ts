@@ -36,6 +36,10 @@ export function validatePlan(plan: PlannerResult, expectedOutput: string | null,
     || plan.assertions.some((assertion) => assertion.type === "conversationResponse" || assertion.type === "conversationBehavior");
 
   for (const action of plan.actions) {
+    if (action.type === "socialTicket") {
+      adapters.add("playwright");
+      adapters.add("zendesk_api");
+    }
     if (BROWSER_ACTIONS.has(action.type)) adapters.add("playwright");
     if (action.type === "sendMessage" || action.type === "expectResponse") {
       adapters.add("conversation");

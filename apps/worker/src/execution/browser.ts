@@ -5,8 +5,8 @@ import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
 import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
-export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "openInstagramDmInZendesk"]);
-export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply"]);
+export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "socialTicket", "openInstagramDmInZendesk"]);
+export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply", "socialCheck"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
     const exact = spec.exact === undefined ? {} : { exact: spec.exact };
     switch (spec.strategy) {

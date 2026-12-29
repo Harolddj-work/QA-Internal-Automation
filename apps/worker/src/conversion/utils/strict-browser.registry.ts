@@ -1,5 +1,7 @@
 /** Strict browser authoring contract v1; independent of the legacy heuristics. */
 import type { DeterministicMapping } from "./deterministic.mapper.js";
+import { ticketCheckFields, ticketCheckResource } from "./zendesk-ticket-check.js";
+import { socialActionFields, socialCheckFields } from "./social-ticket.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 
 type Input = {
@@ -170,6 +172,19 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
     { syntax: 'Scroll to SELECTOR', pattern: /^Scroll(?:\s+down)?\s+to\s+(.+)$/i, parse: m => locAction('scroll', css(m[1]!)) },
   ] },
   press: { method: 'locator.press', rules: [{ syntax: 'Press KEY in SELECTOR', pattern: /^Press (Enter|Tab|Escape|Space|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End) in (.+)$/, parse: m => locAction('press', css(m[2]!), { key: m[1] }) }] },
+  zendesk: { method: 'socialTicket', rules: [
+    {
+      syntax: 'Zendesk social: OPERATION',
+      pattern: /^Zendesk social: (.+)$/,
+      parse: (m, data) => ({
+        type: 'socialTicket',
+        operation: socialActionFields.operation.parse(m[1]),
+        searchUrl: url(dataValue(data, 'Zendesk search')),
+        message: dataValue(data, 'Message text'),
+        data: Object.fromEntries(data),
+      }),
+    },
+  ] },
   send: { method: 'smtp.sendMail', rules: [
     {
       syntax: 'Send email using Test Data',
@@ -205,6 +220,33 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   ] },
 };
 export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
+  {
+    syntax: 'Zendesk ticket check: FIELD = VALUE',
+    pattern: /^Zendesk ticket check: ([a-z_]+) = (.+)$/,
+    parse: (m, d) => {
+      const field = m[1]!;
+      if (!ticketCheckFields.some(key => key === field)) fail("Unknown Zendesk ticket check.");
+      const id = d.get("ticket id");
+      const source = d.get("ticket source case");
+      if (Boolean(id) === Boolean(source) || (id && !/^[1-9]\d*$/.test(id))) fail("Use one ticket ID or source case.");
+      const viewId = d.get("view id");
+      if (viewId && (field !== "view" || !/^[1-9]\d*$/.test(viewId))) fail("Use a numeric View ID for a view check.");
+      return {
+        type: "external", target: "zendesk_api", resource: ticketCheckResource, operation: "equals",
+        correlation: id ? "ticket:" + id : "case:" + dataValue(d, "Ticket source case"),
+        field: viewId ? "view:" + viewId : field, expected: m[2]!,
+      };
+    },
+  },
+  {
+    syntax: 'Zendesk social check: CHECK = VALUE',
+    pattern: /^Zendesk social check: ([\w -]+) = (.+)$/,
+    parse: m => ({
+      type: 'socialCheck',
+      check: socialCheckFields.check.parse(m[1]),
+      expected: m[2]!,
+    }),
+  },
   {
     syntax: 'Zendesk submitted ticket field "FIELD" equals|contains "VALUE"',
     pattern: new RegExp(`^Zendesk submitted ticket field (${quoted}) (equals|contains) (${quoted})$`, 'i'),
@@ -279,5 +321,11 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
     } catch (e) { clarificationQuestions.push(`Expected Output line ${index + 1}: ${line} — ${(e as Error).message}`); }
   }
   if (!expectedLines.length) clarificationQuestions.push('Provide at least one measurable final Expected Output.');
+  if (actions.some(action => action.type === 'socialTicket') || assertions.some(a => a.type === 'socialCheck')) {
+    if (actions.length !== 2 || actions[0]?.type !== 'navigate' || actions[1]?.type !== 'socialTicket'
+      || !assertions.length || assertions.some(a => a.type !== 'socialCheck')) {
+      clarificationQuestions.push('Use one navigation, one Zendesk social operation and only Zendesk social checks.');
+    }
+  }
   return { actions, assertions, mappedSteps, stepCount: sourceSteps.length, unresolvedSteps: [], expectedOutputMapped: expectedLines.length > 0 && !clarificationQuestions.some(q => q.startsWith('Expected Output')), expectedOutputRequiresAi: false, stepDispositions, notes: ['Strict browser registry v1: full-line grammar; no AI-generated executable instructions.'], unmappableSteps, clarificationQuestions };
 }

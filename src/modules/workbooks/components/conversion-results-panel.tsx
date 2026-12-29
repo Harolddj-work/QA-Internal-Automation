@@ -139,6 +139,8 @@ function actionDetails(action: PlannedAction): string {
   switch (action.type) {
     case "navigate":
       return action.url;
+case "socialTicket":
+      return action.operation + " ? " + action.searchUrl;
     case "openInstagramDmInZendesk":
       return `Find the Instagram DM from ${action.sendCaseId} in the New (DM) view.`;
     case "click":

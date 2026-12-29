@@ -17,6 +17,7 @@ import {
 
 export interface ZendeskAccountModalProps {
   open: boolean;
+  preparing?: boolean;
   detectedSubdomain: string | null;
   accountSession: SignedInZendeskAccount | null;
   apiCallSignals: string[];
@@ -29,6 +30,7 @@ export interface ZendeskAccountModalProps {
 
 export function ZendeskAccountModal({
   open,
+  preparing = false,
   detectedSubdomain,
   accountSession,
   apiCallSignals,
@@ -66,11 +68,11 @@ export function ZendeskAccountModal({
 
           {accountSession && detectedSubdomain && !sessionMatches ? (
             <p role="alert" className="text-sm text-[var(--status-fail-fg)]">
-              Your saved session is for {accountSession.subdomain}.zendesk.com. Sign in to {detectedSubdomain}.zendesk.com to continue this run.
+              Your saved session is for {accountSession.subdomain}.zendesk.com. Sign in to {detectedSubdomain}.zendesk.com to continue {preparing ? "preparation" : "this run"}.
             </p>
           ) : !accountSession && (
             <p className="text-sm text-[var(--text-secondary)]">
-              Workbench needs a saved browser session. If you already have Zendesk open, use the sign-in button here to connect the account to this run.
+              Workbench needs a saved browser session. If you already have Zendesk open, use the sign-in button here to connect the account for {preparing ? "preparation" : "this run"}.
             </p>
           )}
           <ZendeskAccountConnector
@@ -97,10 +99,10 @@ export function ZendeskAccountModal({
 
           <DialogFooter>
             <Button type="button" variant="outline" disabled={checking} onClick={onCancel}>
-              Cancel
+              {preparing ? "Cancel preparation" : "Cancel"}
             </Button>
             <Button type="button" disabled={!sessionMatches || checking} onClick={onConfirm}>
-              {checking ? "Checking sign-in…" : "Continue"}
+              {checking ? "Checking sign-in…" : preparing ? "Continue to prepare" : "Continue"}
             </Button>
           </DialogFooter>
         </div>
