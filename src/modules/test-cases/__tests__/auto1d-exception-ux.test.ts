@@ -307,9 +307,10 @@ test("partitionSelectionForExecution separates runnable Ready/Warning cases from
 
   assert.deepEqual(
     result.runnable.map((c) => c.case_key),
-    ["TC-01", "TC-02", "TC-03"],
+    ["TC-02", "TC-03"],
   );
-  assert.equal(result.runnable.length + result.excluded.length, allCases.length);
+  assert.deepEqual(result.unprepared, [cUnprepared]);
+  assert.equal(result.runnable.length + result.unprepared.length + result.excluded.length, allCases.length);
 
   const byKey = new Map(result.excluded.map((e) => [e.item.case_key, e]));
   assert.equal(byKey.get("TC-04")?.readinessLabel, "Review");

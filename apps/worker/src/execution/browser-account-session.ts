@@ -64,6 +64,15 @@ export function facebookMessengerThreadId(value: string): string | undefined {
   return pathname.match(new RegExp(`^/${prefix}(?:e2ee/)?t/([A-Za-z0-9._-]+)/?$`, "i"))?.[1];
 }
 
+export function facebookMessagesUrl(value: string, origins?: ReadonlySet<string>): string {
+  const id = facebookMessengerThreadId(value);
+  const facebook = "https://www.facebook.com";
+  if (!id || (origins && !origins.has(facebook))) return value;
+  const url = new URL(value);
+  if (!["messenger.com", "www.messenger.com"].includes(url.hostname)) return value;
+  return facebook + "/messages" + url.pathname;
+}
+
 export function browserAccountProviderForCase(actions: readonly PlannedAction[]): BrowserAccountProvider | undefined {
   const first = actions[0];
   if (first?.type !== "navigate") return undefined;

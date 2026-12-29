@@ -54,7 +54,7 @@ export async function captureWithScreenshotRetry<T>(
                 return evidence;
             } catch (error) {
                 const pause = 250 * attempt;
-                if (!(error instanceof ScreenshotFramesChanged) || attempt >= 3 || deadline - Date.now() <= pause || page.isClosed()) throw error;
+                if (!(error instanceof ScreenshotFramesChanged) || attempt >= 5 || deadline - Date.now() <= pause || page.isClosed()) throw error;
                 await delay(pause, undefined, { signal });
             }
         }
@@ -69,12 +69,20 @@ async function captureMaskedScreenshot(
     const marker = `data-qa-credential-${randomUUID()}`;
     const checked = `${marker}-checked`;
     const overlay = `${marker}-overlay`;
-    const frames = page.frames().map(frame => ({ frame, url: frame.url() }));
+    const mainFrame = page.mainFrame();
+    const isInspectableFrame = (frame: Frame) =>
+        frame === mainFrame || (!frame.isDetached() && !/^chrome-error:\/\//i.test(frame.url()));
+    const frames = page.frames().filter(isInspectableFrame).map(frame => ({ frame, url: frame.url() }));
     const secrets = [...new Set(sensitiveValues.map(value => value.trim()).filter(Boolean))];
     try {
-        const categoriesByFrame = await Promise.all(frames.map(({ frame }) =>
-            frame.locator(":root").evaluate(markScreenshotRedactions, { marker, overlay, checked, secrets }, { timeout: remaining() }),
-        ));
+        const categoriesByFrame = await Promise.all(frames.map(async ({ frame }) => {
+            try {
+                return await frame.locator(":root").evaluate(markScreenshotRedactions, { marker, overlay, checked, secrets }, { timeout: remaining() });
+            } catch (error) {
+                if (frame !== mainFrame) throw new ScreenshotFramesChanged();
+                throw error;
+            }
+        }));
         const bytes = await page.screenshot({
             type: "png", timeout: remaining(), caret: "hide", scale: "css",
             mask: frames.map(({ frame }) => frame.locator(`[${marker}], [${overlay}]`)), maskColor: "#d9e0e7",
@@ -89,14 +97,16 @@ async function captureMaskedScreenshot(
                 ${style ?? ""}
             `,
         });
-        const current = new Set(page.frames());
-        if (page.isClosed() || current.size !== frames.length || !(await Promise.all(frames.map(async ({ frame, url }) =>
-            current.has(frame) && frame.url() === url && await frame.locator(`:root[${checked}]`).count() === 1,
-        ))).every(Boolean)) {
+        const current = new Set(page.frames().filter(isInspectableFrame));
+        if (page.isClosed() || current.size !== frames.length || !(await Promise.all(frames.map(async ({ frame, url }) => {
+            if (!current.has(frame) || frame.url() !== url) return false;
+            return await frame.locator(`:root[${checked}]`).count().catch(() => 0) === 1;
+        }))).every(Boolean)) {
             throw new ScreenshotFramesChanged();
         }
         return { bytes, maskedCategories: [...new Set(categoriesByFrame.flat())] };
     } catch (error) {
+        if (error instanceof ScreenshotFramesChanged) throw error;
         if (error instanceof Error && /frame (?:was |got |has been )?detached|execution context was destroyed|cannot find context with specified id/i.test(error.message)) {
             throw new ScreenshotFramesChanged();
         }
@@ -205,6 +215,93 @@ export async function captureZendeskUatPage(page: Page, timeout: number, ticket?
         return { ...evidence, missingHighlights };
     } finally {
         if (ticket && !page.isClosed() && page.url() === url) {
+            await page.locator(`[${marker}]`).evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => undefined);
+        }
+    }
+}
+
+export async function captureZendeskTicketHighlight(
+    page: Page,
+    timeout: number,
+    ticketId: number,
+    sensitiveValues: readonly string[] = [],
+): Promise<{
+    bytes: Buffer;
+    maskedCategories: ScreenshotMaskCategory[];
+}> {
+    const url = page.url();
+    const deadline = Date.now() + Math.min(timeout, 10000);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const marker = `data-qa-zendesk-check-${randomUUID()}`;
+    try {
+        await page.locator(":root").evaluate((_root, { ticketId, marker }) => {
+            document.querySelectorAll(`[${marker}]`).forEach(node => node.remove());
+            const isViewPage = /\/agent\/filters\/\d+/.test(location.pathname);
+            let target: Element | null = null;
+            if (isViewPage) {
+                target = document.querySelector(`tr[aria-describedby="generic-table-row-${ticketId}"]`)
+                    ?? document.querySelector(`tr[data-ticket-id="${ticketId}"], [role="row"][data-ticket-id="${ticketId}"]`)
+                    ?? document.querySelector(`a[href="/agent/tickets/${ticketId}"], a[href^="/agent/tickets/${ticketId}?"], a[href^="/agent/tickets/${ticketId}#"]`)?.closest('tr, [role="row"]')
+                    ?? null;
+                if (!target) {
+                    const hashPattern = new RegExp(`(^|[^\\d#])#\\s*${ticketId}(?!\\d)`);
+                    const rows = document.querySelectorAll('#views_views-ticket-table tr, [data-test-id="views_views-ticket-table"] tr, table tr, [role="row"]');
+                    for (const row of rows) {
+                        const rect = row.getBoundingClientRect();
+                        if (rect.width <= 0 || rect.height <= 0) continue;
+                        if (hashPattern.test(row.textContent ?? "")) {
+                            target = row;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                const pattern = new RegExp(`^(?:(?:new|open|pending|on[- ]hold|solved|closed)\\s+)?(?:ticket\\s*)?#\\s*${ticketId}$|^ticket\\s+${ticketId}$`, "i");
+                let bestArea = Number.POSITIVE_INFINITY;
+                for (const node of document.querySelectorAll<HTMLElement>("a, button, div, span, p, h1, h2, h3, [role], [data-test-id]")) {
+                    const rect = node.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0 || rect.width > 520 || rect.height > 130) continue;
+                    const style = getComputedStyle(node);
+                    if (style.visibility !== "visible" || style.display === "none") continue;
+                    const text = (node.innerText ?? "").trim().replace(/\s+/g, " ");
+                    const aria = (node.getAttribute("aria-label") ?? "").trim().replace(/\s+/g, " ");
+                    if (!pattern.test(text) && !pattern.test(aria)) continue;
+                    const area = rect.width * rect.height;
+                    if (area < bestArea) {
+                        bestArea = area;
+                        target = node;
+                    }
+                }
+            }
+            if (!target) return;
+            const bounds = target.getBoundingClientRect();
+            if (bounds.width <= 0 || bounds.height <= 0) return;
+            const box = document.createElement("div");
+            box.setAttribute(marker, "ticket");
+            box.setAttribute("aria-hidden", "true");
+            Object.assign(box.style, {
+                position: "fixed",
+                pointerEvents: "none",
+                zIndex: "2147483647",
+                margin: "0",
+                left: `${bounds.left}px`,
+                top: `${bounds.top}px`,
+                width: `${bounds.width}px`,
+                height: `${bounds.height}px`,
+            });
+            document.body.append(box);
+        }, { ticketId, marker }, { timeout: remaining() }).catch(() => undefined);
+
+        const evidence = await captureMaskedScreenshot(
+            page,
+            remaining,
+            sensitiveValues,
+            `[${marker}="ticket"] { outline: 3px solid #e56000 !important; outline-offset: 2px !important; }`,
+        );
+        if (page.isClosed() || page.url() !== url) throw new ScreenshotWithheld("Screenshot withheld: the page changed during capture.");
+        return evidence;
+    } finally {
+        if (!page.isClosed() && page.url() === url) {
             await page.locator(`[${marker}]`).evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => undefined);
         }
     }

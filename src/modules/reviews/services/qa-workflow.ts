@@ -1,3 +1,4 @@
+import { socialSetupSchema } from "../../../../apps/worker/src/qa/social-setup.js";
 import {
   apiValidationFieldKeys,
   apiValidationFieldLabels,
@@ -149,6 +150,7 @@ export interface CasePreparation {
   readiness?: AutomationReadinessStatus;
   analysis?: CaseAnalysisSummary;
   verificationSource?: CaseVerificationSource;
+  rewritten?: boolean;
   browserQuestions?: import("../../../../apps/worker/src/conversion/utils/browser-authoring.js").BrowserAuthoringQuestion[];
 }
 export const preparationLabels: Record<PreparationStatus, string> = {
@@ -1021,7 +1023,7 @@ function parseConversation(value: unknown): BrowserConversation | undefined {
         : undefined;
       const thresholdPolicy =
         rawIntent.thresholdPolicy === "reporting_only_pending_aiv06_calibration"
-        || rawIntent.thresholdPolicy === "approved_thresholds_enforced"
+          || rawIntent.thresholdPolicy === "approved_thresholds_enforced"
           ? rawIntent.thresholdPolicy
           : undefined;
       let approvedThresholds: IntentAlignmentConfig["approvedThresholds"];
@@ -1217,9 +1219,14 @@ export function parseCaseContent(value: unknown): QaCaseContent {
     }
   }
   const apiValidation = parseApiValidationConfig(value.apiValidation);
+  const socialSetup = value.socialSetup === undefined ? undefined : socialSetupSchema.parse(value.socialSetup);
+  for (const setup of Object.values(socialSetup ?? {})) {
+    if (setup.message && reviewCredentialText(setup.message).redacted) throw new Error("Remove inline credentials from the test message.");
+  }
   return {
     title, precondition, testData, steps, expected, method: value.method, assertionMethods: overrides, draft, loginGroup, skipReason,
     ...(apiValidation ? { apiValidation } : {}),
+    ...(socialSetup ? { socialSetup } : {}),
     ...(conversation ? { conversation } : {}),
     ...(sourceFile ? { sourceFile } : {}),
     ...(sourceSheet ? { sourceSheet } : {}),
@@ -1228,12 +1235,14 @@ export function parseCaseContent(value: unknown): QaCaseContent {
   };
 }
 
-export async function qaRequest<T>(url: string, body?: Record<string, unknown> | FormData): Promise<T> {
+export async function qaRequest<T>(url: string, body?: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, body ? {
+    signal,
     method: "POST",
     ...(body instanceof FormData ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  } : { cache: "no-store" });
+  } : { cache: "no-store", signal });
   const data = await response.json();
+  signal?.throwIfAborted();
   if (!response.ok) throw new Error(typeof data?.error === "string" ? data.error : "The request could not be completed.");
   return data as T;
 }

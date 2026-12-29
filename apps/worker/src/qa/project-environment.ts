@@ -1,4 +1,5 @@
 import type { QaCaseContent, QaCaseSnapshot } from "./contracts.ts";
+import { applySocialSetup } from "./social-setup.js";
 
 export type EnvironmentAuthMode = "none" | "login" | "zendesk_oauth";
 
@@ -86,6 +87,7 @@ function resolveUrl(value: string, environment: RunEnvironment, oldForms: Readon
 }
 
 export function applyProjectEnvironment(content: QaCaseContent, environment: RunEnvironment, originalUsername?: string): QaCaseContent {
+    content = applySocialSetup(content, environment.id);
     const resolved = { ...content };
     const oldForms = new Map(Object.values(environment.ticket_forms).flatMap(({ original, value }) => original ? [[original, value] as const] : []));
 
@@ -143,12 +145,19 @@ export function projectEnvironmentRuntime(
     environment: RunEnvironment,
     credentials: EnvironmentCredentials,
     env: NodeJS.ProcessEnv,
+    selection: readonly QaCaseSnapshot[] = [],
 ): NodeJS.ProcessEnv {
     const origin = new URL(environment.base_url).origin;
-    if (!(env.QA_ALLOWED_ORIGINS ?? "").split(",").some((value) => normalizeEnvironmentBaseUrl(value.trim()) === origin)) {
+    const allowed = new Set((env.QA_ALLOWED_ORIGINS ?? "").split(",").map(value => normalizeEnvironmentBaseUrl(value.trim())));
+    if (!allowed.has(origin)) {
         throw new ProjectEnvironmentError(`The selected environment (${origin}) must be in the server's QA_ALLOWED_ORIGINS.`);
     }
-    const runtime: NodeJS.ProcessEnv = { ...env, QA_ALLOWED_ORIGINS: origin, QA_TARGET_ENVIRONMENT: environment.name };
+    const origins = [origin];
+    const facebook = "https://www.facebook.com";
+    if (allowed.has(facebook) && selection.some(item => item.content.socialSetup?.[environment.id]?.url)) {
+        origins.push(facebook);
+    }
+    const runtime: NodeJS.ProcessEnv = { ...env, QA_ALLOWED_ORIGINS: origins.join(","), QA_TARGET_ENVIRONMENT: environment.name };
     delete runtime.QA_STORAGE_STATE;
     delete runtime.QA_ZENDESK_OAUTH_TOKEN;
     if (credentials.oauthToken) runtime.QA_ZENDESK_OAUTH_TOKEN = credentials.oauthToken;

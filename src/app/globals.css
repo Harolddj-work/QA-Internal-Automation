@@ -755,6 +755,110 @@
   border-color: #a9c3ec;
 }
 
+/* Fit case columns to the workspace, including when the sidebar is open. */
+.case-library-table {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+.case-library-table :is(.workbook-case-badge, .workbook-version-badge) {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.case-library-table td :is(a, span, label) {
+  max-width: 100%;
+}
+
+.case-library-table td svg {
+  flex-shrink: 0;
+}
+
+.case-library-table .case-select-label {
+  display: none;
+}
+
+@container cases (width < 50rem), cases-with-api (width < 64rem) {
+  .case-library-table :is(table, thead, tbody, tr, td) {
+    display: block;
+  }
+
+  .case-library-table th {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .case-library-table th:has(input) {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 0.75rem;
+    clip-path: none;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .case-library-table .case-select-label {
+    display: inline;
+  }
+
+  .case-library-table tbody tr:has(.case-description) {
+    display: grid;
+    position: relative;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: 0.75rem;
+    padding: 0.875rem;
+    height: auto;
+  }
+
+  .case-library-table tbody tr:has(.case-description) td {
+    min-width: 0;
+    padding: 0;
+  }
+
+  .case-library-table .case-select {
+    position: absolute;
+    top: 1rem;
+    left: 0.875rem;
+  }
+
+  .case-library-table .case-description,
+  .case-library-table .case-actions {
+    grid-column: 1 / -1;
+  }
+
+  .case-library-table .case-select + .case-description {
+    margin-left: 1.75rem;
+  }
+
+  .case-library-table td[data-label]::before {
+    content: attr(data-label) / "";
+    display: block;
+    margin-bottom: 0.25rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+}
+
+@container cases (34rem <= width < 50rem), cases-with-api (34rem <= width < 64rem) {
+  .case-library-table .case-description {
+    margin-right: 5.5rem;
+    min-height: 2rem;
+  }
+
+  .case-library-table .case-actions {
+    position: absolute;
+    top: 0.875rem;
+    right: 0.875rem;
+    max-width: 5rem;
+  }
+}
+
 @keyframes qa-drawer-slide-in {
   from {
     opacity: 0;

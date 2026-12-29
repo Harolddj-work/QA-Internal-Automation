@@ -6,6 +6,7 @@ import { ArrowRight, CheckCircle2, AlertTriangle, X } from "lucide-react";
 import { Badge } from "@/shared/components/ui/badge";
 import { Button, IconButton } from "@/shared/components/ui/button";
 import { AutomationProgressModal } from "@/modules/automation/components/automation-progress-modal";
+import { PreparationProgressPanel, type PreparationActivity } from "@/modules/test-cases/components/preparation-progress-panel";
 import { TwoFactorModal } from "@/modules/automation/components/two-factor-modal";
 import {
   fetchAutomationChallenge,
@@ -36,6 +37,9 @@ export interface CompletedAutomationSummary {
 }
 
 interface ActiveAutomationContextValue {
+  preparation: PreparationActivity | null;
+  startPreparation: (activity: PreparationActivity) => AbortSignal;
+  finishPreparation: (signal: AbortSignal) => void;
   activeRun: ActiveAutomationRun | null;
   progress: AutomationProgressSnapshot | null;
   challenge: AutomationTwoFactorChallenge | null;
@@ -44,6 +48,9 @@ interface ActiveAutomationContextValue {
 }
 
 const ActiveAutomationContext = React.createContext<ActiveAutomationContextValue>({
+  preparation: null,
+  startPreparation: () => { throw new Error("Missing automation provider."); },
+  finishPreparation: () => undefined,
   activeRun: null,
   progress: null,
   challenge: null,
@@ -145,6 +152,25 @@ export function ActiveAutomationProvider({
   const [challenge, setChallenge] = React.useState<AutomationTwoFactorChallenge | null>(null);
   const [completedToast, setCompletedToast] = React.useState<CompletedAutomationSummary | null>(null);
   const seenServerActiveRef = React.useRef(false);
+  const [preparation, setPreparation] = React.useState<PreparationActivity | null>(null);
+  const preparingRequest = React.useRef<AbortController | null>(null);
+
+  const startPreparation = React.useCallback((activity: PreparationActivity) => {
+    preparingRequest.current?.abort();
+    const controller = new AbortController();
+    preparingRequest.current = controller;
+    setPreparation(activity);
+    setCompletedToast(null);
+    return controller.signal;
+  }, []);
+
+  const finishPreparation = React.useCallback((signal: AbortSignal) => {
+    if (preparingRequest.current?.signal !== signal) return;
+    preparingRequest.current = null;
+    setPreparation(null);
+  }, []);
+
+  React.useEffect(() => () => preparingRequest.current?.abort(), []);
 
   const startActiveRun = React.useCallback(
     (run: Omit<ActiveAutomationRun, "startedAt">) => {
@@ -247,15 +273,26 @@ export function ActiveAutomationProvider({
       activeRun,
       progress,
       challenge,
+      preparation,
+      startPreparation,
+      finishPreparation,
       startActiveRun,
       finishActiveRun,
     }),
-    [activeRun, progress, challenge, startActiveRun, finishActiveRun],
+    [activeRun, progress, challenge, preparation, startPreparation, finishPreparation, startActiveRun, finishActiveRun],
   );
 
   return (
     <ActiveAutomationContext.Provider value={value}>
       {children}
+
+      {preparation && !challenge && (
+        <PreparationProgressPanel
+          key={preparation.startedAt}
+          activity={preparation}
+          onCancel={() => preparingRequest.current?.abort()}
+        />
+      )}
 
       {activeRun && (
         <AutomationProgressModal
@@ -278,7 +315,7 @@ export function ActiveAutomationProvider({
         />
       )}
 
-      {!activeRun && completedToast && (
+      {!activeRun && !preparation && completedToast && (
         <aside
           role="status"
           aria-live="polite"

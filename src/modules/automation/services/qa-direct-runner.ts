@@ -11,6 +11,8 @@ import { createSupabaseAdminClient } from "@/infrastructure/supabase/admin";
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { isExecutionRunCancelled, watchRunCancellation } from "./run-cancellation";
 import { detectCaseListAuthRequirements, TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
+import { resolveBrowserAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.js";
+import { isSocialWorkflow } from "../../../../apps/worker/src/conversion/utils/social-ticket.js";
 import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
 import {
   clearZendeskAccountSessionIfMatching,
@@ -56,6 +58,7 @@ import {
   type CaseResult,
 } from "../../../../apps/worker/src/execution/results.ts";
 import type { TargetEnvironmentMetadata } from "../../../../apps/worker/src/execution/evidence.ts";
+import { applySocialSetup } from "../../../../apps/worker/src/qa/social-setup.js";
 import { applyEnvironmentToSelection, projectEnvironmentRuntime, type RunEnvironment } from "../../../../apps/worker/src/qa/project-environment.ts";
 import { readEnvironmentCredentials } from "../../../../apps/worker/src/qa/project-environment-credentials.ts";
 import { redactSecretValuesInText } from "../../../infrastructure/security/qa-credentials.ts";
@@ -144,7 +147,14 @@ function extractOriginsFromSelection(selection: readonly QaCaseSnapshot[]): stri
   const urlPattern = /https?:\/\/[^\s"'<>`)\]},;]+/gi;
   for (const item of selection) {
     if (item.content.conversation || hasChatTurnFields(item.content)) continue;
+    const authored = resolveBrowserAuthoring({
+      channel: item.content.channel, testSteps: item.content.steps,
+      testData: item.content.testData, expectedOutput: item.content.expected,
+    });
     const fields = [
+      ...(authored.expectedOutput.startsWith("Zendesk ticket check: ") && !authored.questions.length ? [authored.testData] : []),
+      ...(isSocialWorkflow(authored.testSteps) && !authored.questions.length ? [authored.testData] : []),
+      ...(authored.sessionProvider && !authored.questions.length ? [authored.testSteps] : []),
       item.content.steps,
       item.content.testData,
       item.content.expected,
@@ -302,7 +312,7 @@ export async function executeQaRunDirectly(input: {
       : {};
     const { items: hydratedSelection, secretValues } = environment
       ? { items: applyEnvironmentToSelection(selection, environment, credentials.login?.originalUsername), secretValues: [] }
-      : await hydrateCaseContentsWithVault(input.projectId, selection);
+      : await hydrateCaseContentsWithVault(input.projectId, selection.map(item => ({ ...item, content: applySocialSetup(item.content) })));
 
     const sourceWorkbookPath = path.join(tempDir, "qa-cases.xlsx");
     await writeQaWorkbook(sourceWorkbookPath, hydratedSelection);
@@ -392,7 +402,7 @@ export async function executeQaRunDirectly(input: {
         : {}),
       ...browserAccountEnv,
     };
-    const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv) : baseRuntimeEnv;
+    const runtimeEnv = environment ? projectEnvironmentRuntime(environment, credentials, baseRuntimeEnv, hydratedSelection) : baseRuntimeEnv;
 
     // Load optional project-level QA policy (gracefully returns empty if migration pending).
     // Never overrides frozen snapshots on retry runs.
