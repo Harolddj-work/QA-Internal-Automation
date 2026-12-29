@@ -1,5 +1,6 @@
 /** Strict browser authoring contract v1; independent of the legacy heuristics. */
 import type { DeterministicMapping } from "./deterministic.mapper.js";
+import { instagramTicketCreatedAssertion, instagramTicketCreatedPattern } from "./instagram-ticket-created.js";
 import { ticketCheckFields, ticketCheckResource } from "./zendesk-ticket-check.js";
 import { socialActionFields, socialCheckFields } from "./social-ticket.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
@@ -274,6 +275,7 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   ] },
 };
 export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
+  { syntax: "The matched Instagram DM ticket was created for this run", pattern: instagramTicketCreatedPattern, parse: () => ({ ...instagramTicketCreatedAssertion }) },
   {
     syntax: 'Zendesk ticket check: FIELD = VALUE',
     pattern: /^Zendesk ticket check: ([a-z_]+) = (.+)$/,

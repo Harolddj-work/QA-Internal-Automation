@@ -12,6 +12,7 @@ import { shouldRetryAttempt } from "../attempt-policy.ts";
 import type { PlannedAction } from "../../conversion/types/conversion.types.ts";
 import { locateInstagramTicketMessage, openMatchingInstagramDm } from "../zendesk-dm-view.ts";
 import { captureCheckedValues } from "../screenshots.ts";
+import { verifyTicketCreatedSince } from "../zendesk-ticket-check.ts";
 import { executeAttempt, optionsFromEnv, runBrowserCases } from "../runner.ts";
 import { sourceKey, summarize } from "../results.ts";
 import { classifyCaseFailureDeterministically } from "../../qa/failure-classifier.ts";
@@ -171,6 +172,19 @@ test("a linked Instagram DM run blocks both cases when their saved sign-ins are 
     assert.match(results[1]?.remarks ?? "", /Zendesk Account Sign-In/i);
 });
 
+test("the DM creation assertion distinguishes a fresh ticket from a pre-existing conversation", async () => {
+    const send = Date.parse("2026-12-29T08:45:30.500Z");
+    const reply = (created_at: string, id = 7) => async (url: string) => {
+        assert.equal(url, "/api/v2/tickets/7.json");
+        return { ticket: { id, created_at } };
+    };
+    const existing = await verifyTicketCreatedSince(reply("2026-12-23T02:54:51Z"), "7", send);
+    assert.equal(existing.passed, false);
+    assert.match(existing.detail, /existing ticket #7/);
+    assert.equal((await verifyTicketCreatedSince(reply("2026-12-29T08:45:30Z"), "7", send)).passed, true);
+    await assert.rejects(verifyTicketCreatedSince(reply("2026-12-29T08:45:31Z", 8), "7", send), /verified creation time/);
+});
+
 test("stops at the first confirmed Instagram DM and highlights the original message", async () => {
     const browser = await chromium.launch();
     try {
@@ -267,20 +281,22 @@ test("leaves the first exact DM ticket open without visiting later rows", async 
     }
 });
 
-test("stops at the first full comment match and checks at most three tickets", async () => {
+test("refreshes the comment view, prefers the exact run reference, and keeps failed evidence on the view", async () => {
     const browser = await chromium.launch();
     try {
         const page = await browser.newPage();
         const origin = "https://fixture.zendesk.com";
-        const message = "BIMB QA-TEST - Hello, this is a test comment.";
-        let mode: "recent" | "outside-limit" | "first" = "recent";
+        const message = "BIMB UAT-IG-11 QA-ABC123 - Hello, this is a test comment.";
+        let mode: "recent" | "outside-limit" | "delayed" = "recent";
+        let views = 0;
         const visited: string[] = [];
         await page.route(`${origin}/**`, route => {
             const url = new URL(route.request().url());
             const channel = '<span data-test-id="omni-header-via-label" title="Via Instagram post">Via…</span>';
             const integration = '<span data-test-id="omni-header-via-label" title="Via channel integration">Via channel integration</span>';
             const table = (...ids: number[]) => `<h1>Customer Care::Social Media::New (Comment)</h1><table id="views_views-ticket-table">
-                ${ids.map(id => `<tr aria-describedby="generic-table-row-${id}"><td>Ticket ${id}</td></tr>`).join("")}</table>`;
+                ${ids.map(id => `<tr aria-describedby="generic-table-row-${id}"><td title="${id === 14 && mode === "delayed" && views > 1 ? "BIMB UAT-IG-11 QA-AB..." : "BIMB UAT-IG-01 QA-ABC123"}">Ticket ${id}</td></tr>`).join("")}</table>`;
+            if (url.pathname === "/agent/filters/5") views += 1;
             if (url.pathname.startsWith("/agent/filters/5") || url.pathname.startsWith("/agent/tickets/")) {
                 visited.push(url.pathname + url.search);
             }
@@ -288,10 +304,8 @@ test("stops at the first full comment match and checks at most three tickets", a
                 "/agent": '<button aria-label="Views">Views</button>',
                 "/agent/filters": '<button aria-expanded="true">Customer Care</button><button aria-expanded="true">Social Media</button><a href="/agent/filters/5">New (Comment)</a>',
                 "/agent/filters/5": table(11, 12, 13, 14) + '<a aria-label="Next page" href="?page=2">Next</a>',
-                "/agent/tickets/11": mode === "first"
-                    ? `${channel}<div role="log"><p>${message}</p></div>`
-                    : '<span data-test-id="omni-header-via-label">Via email</span>',
-                "/agent/tickets/12": mode === "outside-limit"
+                "/agent/tickets/11": '<span data-test-id="omni-header-via-label">Via Facebook</span>',
+                "/agent/tickets/12": mode !== "recent"
                     ? `${channel}<aside>${message}</aside><section data-test-id="ticket-conversation"><div contenteditable="true">${message}</div></section>`
                     : `${mode === "recent" ? integration : ""}<section data-test-id="ticket-conversation"><p id="message"></p></section>
                        <script>setTimeout(() => document.getElementById("message").textContent = ${JSON.stringify(message.slice(0, -1))}, 1500)</script>`,
@@ -309,15 +323,18 @@ test("stops at the first full comment match and checks at most three tickets", a
         await page.goto(`${origin}/agent`);
         await assert.rejects(
             openMatchingInstagramDm(page, message, new Set([origin]), 3000, undefined, "comment"),
-            /Checked 3 tickets.*Skipped 2 with a different channel/,
+            /No ticket in New \(Comment\).*QA-ABC123/,
         );
-        assert.deepEqual(visited, ["/agent/filters/5", "/agent/tickets/11", "/agent/tickets/12", "/agent/tickets/13"]);
-        mode = "first";
+        assert.equal(page.url(), `${origin}/agent/filters/5`);
+        assert.ok(!visited.includes("/agent/tickets/14"));
+        mode = "delayed";
+        views = 0;
         visited.length = 0;
         await page.goto(`${origin}/agent`);
-        await openMatchingInstagramDm(page, message, new Set([origin]), 3000, undefined, "comment");
-        assert.equal(page.url(), `${origin}/agent/tickets/11`);
-        assert.deepEqual(visited, ["/agent/filters/5", "/agent/tickets/11"]);
+        await openMatchingInstagramDm(page, message, new Set([origin]), 6000, undefined, "comment");
+        assert.equal(page.url(), `${origin}/agent/tickets/14`);
+        assert.ok(views > 1);
+        assert.deepEqual(visited.filter(url => url === "/agent/tickets/14"), ["/agent/tickets/14"]);
     } finally {
         await browser.close();
     }

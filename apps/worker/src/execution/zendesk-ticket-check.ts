@@ -86,6 +86,21 @@ export async function zendeskClient(page: Page, origin: string, options: RunnerO
 
 type Client = Awaited<ReturnType<typeof zendeskClient>>;
 
+export async function verifyTicketCreatedSince(get: Client, id: string, sentAfterMs: number): Promise<Observation> {
+  const result = await get(`/api/v2/tickets/${id}.json`);
+  const ticket = result.ticket as RecordData | undefined;
+  const createdAt = typeof ticket?.created_at === "string" ? Date.parse(ticket.created_at) : NaN;
+  requireValue(String(ticket?.id) === id && Number.isFinite(createdAt), `Zendesk did not return a verified creation time for ticket #${id}.`);
+  // Zendesk's creation timestamps are reported to the second.
+  const fresh = createdAt >= Math.floor(sentAfterMs / 1000) * 1000;
+  return {
+    passed: fresh,
+    detail: fresh
+      ? `Zendesk ticket #${id} was created for this run at ${new Date(createdAt).toISOString()}.`
+      : `DM delivered to existing ticket #${id}, created at ${new Date(createdAt).toISOString()} before the linked send.`,
+  };
+}
+
 async function* pages(get: Client, path: string, key: "views" | "tickets") {
   const seen = new Set<string>();
   let next = path;

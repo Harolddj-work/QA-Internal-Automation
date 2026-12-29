@@ -18,6 +18,7 @@ import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJEC
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { findInstagramDmInConversation, locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import { ZendeskTicketActionError } from "./zendesk-ticket-actions.ts";
+import { instagramTicketCreatedResource } from "../conversion/utils/instagram-ticket-created.js";
 import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
 import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, waitForClosedZendeskConversation, type InstagramFcrReply } from "./social-fcr.ts";
 import { scrollZendeskEventStep, zendeskChannelExpectation, zendeskEventExpectation, zendeskEventField } from "../conversion/utils/zendesk-events.ts";
@@ -81,7 +82,7 @@ import {
     substituteRuntimeTokensInCase,
     type LinkedSubmissionRecord,
 } from "./ticket-chaining.js";
-import { isTicketCheckAssertion, runTicketCheck, ticketCheckPreflight } from "./zendesk-ticket-check.js";
+import { isTicketCheckAssertion, runTicketCheck, ticketCheckPreflight, verifyTicketCreatedSince, zendeskClient } from "./zendesk-ticket-check.js";
 import { blocked, extractAttemptFailureReason, identity, sourceKey, summarize, type AttemptResult, type CaseResult } from "./results.js";
 import {
     AttemptLogCollector,
@@ -296,6 +297,10 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         || item.assertions.some(a => a.type === "emailReply");
     const usesBrowserNavigation = item.actions.some(a => a.type === "navigate");
     const instagramViewCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+    if (item.assertions.some(assertion => assertion.type === "external" && assertion.resource === instagramTicketCreatedResource)
+        && (!instagramViewCheck || instagramViewCheck.interaction === "comment")) {
+        return "The Instagram DM ticket creation check requires a linked Instagram DM lookup.";
+    }
     if (instagramViewCheck && (item.actions[0]?.type !== "navigate" || !isZendeskAgentUrl(item.actions[0].url) || !options.storageState)) {
         return `Use the general Zendesk Agent Workspace URL and complete Zendesk Account Sign-In before checking New (${instagramViewCheck.interaction === "comment" ? "Comment" : "DM"}).`;
     }
@@ -436,6 +441,7 @@ export async function executeAttempt(
         linkedAgentTicket?: { url: string; subject: string };
         instagramTicket?: LinkedInstagramTicket;
         instagramPostUrl?: string;
+        linkedInstagramDmSentAfter?: number;
         linkedFcrReply?: InstagramFcrReply;
         recordFcrReply?: (record: InstagramFcrReply) => void;
         semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>>;
@@ -453,6 +459,9 @@ export async function executeAttempt(
         ? item.actions.findIndex(action => action.type === "click" && /^post$/i.test(action.locator.name ?? action.locator.value))
         : -1;
     const commentFill = postIndex >= 0 ? item.actions.slice(0, postIndex).findLast(action => action.type === "fill") : undefined;
+    const dmDraftIndex = start?.type === "navigate" && browserAccountProviderForCase(item.actions) === "instagram" && !isInstagramPostUrl(start.url)
+        ? item.actions.findLastIndex(action => action.type === "fill")
+        : -1;
     let postedComment: Locator | undefined;
     let matchedInstagramDmTicket: string | undefined;
     let socialFcrEvidence: { locator: Locator; value: string; field: string; center?: boolean }[] = [];
@@ -881,6 +890,11 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                         }
                         result.runtime.instagramCommentAttempted = true;
                     }
+                    if (dmDraftIndex >= 0 && index > dmDraftIndex && result.runtime.instagramDmSentAfter === undefined
+                        && ((action.type === "press" && action.key === "Enter")
+                            || (action.type === "click" && /^(?:send|send message)$/i.test(action.locator.name ?? action.locator.value)))) {
+                        result.runtime.instagramDmSentAfter = Date.now();
+                    }
                     if (action.type === "submitInstagramFcrReply") {
                         const source = item.actions.find(step => step.type === "openInstagramDmInZendesk" && step.interaction === "comment");
                         if (!instagramTicket?.url || source?.type !== "openInstagramDmInZendesk" || !extra?.instagramPostUrl || !extra.recordFcrReply) {
@@ -1275,6 +1289,18 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                 }
                 checkPage();
                 if (!page) throw new Error("Browser page closed or crashed.");
+                if (assertion.type === "external" && assertion.resource === instagramTicketCreatedResource) {
+                    const current = new URL(page.url());
+                    const id = zendeskTicketId(current);
+                    const sentAfter = extra?.linkedInstagramDmSentAfter;
+                    if (!id || !matchedInstagramDmTicket || !isMatchedInstagramTicket(current.href, matchedInstagramDmTicket) || sentAfter === undefined) {
+                        throw new ZendeskDmViewError("The creation check needs a confirmed DM from its linked sender and the matched Zendesk ticket.");
+                    }
+                    const outcome = await verifyTicketCreatedSince(await zendeskClient(page, current.origin, options, true), id, sentAfter);
+                    result.assertions.push({ index, status: outcome.passed ? "PASS" : "FAIL", detail: outcome.detail, evidence: outcome.detail });
+                    if (!outcome.passed) result.runtime.instagramExistingTicket = true;
+                    continue;
+                }
                 const agentUiAssertion = agentTicket?.subject && "locator" in assertion && BROWSER_ASSERTIONS.has(assertion.type);
                 if (agentTicket && agentUiAssertion && !agentReadiness) {
                     progress?.("Waiting for the submitted ticket details to render in Zendesk Agent Workspace.");
@@ -1666,6 +1692,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 let linkedInstagramComment: string | undefined;
                 let reusableInstagramTicket: LinkedInstagramTicket | undefined;
                 let instagramPostUrl: string | undefined;
+                let linkedInstagramDmSentAfter: number | undefined;
                 let linkedFcrReply: InstagramFcrReply | undefined;
                 let completedFcrReply: InstagramFcrReply | undefined;
                 const instagramCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
@@ -1720,19 +1747,29 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         const comments = sendCase.actions.filter(action => action.type === "fill" && /\{\{\s*QA_RUN_ID\s*\}\}/i.test(action.value));
                         if (comments.length === 1 && comments[0]?.type === "fill") linkedInstagramComment = comments[0].value;
                     }
+                    const sendResult = results.find(result => sourceKey(result) === sourceKey(sendCase)
+                        && result.disposition === "EXECUTED" && ["PASS", "FLAKY"].includes(result.status));
                     const sent = browserAccountProviderForCase(sendCase.actions) === "instagram"
                         && (instagramCheck.interaction === "comment" ? isPost : !isPost)
                         && (isPost
                             ? linkedInstagramComment !== undefined
                             : sendCase.actions.some(action => action.type === "fill" && action.value === instagramCheck.message))
-                        && results.some(result => sourceKey(result) === sourceKey(sendCase)
-                            && result.disposition === "EXECUTED" && ["PASS", "FLAKY"].includes(result.status)
-                            && (!isPost || result.attempts.some(attempt => attempt.status === "PASS" && attempt.runtime.instagramCommentPublished === true)));
+                        && sendResult && (!isPost || sendResult.attempts.some(attempt => attempt.status === "PASS" && attempt.runtime.instagramCommentPublished === true));
                     if (!sent) {
                         const messageRequirement = instagramCheck.interaction === "comment" ? "one comment containing {{QA_RUN_ID}}" : "the same Message text";
                         results.push(blocked(item, "PREFLIGHT_BLOCKED", `The linked Instagram ${interaction} case "${sendCase.testCaseId}" must pass with ${messageRequirement} before checking Zendesk Views.`, evidenceContext));
                         markCaseCompleted(item.testCaseId);
                         continue;
+                    }
+                    if (!isPost) {
+                        const recordedSend = sendResult.attempts.find(attempt => typeof attempt.runtime.instagramDmSentAfter === "number")?.runtime.instagramDmSentAfter;
+                        if (typeof recordedSend === "number") linkedInstagramDmSentAfter = recordedSend;
+                        else if (item.assertions.some(assertion => assertion.type === "external" && assertion.resource === instagramTicketCreatedResource)) {
+                            results.push(blocked(item, "PREFLIGHT_BLOCKED",
+                                "The linked sender did not record when it sent the DM. Use a Send action or press Enter after filling the message, then run both cases together.", evidenceContext));
+                            markCaseCompleted(item.testCaseId);
+                            continue;
+                        }
                     }
                     if (firstNavAction?.type === "navigate" && !caseContent?.conversation && !loginGroup
                         && item.actions[1] === instagramCheck
@@ -1902,6 +1939,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                         ...(reusableInstagramTicket ? { instagramTicket: reusableInstagramTicket } : {}),
                         ...(instagramPostUrl ? { instagramPostUrl } : {}),
+                        ...(linkedInstagramDmSentAfter !== undefined ? { linkedInstagramDmSentAfter } : {}),
                         ...(linkedFcrReply ? { linkedFcrReply } : {}),
                         ...(fcrSubmission ? { recordFcrReply: (record: InstagramFcrReply) => { completedFcrReply = record; } } : {}),
                         semanticCache: caseSemanticCache,

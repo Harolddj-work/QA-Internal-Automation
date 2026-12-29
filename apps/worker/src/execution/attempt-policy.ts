@@ -74,7 +74,7 @@ export function shouldRetryAttempt(
     if (attempt.runtime?.twoFactorFailed === true || attempt.runtime?.reviewRequired === true
         || attempt.runtime?.emailSendAttempted === true || attempt.runtime?.authFailure === true
         || attempt.runtime?.instagramCommentAttempted === true || attempt.runtime?.instagramFcrReplyAttempted === true
-        || attempt.runtime?.instagramFcrMacroAttempted === true) {
+        || attempt.runtime?.instagramFcrMacroAttempted === true || attempt.runtime?.instagramExistingTicket === true) {
         return false;
     }
     if (attempt.status === "FAIL") return true;

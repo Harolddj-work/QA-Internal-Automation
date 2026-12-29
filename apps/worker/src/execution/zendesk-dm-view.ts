@@ -166,21 +166,39 @@ export async function openMatchingInstagramDm(
 
     const rowSelector = `${ticketTable} tr[aria-describedby^="generic-table-row-"], ${ticketTable} a[href^="/agent/tickets/"]`;
     const rows = page.locator(rowSelector).filter({ visible: true });
-    await rows.first().waitFor({ state: "visible", timeout: Math.min(timeout, 10_000) }).catch(() => undefined);
-    const ids = await rows.evaluateAll(elements => [...new Set(elements.flatMap(el => {
-        const match = el.getAttribute("aria-describedby")?.match(/^generic-table-row-(\d+)$/)
-            ?? el.getAttribute("href")?.match(/^\/agent\/tickets\/(\d+)(?:[?#].*)?$/);
-        return match?.[1] ? [match[1]] : [];
-    }))]);
-    async function openTicket(id: string) {
+    const commentReference = interaction === "comment" ? message.match(/^.*?\bQA-[0-9A-F]{6}\b/i)?.[0] : undefined;
+    const runReference = commentReference?.match(/QA-[0-9A-F]{6}$/i)?.[0];
+    const normalize = (value: string) => value.replace(/\s+/g, " ").toLowerCase();
+    const expected = normalize(commentReference ?? "");
+    const truncated = expected ? [2, 3, 4, 5].flatMap(length =>
+        [`${expected.slice(0, -6 + length)}…`, `${expected.slice(0, -6 + length)}...`]) : [];
+    async function readRows(wait: number) {
+        await rows.first().waitFor({ state: "visible", timeout: wait }).catch(() => undefined);
+        const listed = await rows.evaluateAll((elements, includeSubjects) => elements.map(element => ({
+            id: element.getAttribute("aria-describedby")?.match(/^generic-table-row-(\d+)$/)?.[1]
+                ?? element.getAttribute("href")?.match(/^\/agent\/tickets\/(\d+)(?:[?#].*)?$/)?.[1],
+            labels: includeSubjects ? [element.textContent ?? "", element.getAttribute("title") ?? "",
+                ...Array.from(element.querySelectorAll("[title], [aria-label]"), child =>
+                    (child.getAttribute("title") ?? "") + " " + (child.getAttribute("aria-label") ?? ""))] : [],
+        })), Boolean(commentReference));
+        const tickets = new Map<string, number>();
+        for (const { id, labels } of listed) {
+            if (!id) continue;
+            const normalized = labels.map(normalize);
+            const score = expected && normalized.some(label => label.includes(expected)) ? 2
+                : truncated.some(prefix => normalized.some(label => label.includes(prefix))) ? 1 : 0;
+            tickets.set(id, Math.max(score, tickets.get(id) ?? 0));
+        }
+        return [...tickets].map(([id, score]) => ({ id, score }));
+    }
+    async function openTicket(id: string, navigationTimeout: number) {
         signal?.throwIfAborted();
         const url = new URL(`/agent/tickets/${id}`, initial.origin);
-        await page.goto(url.href, { waitUntil: "domcontentloaded", timeout });
+        await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: navigationTimeout });
         if (checkWorkspace().pathname !== url.pathname) {
             throw new ZendeskDmViewError(`The saved Zendesk agent could not open a ticket listed in ${viewName}.`);
         }
     }
-    const candidates = ids.slice(0, interaction === "comment" ? maxCommentTickets : maxTickets);
     let otherChannelTickets = 0;
     const exact = locateInstagramTicketMessage(page, message, interaction);
     const messageTimeout = Math.min(timeout, interaction === "comment" ? 10_000 : 4000);
@@ -192,26 +210,20 @@ export async function openMatchingInstagramDm(
         return platform !== "" &&
             (!/\bInstagram\b/i.test(platform) || (interaction === "comment" && /\b(?:DM|direct message)\b/i.test(platform)));
     };
-    async function matchesTicket(id: string): Promise<boolean> {
-        await openTicket(id);
+    async function matchesTicket(id: string, navigationTimeout = timeout): Promise<boolean> {
+        await openTicket(id, navigationTimeout);
         const label = page.locator(ticketChannel).filter({ visible: true }).first();
-        if (interaction !== "comment") {
-            try {
-                await label.or(page.locator(dmConversation).filter({ visible: true })).first()
-                    .waitFor({ state: "visible", timeout: messageTimeout });
-            } catch {
-                signal?.throwIfAborted();
-            }
-        }
         const readChannel = async () => (await label.evaluateAll(elements => elements
             .flatMap(element => [element.textContent, element.getAttribute("title"), element.getAttribute("aria-label")])
             .join(" ").trim()));
+        await label.or(page.locator(interaction === "comment" ? commentMessages : dmConversation).filter({ visible: true })).first()
+            .waitFor({ state: "visible", timeout: Math.min(navigationTimeout, messageTimeout) }).catch(() => signal?.throwIfAborted());
         if (isDifferentChannel(await readChannel())) {
             otherChannelTickets += 1;
             return false;
         }
         const found = interaction === "comment"
-            ? await exact.waitFor({ state: "visible", timeout: messageTimeout }).then(() => true, () => false)
+            ? await exact.waitFor({ state: "visible", timeout: Math.min(navigationTimeout, messageTimeout) }).then(() => true, () => false)
             : await findInstagramDmInConversation(page, message, messageTimeout, signal);
         signal?.throwIfAborted();
         if (!found) return false;
@@ -225,17 +237,47 @@ export async function openMatchingInstagramDm(
             || (neutralChannel(channel) && /\bQA-[0-9A-F]{6}\b/i.test(message));
     }
 
-    for (const id of candidates) {
+    if (interaction === "comment") {
+        const deadline = Date.now() + Math.min(timeout, 25_000);
+        const inspected = new Set<string>();
+        let fallbackCount = 0;
+        while (Date.now() < deadline) {
+            const listed = await readRows(Math.min(1000, Math.max(1, deadline - Date.now())));
+            const hinted = listed.filter(row => row.score > 0).sort((a, b) => b.score - a.score);
+            const candidates = hinted.length ? hinted : listed.filter(row => !inspected.has(row.id)).slice(0, maxCommentTickets - fallbackCount);
+            for (const { id } of candidates) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) break;
+                inspected.add(id);
+                if (!hinted.length) fallbackCount += 1;
+                const candidateTimeout = hinted.length ? remaining : Math.min(remaining, 2500);
+                const matched = await matchesTicket(id, candidateTimeout).catch(error => {
+                    if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+                    return false;
+                });
+                if (matched && zendeskTicketId(checkWorkspace()) === id) return;
+            }
+            if (Date.now() >= deadline) break;
+            await delay(Math.min(1000, deadline - Date.now()), undefined, { signal });
+            if (Date.now() >= deadline) break;
+            await page.goto(viewUrl.href, { waitUntil: "domcontentloaded", timeout: Math.max(1, deadline - Date.now()) });
+            checkWorkspace();
+        }
+        if (checkWorkspace().href !== viewUrl.href) {
+            await page.goto(viewUrl.href, { waitUntil: "domcontentloaded", timeout: Math.min(timeout, 5000) });
+            checkWorkspace();
+        }
+        throw new ZendeskDmViewError(`No ticket in ${viewName} showed this run's exact Instagram comment${runReference ? ` (${runReference})` : ""}. Checked ${inspected.size} candidate ticket(s).`);
+    }
+
+    const candidates = (await readRows(Math.min(timeout, 10_000))).slice(0, maxTickets);
+    for (const { id } of candidates) {
         if (!await matchesTicket(id)) continue;
         if (zendeskTicketId(checkWorkspace()) !== id) {
             throw new ZendeskDmViewError(`Zendesk left matched ticket #${id} before verification finished.`);
         }
-        if (interaction !== "comment") {
-            await exact.scrollIntoViewIfNeeded({ timeout: Math.min(timeout, 3000) }).catch(() => undefined);
-        }
+        await exact.scrollIntoViewIfNeeded({ timeout: Math.min(timeout, 3000) }).catch(() => undefined);
         return;
     }
-    throw new ZendeskDmViewError(interaction === "comment"
-        ? `Checked ${candidates.length} tickets at the top of ${viewName}. Skipped ${otherChannelTickets} with a different channel. None of the other tickets showed this run's exact comment in the conversation.`
-        : `Checked the top ${candidates.length} tickets in ${viewName} and skipped ${otherChannelTickets} from another channel. No eligible ticket displayed the exact test DM in its conversation history.`);
+    throw new ZendeskDmViewError(`Checked the top ${candidates.length} tickets in ${viewName} and skipped ${otherChannelTickets} from another channel. No eligible ticket displayed the exact test DM in its conversation history.`);
 }

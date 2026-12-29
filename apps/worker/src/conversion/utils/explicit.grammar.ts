@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { instagramTicketCreatedAssertion, instagramTicketCreatedPattern } from "./instagram-ticket-created.js";
 import type { PipelineCaseSchema } from "../schemas/instruction.schema.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
@@ -918,6 +919,10 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   const expectedLines = expected.split(/\r?\n/);
   const explicitLineAssertions: JsonRecord[] = [];
   const remainingExpected = expectedLines.filter(line => {
+    if (instagramTicketCreatedPattern.test(line.trim())) {
+      explicitLineAssertions.push({ ...instagramTicketCreatedAssertion, sourceStep: line });
+      return false;
+    }
     const channel = line.trim().match(zendeskChannelExpectation);
     if (channel) {
       const value = JSON.parse(channel[1]!) as string;
