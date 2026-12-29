@@ -354,7 +354,7 @@ test("linked ticket cases open Events, scroll to each field, and match its value
     }
 });
 
-test("separate Events cases keep the same ticket page and do not repeat navigation", async () => {
+test("channel and Events cases share a ticket and highlight the observed channel even when it fails", async () => {
     const screenshotDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "qa-events-evidence-"));
     const browser = await chromium.launch();
     const origin = "https://fixture.zendesk.com";
@@ -370,6 +370,7 @@ test("separate Events cases keep the same ticket page and do not repeat navigati
                 const documents: Record<string, string> = {
                     "/agent/filters/5": '<h1>New (Comment)</h1><table id="views_views-ticket-table"><tr aria-describedby="generic-table-row-12"><td>Ticket 12</td></tr></table>',
                     "/agent/tickets/12": `<button aria-label="Events" onclick="history.pushState({}, '', '${events}'); document.getElementById('events').hidden = false">History</button>
+                        <div data-test-id="omni-header-via-label">Via channel integration</div>
                         <section role="log"><p>Fixture comment QA-ABC123.</p></section>
                         <section hidden id="events"><div><b>Brand</b><span>Bank Islam</span></div><div><b>Form</b><span>FCR</span></div>
                             <input type="password" value="fixture-secret"></section>`,
@@ -381,11 +382,12 @@ test("separate Events cases keep the same ticket page and do not repeat navigati
     } as Browser;
     try {
         const { instructions } = await convertPipelineData({
-            cases: [["Brand", "Bank Islam"], ["Form", "FCR"]].map(([field, value], index) => ({
+            cases: [["Channel", "Via Instagram"], ["Brand", "Bank Islam"], ["Form", "FCR"]].map(([field, value], index) => ({
                 sourceSheet: "Cases", sourceRow: index + 2, testCaseId: `EVENT-${field}`, channel: "Web", classification: "READY_FOR_PLANNING",
                 testData: `URL: ${origin}/agent/filters/5\nInstagram send case: SENDER`,
-                testSteps: `1. Navigate to the URL in Test Data\n2. Open matching Instagram post comment ticket in Zendesk Views using the linked sender\n3. Open ticket Events\n4. Scroll to "${field}" in ticket Events`,
-                expectedOutput: `In ticket Events, "${field}" equals "${value}"`,
+                testSteps: `1. Navigate to the URL in Test Data\n2. Open matching Instagram post comment ticket in Zendesk Views using the linked sender`
+                    + (field === "Channel" ? "" : `\n3. Open ticket Events\n4. Scroll to "${field}" in ticket Events`),
+                expectedOutput: field === "Channel" ? `Ticket channel equals "${value}"` : `In ticket Events, "${field}" equals "${value}"`,
             })),
         }, undefined, undefined, undefined, { browserMode: "strict", deterministicOnly: true });
         const instagramTicket = {};
@@ -393,14 +395,15 @@ test("separate Events cases keep the same ticket page and do not repeat navigati
         for (const plan of instructions) {
             const item = substituteRuntimeTokensInCase(bindLinkedInstagramComment(plan, "Fixture comment {{QA_RUN_ID}}."), { runId: "QA-ABC123" });
             const result = await executeAttempt(fixture, item, 1, options, undefined, { instagramTicket });
-            assert.equal(result.status, "PASS", JSON.stringify(result.errors));
+            const channelCase = plan.testCaseId === "EVENT-Channel";
+            assert.equal(result.status, channelCase ? "FAIL" : "PASS", JSON.stringify(result.errors));
             assert.ok(result.screenshot, result.screenshotIssue);
             assert.equal(result.screenshotIssue, undefined);
-            assert.ok(result.screenshot.maskedCategories?.includes("Password"));
+            if (!channelCase) assert.ok(result.screenshot.maskedCategories?.includes("Password"));
             const page = browser.contexts()[0]?.pages()[0];
             assert.ok(page);
             const png = await fs.readFile(path.join(screenshotDirectory, result.screenshot.filename));
-            const outlined = await page.evaluate(async ({ png, value }) => {
+            const outlined = await page.evaluate(async ({ png, value, selector }) => {
                 const img = new Image();
                 img.src = `data:image/png;base64,${png}`;
                 await img.decode();
@@ -409,18 +412,23 @@ test("separate Events cases keep the same ticket page and do not repeat navigati
                 canvas.height = img.height;
                 const ctx = canvas.getContext("2d")!;
                 ctx.drawImage(img, 0, 0);
-                return Array.from(document.querySelectorAll("#events span")).every(element => {
+                const targets = Array.from(document.querySelectorAll(selector));
+                return targets.length > 0 && targets.every(element => {
                     const range = document.createRange();
                     range.selectNodeContents(element);
                     const bounds = range.getBoundingClientRect();
                     const pixel = ctx.getImageData(Math.floor(bounds.left) - 4, Math.floor(bounds.top + bounds.height / 2), 1, 1).data;
                     return (pixel[0] === 229 && pixel[1] === 96 && pixel[2] === 0) === (element.textContent === value);
                 });
-            }, { png: png.toString("base64"), value: plan.testCaseId === "EVENT-Brand" ? "Bank Islam" : "FCR" });
+            }, {
+                png: png.toString("base64"),
+                value: channelCase ? "Via channel integration" : plan.testCaseId === "EVENT-Brand" ? "Bank Islam" : "FCR",
+                selector: channelCase ? '[data-test-id="omni-header-via-label"]' : "#events span",
+            });
             assert.equal(outlined, true, plan.testCaseId);
             assert.equal(await page.locator('[aria-hidden="true"]').count(), 0);
         }
-        assert.equal(instructions.length, 2);
+        assert.equal(instructions.length, 3);
         assert.equal(browser.contexts().length, 1);
         assert.equal(browser.contexts()[0]?.pages()[0]?.url(), events);
         assert.deepEqual(visited, ["/agent/filters/5", "/agent/tickets/12"]);

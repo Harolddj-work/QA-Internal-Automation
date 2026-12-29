@@ -3,7 +3,8 @@ import type { PipelineCaseSchema } from "../schemas/instruction.schema.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
 import { instagramCommentActions, instagramCommentStep, instagramPostNavigation, linkedInstagramCommentStep } from "./instagram-comment.ts";
-import { openZendeskEventsStep, scrollZendeskEventStep, zendeskEventExpectation, zendeskEventField } from "./zendesk-events.ts";
+import { openZendeskEventsStep, scrollZendeskEventStep, zendeskChannelExpectation, zendeskEventExpectation, zendeskEventField, zendeskTicketChannel } from "./zendesk-events.ts";
+import { socialFcrTicketFields, submitInstagramReplyStep, verifyInstagramReplyStep, verifyInstagramClosedStep } from "./social-fcr.ts";
 
 /**
  * Explicit-source grammar (deterministic, no AI).
@@ -211,6 +212,26 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   const testData = testCase.testData;
   let match: RegExpMatchArray | null;
 
+  if (submitInstagramReplyStep.test(step)) {
+    const macro = testDataValue(testData, /^instagram\s+reply\s+macro$/i)?.split(">").map(part => part.trim());
+    const data = parseTestData(testData);
+    const ticketFields = socialFcrTicketFields.flatMap(field => {
+      const value = data.find(entry => entry.key.toLowerCase() === field.toLowerCase())?.value;
+      return value ? [{ field, value }] : [];
+    });
+    return macro?.every(part => part && !findPlaceholder(part)) && ticketFields.every(entry => !findPlaceholder(entry.value))
+      ? [{ type: "submitInstagramFcrReply", macro, ...(ticketFields.length ? { ticketFields } : {}),
+        description: "Send one public Instagram reply and submit the ticket as Closed.", sourceStep }]
+      : null;
+  }
+  const verifiesReply = verifyInstagramReplyStep.test(step);
+  if (verifiesReply || verifyInstagramClosedStep.test(step)) {
+    const replyCaseId = testDataValue(testData, /^zendesk\s+reply\s+case$/i);
+    return replyCaseId && !findPlaceholder(replyCaseId)
+      ? [{ type: verifiesReply ? "verifyLinkedInstagramReply" : "verifyLinkedInstagramClosed", replyCaseId,
+        description: verifiesReply ? "Verify the exact public reply on the original Instagram comment." : "Verify the linked ticket is Closed.", sourceStep }]
+      : null;
+  }
   if (openZendeskEventsStep.test(step)) {
     return [{ type: "openZendeskTicketEvents", description: "Open the Events view on the Zendesk ticket.", sourceStep }];
   }
@@ -859,9 +880,20 @@ export function mapExplicitExpected(testCase: PipelineCase): ExpectedGrammarResu
   const expectedLines = expected.split(/\r?\n/);
   const explicitLineAssertions: JsonRecord[] = [];
   const remainingExpected = expectedLines.filter(line => {
+    const channel = line.trim().match(zendeskChannelExpectation);
+    if (channel) {
+      const value = JSON.parse(channel[1]!) as string;
+      if (findPlaceholder(value)) return true;
+      explicitLineAssertions.push({
+        type: "text", locator: zendeskTicketChannel, match: "exact", expected: value,
+        description: "Verify the channel displayed under the ticket subject.", sourceStep: line,
+      });
+      return false;
+    }
     const event = line.trim().match(zendeskEventExpectation);
     if (event) {
       const value = JSON.parse(event[2]!) as string;
+      if (findPlaceholder(value)) return true;
       explicitLineAssertions.push({
         type: "visible", locator: zendeskEventField(event[1]!, value), anyMatch: true,
         description: `Verify the ${event[1]} event shows "${value}".`, sourceStep: line,

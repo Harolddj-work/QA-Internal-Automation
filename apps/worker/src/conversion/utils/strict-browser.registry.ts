@@ -3,7 +3,8 @@ import type { DeterministicMapping } from "./deterministic.mapper.js";
 import { submittedTicketField, SUBMITTED_TICKET_ID, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "./submitted-ticket.js";
 import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
 import { instagramCommentActions, instagramCommentStep, instagramPostNavigation, linkedInstagramCommentStep } from "./instagram-comment.ts";
-import { openZendeskEventsStep, scrollZendeskEventStep, zendeskEventExpectation, zendeskEventField } from "./zendesk-events.ts";
+import { openZendeskEventsStep, scrollZendeskEventStep, zendeskChannelExpectation, zendeskEventExpectation, zendeskEventField, zendeskTicketChannel } from "./zendesk-events.ts";
+import { socialFcrTicketFields, submitInstagramReplyStep, verifyInstagramReplyStep, verifyInstagramClosedStep } from "./social-fcr.ts";
 
 type Input = {
   testSteps?: string | null | undefined;
@@ -94,6 +95,24 @@ function instagramPostUrl(data: Map<string, string>): string {
 }
 /** Registry is executable: full-line patterns and builders are colocated. */
 export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule<Item | Item[]>[] }> = {
+  reply: { method: 'Agent Workspace', rules: [{
+    syntax: 'Reply on Instagram using the macro in Test Data and submit as Closed',
+    pattern: submitInstagramReplyStep,
+    parse: (_, data) => {
+      const ticketFields = socialFcrTicketFields.filter(field => data.has(keyOf(field))).map(field => ({ field, value: dataValue(data, field) }));
+      return { type: 'submitInstagramFcrReply', macro: dataValue(data, 'Instagram reply macro').split('>').map(part => part.trim()),
+        ...(ticketFields.length ? { ticketFields } : {}) };
+    },
+  }] },
+  verify: { method: 'Instagram and Zendesk', rules: [{
+    syntax: 'Verify the linked Zendesk reply under the original Instagram comment',
+    pattern: verifyInstagramReplyStep,
+    parse: (_, data) => ({ type: 'verifyLinkedInstagramReply', replyCaseId: dataValue(data, 'Zendesk reply case') }),
+  }, {
+    syntax: 'Verify the linked Zendesk ticket is Closed',
+    pattern: verifyInstagramClosedStep,
+    parse: (_, data) => ({ type: 'verifyLinkedInstagramClosed', replyCaseId: dataValue(data, 'Zendesk reply case') }),
+  }] },
   go: { method: 'page.goto', rules: [{
     syntax: 'Go to post URL',
     pattern: instagramPostNavigation,
@@ -230,6 +249,7 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   },
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },
   { syntax: 'URL contains URL', pattern: /^URL contains (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'contains' }) },
+  { syntax: 'Ticket channel equals "VALUE"', pattern: zendeskChannelExpectation, parse: m => ({ type: 'text', locator: zendeskTicketChannel, expected: literal(m[1]!), match: 'exact' }) },
   { syntax: 'In ticket Events, "FIELD" equals "VALUE"', pattern: zendeskEventExpectation, parse: m => ({ type: 'visible', locator: zendeskEventField(m[1]!, literal(m[2]!)), anyMatch: true }) },
   { syntax: 'The text "TEXT" is displayed', pattern: new RegExp(`^The text (${quoted}) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', named('text', m[1]!)) },
   { syntax: 'The NAME ROLE is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}|[A-Za-z0-9][A-Za-z0-9 _-]*) (heading|button|link|tab|checkbox|dialog|banner|alert) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[3]!.toLowerCase(), role(m[2]!, m[1]!.startsWith('"') ? m[1]! : JSON.stringify(m[1]!))) },

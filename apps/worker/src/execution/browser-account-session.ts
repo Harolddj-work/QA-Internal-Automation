@@ -74,6 +74,7 @@ export function browserAccountProviderForCase(actions: readonly PlannedAction[])
 export function requiresBrowserAccountSignIn(provider: BrowserAccountProvider, actions: readonly PlannedAction[]): boolean {
   const first = actions[0];
   if (provider === "gmail") return true;
+  if (provider === "instagram" && actions.some(action => action.type === "verifyLinkedInstagramReply")) return true;
   if (provider === "instagram" && first?.type === "navigate" && isInstagramPostUrl(first.url)
     && actions.some(action => action.type === "click" && /^post$/i.test(action.locator.name ?? action.locator.value))) return true;
   if (first?.type === "navigate" && /^\/(?:direct|messages|t)(?:\/|$)/i.test(new URL(first.url).pathname)) return true;

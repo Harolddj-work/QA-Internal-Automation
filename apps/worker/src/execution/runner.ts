@@ -17,7 +17,8 @@ import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJEC
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
-import { zendeskEventExpectation } from "../conversion/utils/zendesk-events.ts";
+import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, type InstagramFcrReply } from "./social-fcr.ts";
+import { zendeskChannelExpectation, zendeskEventExpectation } from "../conversion/utils/zendesk-events.ts";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl, isInstagramPostUrl,
@@ -323,6 +324,7 @@ export function errorKind(error: unknown): string {
         || error instanceof BrowserAccountSignInRequiredError
         || error instanceof MessengerThreadMismatchError
         || error instanceof InstagramCommentUnconfirmedError
+        || error instanceof SocialFcrError
         || error instanceof ZendeskDmViewError
     ) {
         return error.message;
@@ -370,6 +372,9 @@ export async function executeAttempt(
         initialApiCache?: ReadonlyMap<string, CachedApiResponse>;
         linkedAgentTicket?: { url: string; subject: string };
         instagramTicket?: LinkedInstagramTicket;
+        instagramPostUrl?: string;
+        linkedFcrReply?: InstagramFcrReply;
+        recordFcrReply?: (record: InstagramFcrReply) => void;
         semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>>;
         intentCache?: Map<string, IntentAlignmentResult>;
     },
@@ -386,6 +391,8 @@ export async function executeAttempt(
         : -1;
     const commentFill = postIndex >= 0 ? item.actions.slice(0, postIndex).findLast(action => action.type === "fill") : undefined;
     let postedComment: Locator | undefined;
+    let socialFcrEvidence: { locator: Locator; value: string; field: string }[] = [];
+    const verifyClosure = item.actions.some(action => action.type === "verifyLinkedInstagramClosed");
     let blockedNavigation: { origin: string | null; signInRedirect: boolean } | undefined;
     let crashed = false;
     const validation = options.caseValidation?.get(item.testCaseId);
@@ -633,8 +640,9 @@ export async function executeAttempt(
         let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         for (const [index, plannedAction] of item.actions.entries()) {
-            const action = index === 0 && plannedAction.type === "navigate" && instagramTicket?.url
-                ? { ...plannedAction, url: instagramTicket.url }
+            const directTicket = instagramTicket?.url ?? (verifyClosure ? extra?.linkedFcrReply?.ticketUrl : undefined);
+            const action = index === 0 && plannedAction.type === "navigate" && directTicket
+                ? { ...plannedAction, url: directTicket }
                 : plannedAction;
             activeStepIndex = index;
             try {
@@ -784,7 +792,30 @@ export async function executeAttempt(
                         }
                         result.runtime.instagramCommentAttempted = true;
                     }
-                    await runAction(page, action, options.origins, options.timeout, {
+                    if (action.type === "submitInstagramFcrReply") {
+                        const source = item.actions.find(step => step.type === "openInstagramDmInZendesk" && step.interaction === "comment");
+                        if (!instagramTicket?.url || source?.type !== "openInstagramDmInZendesk" || !extra?.instagramPostUrl || !extra.recordFcrReply) {
+                            throw new SocialFcrError("The public reply requires a confirmed Instagram comment ticket from this run.");
+                        }
+                        const reply = await submitInstagramFcrReply(page, instagramTicket.url, action.macro, options.timeout, () => {
+                            result.runtime.instagramFcrReplyAttempted = true;
+                        }, () => {
+                            result.runtime.instagramFcrMacroAttempted = true;
+                        }, options.signal, action.ticketFields);
+                        socialFcrEvidence = [{ locator: locateInstagramTicketMessage(page, reply, "comment"), value: reply, field: "public Instagram reply" }];
+                        extra.recordFcrReply({ ticketUrl: instagramTicket.url, postUrl: extra.instagramPostUrl, comment: source.message, reply });
+                    } else if (action.type === "verifyLinkedInstagramReply") {
+                        if (!extra?.linkedFcrReply) throw new SocialFcrError("The linked public reply has not been confirmed yet.");
+                        const evidence = await verifyInstagramFcrReply(page, extra.linkedFcrReply, options.timeout);
+                        socialFcrEvidence = [
+                            { locator: evidence.comment, value: extra.linkedFcrReply.comment, field: "original comment" },
+                            { locator: evidence.reply, value: extra.linkedFcrReply.reply, field: "received reply" },
+                        ];
+                    } else if (action.type === "verifyLinkedInstagramClosed") {
+                        if (!extra?.linkedFcrReply) throw new SocialFcrError("The linked public reply has not been confirmed yet.");
+                        const status = await verifyClosedZendeskTicket(page, extra.linkedFcrReply.ticketUrl, options.timeout);
+                        socialFcrEvidence = [{ locator: status, value: await status.innerText({ timeout: options.timeout }), field: "Closed status" }];
+                    } else await runAction(page, action, options.origins, options.timeout, {
                         ...runtimeSecrets,
                         zendeskOAuthToken: effectiveOAuthToken,
                         ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
@@ -1240,6 +1271,17 @@ export async function executeAttempt(
                             value: JSON.parse(match[2]!) as string,
                         }] : [];
                     });
+                    checkedValues.push(...socialFcrEvidence);
+                    const compareChannel = item.assertions.find((assertion, index) =>
+                        assertion.type === "text" && zendeskChannelExpectation.test(assertion.sourceStep?.trim() ?? "") &&
+                        result.assertions.some(outcome => outcome.index === index && ["PASS", "FAIL"].includes(outcome.status)),
+                    );
+                    if (compareChannel?.type === "text") {
+                        const locator = resolveLocator(page!, compareChannel.locator).filter({ visible: true });
+                        if (await locator.count() === 1) {
+                            checkedValues.push({ locator, field: "ticket channel", value: await locator.innerText({ timeout }) });
+                        }
+                    }
                     if (postedComment && commentFill?.type === "fill") {
                         checkedValues.push({ locator: postedComment, field: "posted comment", value: commentFill.value });
                     } else if (checkedValues.length === 0 && !eventsOpen) {
@@ -1404,6 +1446,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation, options.instagramSendCases);
         const runToken = generateQaRunId();
         const instagramTickets = new Map<string, LinkedInstagramTicket>();
+        const fcrReplies = new Map<string, InstagramFcrReply>();
         const referencedSubmissionIds = new Set<string>();
         for (const candidate of orderedItems) {
             const dep = parseSubmissionCaseDependency(
@@ -1471,7 +1514,22 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
             try {
                 let linkedInstagramComment: string | undefined;
                 let reusableInstagramTicket: LinkedInstagramTicket | undefined;
+                let instagramPostUrl: string | undefined;
+                let linkedFcrReply: InstagramFcrReply | undefined;
+                let completedFcrReply: InstagramFcrReply | undefined;
                 const instagramCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
+                const fcrSubmission = item.actions.find(action => action.type === "submitInstagramFcrReply");
+                const replyCheck = item.actions.find(action => action.type === "verifyLinkedInstagramReply" || action.type === "verifyLinkedInstagramClosed");
+                if (replyCheck) {
+                    const linkedCases = orderedItems.filter(candidate => candidate.testCaseId.trim().toLowerCase() === replyCheck.replyCaseId.trim().toLowerCase());
+                    const linked = linkedCases[0];
+                    linkedFcrReply = linkedCases.length === 1 && linked ? fcrReplies.get(sourceKey(linked)) : undefined;
+                    if (!linkedFcrReply) {
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", `The linked Zendesk reply case "${replyCheck.replyCaseId}" must confirm the public reply in this run first.`, evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                }
                 const declaredSendId = options.instagramSendCases?.get(sourceKey(item))?.trim().toLowerCase();
                 if (declaredSendId && declaredSendId !== instagramCheck?.sendCaseId.trim().toLowerCase()) {
                     results.push(blocked(item, "PREFLIGHT_BLOCKED", "Prepare the Zendesk verification case again with the step to open the matching Instagram ticket in Zendesk Views.", evidenceContext));
@@ -1507,6 +1565,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     const sendStart = sendCase.actions[0];
                     const isPost = sendStart?.type === "navigate" && isInstagramPostUrl(sendStart.url);
                     if (isPost && instagramCheck.interaction === "comment") {
+                        instagramPostUrl = sendStart.url;
                         const comments = sendCase.actions.filter(action => action.type === "fill" && /\{\{\s*QA_RUN_ID\s*\}\}/i.test(action.value));
                         if (comments.length === 1 && comments[0]?.type === "fill") linkedInstagramComment = comments[0].value;
                     }
@@ -1527,7 +1586,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     if (isPost) {
                         if (firstNavAction?.type === "navigate" && !caseContent?.conversation && !loginGroup
                             && item.actions[1] === instagramCheck
-                            && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll")) {
+                            && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll" || action.type === "submitInstagramFcrReply")) {
                             const key = JSON.stringify([sourceKey(sendCase), new URL(firstNavAction.url).origin]);
                             reusableInstagramTicket = instagramTickets.get(key) ?? {};
                             instagramTickets.set(key, reusableInstagramTicket);
@@ -1650,10 +1709,14 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                         ...(reusableInstagramTicket ? { instagramTicket: reusableInstagramTicket } : {}),
+                        ...(instagramPostUrl ? { instagramPostUrl } : {}),
+                        ...(linkedFcrReply ? { linkedFcrReply } : {}),
+                        ...(fcrSubmission ? { recordFcrReply: (record: InstagramFcrReply) => { completedFcrReply = record; } } : {}),
                         semanticCache: caseSemanticCache,
                         intentCache: caseIntentCache,
                     });
                     attempts.push(result);
+                    if (result.status === "PASS" && completedFcrReply) fcrReplies.set(sourceKey(item), completedFcrReply);
                     if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {
                         break;
                     }

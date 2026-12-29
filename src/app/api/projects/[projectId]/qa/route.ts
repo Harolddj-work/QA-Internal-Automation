@@ -289,11 +289,13 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         if (body.action === "check_browser_accounts") {
           const included = ordered.filter(item => !item.content.skipReason?.trim() && !item.content.draft);
           for (const item of included) {
-            const sender = parseTestData(item.content.testData).find(entry => /^instagram\s+send\s+case$/i.test(entry.key))?.value;
-            if (!sender) continue;
-            const matches = included.filter(candidate => candidate !== item && candidate.case_key.trim().toLowerCase() === sender.trim().toLowerCase());
-            if (matches.length !== 1) {
-              return problem(`Select the linked Instagram sender "${sender}" with "${item.case_key}" in the same run. The sender must post successfully before the Zendesk checks can start.`);
+            const links = parseTestData(item.content.testData).filter(entry => /^(?:instagram\s+send\s+case|zendesk\s+reply\s+case)$/i.test(entry.key));
+            for (const link of links) {
+              const matches = included.filter(candidate => candidate !== item && candidate.case_key.trim().toLowerCase() === link.value.trim().toLowerCase());
+              if (matches.length !== 1) {
+                const role = /^instagram/i.test(link.key) ? "Instagram sender" : "Zendesk reply case";
+                return problem(`Select the linked ${role} "${link.value}" with "${item.case_key}" in the same run. It must succeed before the linked check can start.`);
+              }
             }
           }
           const contents = ordered.filter(item => !item.content.skipReason?.trim()).map(

@@ -96,6 +96,18 @@ export function orderCasesBySubmissionDependency(
         visit(depItem);
       }
     }
+    const replyCheck = item.actions.find(action => action.type === "verifyLinkedInstagramReply" || action.type === "verifyLinkedInstagramClosed");
+    if (replyCheck) {
+      const replyCase = byId.get(replyCheck.replyCaseId.trim().toLowerCase());
+      if (replyCase) visit(replyCase);
+    }
+    if (instagramCheck && item.actions.some(action => action.type === "submitInstagramFcrReply")) {
+      for (const candidate of items) {
+        if (candidate === item || candidate.actions.some(action => action.type === "submitInstagramFcrReply")) continue;
+        if (candidate.actions.some(action => action.type === "openInstagramDmInZendesk"
+          && action.interaction === "comment" && action.sendCaseId.toLowerCase() === instagramCheck.sendCaseId.toLowerCase())) visit(candidate);
+      }
+    }
 
     visiting.delete(key);
     visited.add(key);

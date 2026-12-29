@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { socialFcrTicketFields } from "../utils/social-fcr.ts";
 
 export const LocatorSchema = z.object({
   strategy: z.enum(["role", "label", "placeholder", "text", "testId", "css", "xpath"]),
@@ -38,6 +39,12 @@ export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend({ type: z.literal("waitForEmailReply"), subject: z.string().min(1), timeoutMs: z.number().int().positive().optional() }).strict(),
   BaseAction.extend({ type: z.literal("openInstagramDmInZendesk"), message: z.string().min(1), sendCaseId: z.string().trim().min(1), interaction: z.literal("comment").optional() }).strict(),
   BaseAction.extend({ type: z.literal("openZendeskTicketEvents") }).strict(),
+  BaseAction.extend({
+    type: z.literal("submitInstagramFcrReply"), macro: z.array(z.string().trim().min(1)).min(1),
+    ticketFields: z.array(z.object({ field: z.enum(socialFcrTicketFields), value: z.string().trim().min(1) }).strict()).optional(),
+  }).strict(),
+  BaseAction.extend({ type: z.literal("verifyLinkedInstagramReply"), replyCaseId: z.string().trim().min(1) }).strict(),
+  BaseAction.extend({ type: z.literal("verifyLinkedInstagramClosed"), replyCaseId: z.string().trim().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
   BaseAction.extend({
     type: z.literal("sendMessage"),

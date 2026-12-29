@@ -73,7 +73,8 @@ export function shouldRetryAttempt(
     if (attempt.status === "PASS") return false;
     if (attempt.runtime?.twoFactorFailed === true || attempt.runtime?.reviewRequired === true
         || attempt.runtime?.emailSendAttempted === true || attempt.runtime?.authFailure === true
-        || attempt.runtime?.instagramCommentAttempted === true) {
+        || attempt.runtime?.instagramCommentAttempted === true || attempt.runtime?.instagramFcrReplyAttempted === true
+        || attempt.runtime?.instagramFcrMacroAttempted === true) {
         return false;
     }
     if (attempt.status === "FAIL") return true;
