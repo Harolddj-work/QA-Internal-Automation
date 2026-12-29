@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Locator, Page } from "playwright";
 import type { SocialFcrTicketField } from "../conversion/utils/social-fcr.ts";
+import { setZendeskTicketFields, ZendeskTicketFieldError } from "./zendesk-ticket-fields.ts";
 import { locateInstagramTicketMessage, zendeskTicketId } from "./zendesk-dm-view.ts";
 import { isInstagramPostUrl } from "./browser-account-session.ts";
 
@@ -13,7 +14,13 @@ export interface InstagramFcrReply {
     reply: string;
 }
 
+const instagramViewReplies = /^(?:view|show)(?: all| more)?(?: \d+| \(\d+\))? repl(?:y|ies)(?: \(\d+\))?$/i;
+const instagramHideReplies = /^hide(?: all)?(?: \d+| \(\d+\))? repl(?:y|ies)(?: \(\d+\))?$/i;
+const instagramThreadMarker = "data-qa-instagram-reply-thread";
+const instagramReplyMarker = "data-qa-instagram-matched-reply";
+
 const closedStatus = /^(?:status(?: category)?\s*:\s*)?Closed$/i;
+const navigationChangedDocument = /execution context was destroyed|cannot find context with specified id/i;
 
 export function locateClosedZendeskStatus(page: Page): Locator {
     return page.locator('[data-test-id*="status" i], [aria-label="Closed" i], [role="status"], header')
@@ -35,6 +42,17 @@ export async function verifyClosedZendeskTicket(page: Page, ticketUrl: string, t
         throw new SocialFcrError("Zendesk did not display Closed on the linked ticket.");
     }
     return status;
+}
+
+export async function waitForClosedZendeskConversation(page: Page, reply: string, timeout: number): Promise<void> {
+    // The header and Closed badge can render while the conversation is still a skeleton.
+    const expected = reply.replace(/\s+/g, " ").trim();
+    await page.waitForFunction(text => {
+        const messages = document.querySelectorAll<HTMLElement>('[data-test-id="omni-log-message-content"], [role="log"]');
+        return Array.from(messages).some(element => element.getClientRects().length > 0
+            && getComputedStyle(element).visibility === "visible"
+            && element.innerText.replace(/\s+/g, " ").trim().includes(text));
+    }, expected, { timeout });
 }
 
 async function chooseClosedSubmissionStatus(page: Page, timeout: number): Promise<void> {
@@ -91,216 +109,15 @@ async function checkRequiredZendeskFields(page: Page): Promise<void> {
     const fields = await page.getByText(/["“][\p{L}\p{N} /_-]+["”]\s+(?:needed|is required)\b/iu).filter({ visible: true })
         .evaluateAll(nodes => [...new Set(nodes.flatMap(node => Array.from(
             (node.textContent ?? "").matchAll(/["“]([\p{L}\p{N} /_-]+)["”]\s+(?:needed|is required)\b/giu), match => match[1]!.trim(),
-        )))]);
+        )))]).catch(error => {
+            // Submit can replace the document while the validation check is in flight.
+            // The submission loop will inspect the resulting page or reopen the ticket.
+            if (error instanceof Error && navigationChangedDocument.test(error.message)) return [];
+            throw error;
+        });
     if (fields.length) {
         throw new SocialFcrError(`Zendesk blocked submission. Required fields: ${fields.join(", ")}. The public reply was not confirmed.`);
     }
-}
-
-async function scrollFcrRegion(anchor: Locator, fromField: boolean, reset: boolean): Promise<boolean> {
-    return anchor.evaluateAll((nodes, { fromField, reset }) => {
-        if (nodes.length !== 1) return false;
-        const node = nodes[0]!;
-        const candidates = fromField ? [] : [node, ...node.querySelectorAll("*")];
-        if (fromField) {
-            for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
-                candidates.push(parent);
-            }
-        }
-        const region = candidates.find(element => element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 1
-            && /^(?:auto|scroll|overlay)$/.test(getComputedStyle(element).overflowY));
-        if (!region) return false;
-        const previous = region.scrollTop;
-        region.scrollTop = reset ? 0 : previous + Math.max(40, Math.floor(region.clientHeight * 0.8));
-        return region.scrollTop !== previous;
-    }, { fromField, reset });
-}
-
-async function revealFcrItem(target: Locator, region: Locator, fromField: boolean, timeout: number): Promise<void> {
-    if (await target.count() > 0 || await region.count() !== 1) return;
-    const deadline = Date.now() + timeout;
-    let reset = true;
-    while (Date.now() < deadline && await target.count() === 0) {
-        const moved = await scrollFcrRegion(region, fromField, reset);
-        if (!moved && !reset) break;
-        reset = false;
-        await delay(Math.min(100, Math.max(0, deadline - Date.now())));
-    }
-}
-
-async function findFcrFieldControl(page: Page, field: SocialFcrTicketField, timeout: number): Promise<Locator> {
-    const name = new RegExp(`^${field}\\s*\\*?$`, "i");
-    const controls = field === "CIF Field"
-        ? 'input:not([type="hidden"]), textarea'
-        : 'select, [role="combobox"], button[aria-haspopup], [data-garden-id="dropdowns.combobox.trigger"]';
-    const named = page.getByLabel(name).and(page.locator(controls))
-        .or(field === "CIF Field" ? page.getByRole("textbox", { name })
-            : page.getByRole("combobox", { name }).or(page.getByRole("button", { name }))).filter({ visible: true });
-    const labels = page.getByText(name).filter({ visible: true });
-    const target = named.or(labels);
-    const cifLabel = page.getByText(/^CIF Field\s*\*?$/i).filter({ visible: true });
-    const panelAnchor = await cifLabel.count() === 1 ? cifLabel : page.getByText(/^Priority\s*\*?$/i).filter({ visible: true });
-    await revealFcrItem(target, panelAnchor, true, timeout);
-    await target.first().waitFor({ state: "visible", timeout });
-    if (await named.count() === 1) return named;
-
-    // A page-wide ancestor can lead to an unrelated dropdown such as Skills.
-    // For an unlabelled control, require one local wrapper and one control in it.
-    const wrappers = [
-        labels.locator('xpath=ancestor::*[starts-with(@data-test-id,"ticket-fields-")][1]'),
-        labels.locator("xpath=parent::*"),
-        labels.locator("xpath=parent::*/parent::*"),
-    ];
-    for (const wrapper of wrappers) {
-        if (await wrapper.count() !== 1) continue;
-        const otherField = wrapper.locator('label, [data-garden-id="forms.field.label"]').filter({ visible: true })
-            .filter({ hasNotText: name });
-        if (await otherField.count() > 0) continue;
-        const candidates = wrapper.locator(controls).filter({ visible: true });
-        if (await candidates.count() !== 1) continue;
-        const label = wrapper.getByText(name).filter({ visible: true });
-        if (await label.count() !== 1) continue;
-        const [labelBox, controlBox] = await Promise.all([label.boundingBox(), candidates.boundingBox()]);
-        if (!labelBox || !controlBox) continue;
-        const below = controlBox.y >= labelBox.y - 4 && controlBox.y <= labelBox.y + labelBox.height + 36
-            && labelBox.x < controlBox.x + controlBox.width && labelBox.x + labelBox.width > controlBox.x;
-        const beside = controlBox.x >= labelBox.x + labelBox.width - 4 && controlBox.x <= labelBox.x + labelBox.width + 32
-            && controlBox.y < labelBox.y + labelBox.height && controlBox.y + controlBox.height > labelBox.y;
-        if (!below && !beside) continue;
-        const labelled = await candidates.evaluate(element => {
-            const ownLabel = element.getAttribute("aria-label");
-            if (ownLabel) return [ownLabel.trim()];
-            return (element.getAttribute("aria-labelledby") ?? "").split(/\s+/)
-                .map(id => document.getElementById(id)?.textContent?.trim())
-                .filter(Boolean);
-        });
-        if (!labelled.length || labelled.some(label => name.test(label ?? ""))) return candidates;
-    }
-    throw new SocialFcrError(`Could not identify the ${field} control beside its label in the Zendesk ticket fields.`);
-}
-
-async function selectFcrDropdownValue(page: Page, control: Locator, field: SocialFcrTicketField, value: string, timeout: number): Promise<void> {
-    const trigger = await control.evaluate(element => {
-        const bounds = element.getBoundingClientRect();
-        return {
-            left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom,
-            menu: element.getAttribute("aria-controls") || element.getAttribute("aria-owns"),
-            expanded: element.getAttribute("aria-expanded") === "true",
-        };
-    }, undefined, { timeout });
-    if (!trigger.expanded) await control.click({ timeout }).catch(() => {
-        throw new SocialFcrError(`Could not open the ${field} dropdown in the Zendesk ticket panel.`);
-    });
-
-    // Garden may replace the trigger with a focused input when the dropdown opens.
-    const marker = "data-qa-fcr-search";
-    await page.waitForFunction(({ trigger, marker }) => {
-        const active = document.activeElement;
-        if (!(active instanceof HTMLInputElement) || active.disabled || active.readOnly || !["text", "search"].includes(active.type)) return false;
-        const bounds = active.getBoundingClientRect();
-        const overlaps = bounds.left < trigger.right && bounds.right > trigger.left
-            && bounds.top < trigger.bottom + 6 && bounds.bottom > trigger.top - 6;
-        if (overlaps) active.setAttribute(marker, "");
-        return overlaps;
-    }, { trigger, marker }, { timeout: Math.min(1_000, timeout) }).catch(() => undefined);
-    const focused = page.locator(`input[${marker}]:focus`).filter({ visible: true });
-    try {
-        const menuId = await focused.evaluateAll(nodes => nodes[0]?.getAttribute("aria-controls") || nodes[0]?.getAttribute("aria-owns"))
-            ?? await control.evaluateAll(nodes => nodes[0]?.getAttribute("aria-controls") || nodes[0]?.getAttribute("aria-owns"))
-            ?? trigger.menu;
-        const visibleMenus = page.locator('[role="listbox"], [role="menu"], [data-garden-id="dropdowns.menu"], [data-garden-id="dropdowns.combobox.listbox"]').filter({ visible: true });
-        const linkedMenu = menuId ? page.locator(`[id=${JSON.stringify(menuId)}]`).filter({ visible: true }) : undefined;
-        const menu = linkedMenu && await linkedMenu.count() === 1 ? linkedMenu : visibleMenus;
-        const option = menu.getByRole("option", { name: value, exact: true })
-            .or(menu.getByRole("menuitem", { name: value, exact: true }))
-            .or(menu.getByText(value, { exact: true })
-                .locator('xpath=ancestor-or-self::*[@data-garden-id="dropdowns.combobox.option" or @data-garden-id="dropdowns.menu_item"][1]'))
-            .filter({ visible: true });
-        const editableInput = 'input:not([readonly]):not([disabled]):is([type="text"], [type="search"], :not([type]))';
-        const inControl = control.and(page.locator(editableInput)).or(control.locator(editableInput)).filter({ visible: true });
-        const inMenu = menu.locator(editableInput).filter({ visible: true });
-        const linkedInput = menuId ? page.locator(`${editableInput}[aria-controls=${JSON.stringify(menuId)}]:focus`) : inControl;
-        const fallbackSearch = inControl.or(inMenu).or(linkedInput).filter({ visible: true });
-        await menu.or(focused).or(fallbackSearch).first().waitFor({ state: "visible", timeout }).catch(() => {
-            throw new SocialFcrError(`The ${field} dropdown opened without a detectable option list or search input.`);
-        });
-        let searched = false;
-        if (await option.count() === 0) {
-            const search = await focused.count() === 1 ? focused : fallbackSearch;
-            if (await search.count() === 1) {
-                await search.fill(value, { timeout }).catch(() => {
-                    throw new SocialFcrError(`The ${field} dropdown search input could not be filled.`);
-                });
-                searched = true;
-            }
-        }
-        await revealFcrItem(option, menu, false, timeout);
-        try {
-            await option.first().waitFor({ state: "visible", timeout });
-        } catch {
-            throw new SocialFcrError(searched
-                ? `Searched the ${field} dropdown for "${value}", but Zendesk did not show an exact option.`
-                : `The ${field} dropdown did not show "${value}" and no unique search input was available.`);
-        }
-        await option.click({ timeout }).catch(() => {
-            throw new SocialFcrError(`Zendesk showed the ${field} option "${value}", but Workbench could not select it uniquely.`);
-        });
-    } finally {
-        await page.locator(`[${marker}]`).evaluateAll((nodes, attr) => nodes.forEach(node => node.removeAttribute(attr)), marker).catch(() => undefined);
-    }
-}
-
-async function setFcrTicketFields(
-    page: Page, fields: readonly { field: SocialFcrTicketField; value: string }[], timeout: number,
-): Promise<void> {
-    for (const { field, value } of fields) {
-        let control: Locator;
-        try {
-            control = await findFcrFieldControl(page, field, timeout);
-            await control.scrollIntoViewIfNeeded({ timeout });
-        } catch {
-            throw new SocialFcrError(`Could not identify the ${field} control beside its label in the Zendesk ticket fields.`);
-        }
-        if (await currentFcrFieldValue(control) === value) continue;
-
-        try {
-            if (field === "CIF Field") {
-                await control.fill(value, { timeout });
-            } else if (await control.evaluate(element => element instanceof HTMLSelectElement)) {
-                await control.selectOption({ label: value }, { timeout });
-            } else {
-                await selectFcrDropdownValue(page, control, field, value, timeout);
-            }
-        } catch (error) {
-            // The dropdown can close and replace its option while Playwright is finishing the click.
-            if (await currentFcrFieldValue(control) !== value) {
-                if (error instanceof SocialFcrError) throw error;
-                throw new SocialFcrError(`Could not choose the configured ${field} value from its Zendesk control.`);
-            }
-        }
-        const deadline = Date.now() + timeout;
-        while (await currentFcrFieldValue(control) !== value) {
-            if (Date.now() >= deadline) throw new SocialFcrError(`Zendesk did not display the configured ${field} value after selection.`);
-            await delay(100);
-        }
-    }
-}
-
-async function currentFcrFieldValue(control: Locator): Promise<string | undefined> {
-    return control.evaluateAll(elements => {
-        const [element] = elements;
-        if (elements.length !== 1 || !(element instanceof HTMLElement)) return undefined;
-        if (element instanceof HTMLSelectElement) return element.selectedOptions[0]?.label.trim();
-        if (element.getAttribute("aria-expanded") === "true"
-            || element.closest('[role="combobox"][aria-expanded="true"]')
-            || element.querySelector('input[aria-expanded="true"], [role="combobox"][aria-expanded="true"]')) return undefined;
-        const displayed = element.querySelector('[data-garden-id="dropdowns.combobox.value"]');
-        if (displayed?.textContent?.trim()) return displayed.textContent.trim();
-        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return element.value.trim();
-        const input = element.querySelector('input:not([type="hidden"])');
-        if (input instanceof HTMLInputElement && input.value.trim()) return input.value.trim();
-        return element.innerText.trim().replace(/\s+/g, " ");
-    });
 }
 
 export async function submitInstagramFcrReply(
@@ -340,7 +157,12 @@ export async function submitInstagramFcrReply(
         }
     }
     const reply = await waitForMacroReply(composer, publicMode, macro.at(-1) ?? "selected", timeout, signal);
-    await setFcrTicketFields(page, ticketFields, timeout);
+    await setZendeskTicketFields(page, ticketFields.map(entry => ({
+        ...entry, kind: entry.field === "CIF Field" ? "text" : "dropdown", preferEnd: entry.field === "Product",
+    })), timeout).catch(error => {
+        if (error instanceof ZendeskTicketFieldError) throw new SocialFcrError(error.message);
+        throw error;
+    });
     const submitClosed = page.getByRole("button", { name: "Submit as Closed", exact: true }).filter({ visible: true });
     if (await submitClosed.count() !== 1) {
         await chooseClosedSubmissionStatus(page, timeout);
@@ -351,11 +173,13 @@ export async function submitInstagramFcrReply(
     }
     signal?.throwIfAborted();
     onSubmit();
+    let submitTimedOut = false;
     try {
-        await submitClosed.click({ timeout });
+        await submitClosed.click({ timeout, noWaitAfter: true });
     } catch (error) {
         await checkRequiredZendeskFields(page);
-        throw error;
+        if (!(error instanceof Error) || (error.name !== "TimeoutError" && !navigationChangedDocument.test(error.message))) throw error;
+        submitTimedOut = error.name === "TimeoutError";
     }
     const published = locateInstagramTicketMessage(page, reply, "comment");
     const deadline = Date.now() + timeout;
@@ -365,17 +189,29 @@ export async function submitInstagramFcrReply(
         const current = new URL(page.url());
         if (current.origin !== ticket.origin) throw new SocialFcrError("Zendesk left the approved site while submitting the ticket.");
         await checkRequiredZendeskFields(page);
-        if (zendeskTicketId(current) !== zendeskTicketId(ticket)
-            || (await published.isVisible() && await locateClosedZendeskStatus(page).isVisible() && !await readPublicReply(composer))) {
+        if (zendeskTicketId(current) !== zendeskTicketId(ticket)) {
+            submitted = true;
+            break;
+        }
+        if (await locateClosedZendeskStatus(page).isVisible() && !await submitClosed.isVisible() && !await readPublicReply(composer)) {
+            // Some Zendesk setups close in place. The published reply in the
+            // now read-only conversation confirms the save without another click.
+            if (await published.isVisible()) return reply;
             submitted = true;
             break;
         }
         await delay(Math.min(150, Math.max(0, deadline - Date.now())), undefined, { signal });
     }
     if (!submitted) {
-        throw new SocialFcrError("Zendesk did not confirm the public reply was saved. Check the original ticket before retrying.");
+        throw new SocialFcrError(submitTimedOut
+            ? "Submit as Closed timed out, and Zendesk did not confirm the public reply. Check the original ticket before retrying."
+            : "Zendesk did not confirm the public reply was saved. Check the original ticket before retrying.");
     }
-    await page.goto(ticket.href, { waitUntil: "domcontentloaded", timeout });
+    try {
+        await page.goto(ticket.href, { waitUntil: "commit", timeout });
+    } catch {
+        throw new SocialFcrError("Zendesk accepted the submission step, but Workbench could not reopen the original ticket to confirm it.");
+    }
     await verifyClosedZendeskTicket(page, ticket.href, timeout);
     await published.waitFor({ state: "visible", timeout }).catch(() => {
         throw new SocialFcrError("The ticket is Closed, but its saved Zendesk conversation did not show the public reply. Check the ticket before retrying.");
@@ -383,8 +219,34 @@ export async function submitInstagramFcrReply(
     return reply;
 }
 
+async function markInstagramReplyThread(comment: Locator, expectedComment: string): Promise<boolean> {
+    return comment.evaluateAll((nodes, { expectedComment, view, hide, marker }) => {
+        const [message] = nodes;
+        if (nodes.length !== 1 || !(message instanceof HTMLElement)) return false;
+        const doc = message.ownerDocument;
+        doc.querySelectorAll(`[${marker}]`).forEach(node => node.removeAttribute(marker));
+        const toggle = new RegExp(`(?:${view})|(?:${hide})`, "i");
+        const references = new Set(expectedComment.match(/\bQA-[A-F0-9]{6}\b/gi)?.map(ref => ref.toUpperCase()));
+        const semanticThread = message.closest('li, [role="listitem"], [data-comment-id]');
+        for (let parent = message.parentElement, depth = 0; parent && parent !== doc.body && depth < 16; parent = parent.parentElement, depth += 1) {
+            const refs = parent.innerText.match(/\bQA-[A-F0-9]{6}\b/gi) ?? [];
+            if (refs.some(ref => !references.has(ref.toUpperCase()))) break;
+            const controls = Array.from(parent.querySelectorAll('button, [role="button"]'))
+                .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible");
+            const toggles = controls.filter(control => toggle.test((control.getAttribute("aria-label") || control.textContent || "").trim().replace(/\s+/g, " ")));
+            const replyActions = controls.filter(control => /^reply$/i.test((control.getAttribute("aria-label") || control.textContent || "").trim()));
+            if (toggles.length > 1 || (!semanticThread && replyActions.length > 1 && !toggles.some(control => /^hide\b/i.test(control.textContent?.trim() ?? "")))) break;
+            if (toggles.length === 1 || parent === semanticThread) {
+                parent.setAttribute(marker, "");
+                return true;
+            }
+        }
+        return false;
+    }, { expectedComment, view: instagramViewReplies.source, hide: instagramHideReplies.source, marker: instagramThreadMarker });
+}
+
 export async function verifyInstagramFcrReply(
-    page: Page, record: InstagramFcrReply, timeout: number,
+    page: Page, record: InstagramFcrReply, timeout: number, signal?: AbortSignal,
 ): Promise<{ comment: Locator; reply: Locator }> {
     const current = new URL(page.url());
     const post = new URL(record.postUrl);
@@ -403,15 +265,37 @@ export async function verifyInstagramFcrReply(
     await comment.waitFor({ state: "visible", timeout }).catch(() => {
         throw new SocialFcrError("Timed out locating this run's original comment on the Instagram post.");
     });
-    const thread = comment.locator('xpath=ancestor::*[self::li or @role="listitem" or @data-comment-id][1]');
-    if (await thread.count() !== 1) throw new SocialFcrError("Could not identify the reply thread for this run's Instagram comment.");
     await comment.scrollIntoViewIfNeeded({ timeout });
-    const replies = thread.getByRole("button", { name: /^(?:view|show)(?: all| more)?(?: \d+| \(\d+\))? repl(?:y|ies)(?: \(\d+\))?$/i }).filter({ visible: true });
-    if (await replies.count() === 1) await replies.click({ timeout });
-    const reply = thread.getByText(record.reply, { exact: true }).filter({ visible: true })
-        .and(page.locator(':not([contenteditable="true"], [contenteditable="true"] *, textarea)'));
-    await reply.waitFor({ state: "visible", timeout }).catch(() => {
-        throw new SocialFcrError("Timed out finding the exact Zendesk reply under this run's Instagram comment.");
-    });
-    return { comment, reply };
+    const deadline = Date.now() + timeout;
+    let identified = await markInstagramReplyThread(comment, record.comment);
+    while (!identified && Date.now() < deadline) {
+        await delay(Math.min(150, Math.max(0, deadline - Date.now())), undefined, { signal });
+        identified = await markInstagramReplyThread(comment, record.comment);
+    }
+    if (!identified) throw new SocialFcrError("Timed out finding View replies on this run's Instagram comment.");
+    const thread = page.locator(`[${instagramThreadMarker}]`);
+    const replies = thread.getByRole("button", { name: instagramViewReplies }).filter({ visible: true });
+    if (await replies.count() === 1) {
+        await replies.click({ timeout });
+    }
+    const replyDeadline = Date.now() + timeout;
+    while (Date.now() < replyDeadline) {
+        signal?.throwIfAborted();
+        if (await thread.count() === 0) await markInstagramReplyThread(comment, record.comment);
+        const found = await thread.evaluateAll((nodes, { expected, marker }) => {
+            if (nodes.length !== 1) return false;
+            const container = nodes[0]!;
+            const candidates = Array.from(container.querySelectorAll<HTMLElement>("div, p, span")).reverse();
+            const match = candidates.find(node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible"
+                && !node.closest('[contenteditable="true"], textarea, [role="textbox"]')
+                && node.innerText.replace(/\s+/g, " ").trim() === expected);
+            if (!match) return false;
+            container.querySelectorAll(`[${marker}]`).forEach(node => node.removeAttribute(marker));
+            match.setAttribute(marker, "");
+            return true;
+        }, { expected: record.reply.replace(/\s+/g, " ").trim(), marker: instagramReplyMarker });
+        if (found) return { comment, reply: thread.locator(`[${instagramReplyMarker}]`) };
+        await delay(Math.min(150, Math.max(0, replyDeadline - Date.now())), undefined, { signal });
+    }
+    throw new SocialFcrError("Timed out finding the exact Zendesk reply under this run's Instagram comment.");
 }

@@ -214,7 +214,7 @@ type TicketScreenshotContext = { id: number; status?: unknown; priority?: unknow
 
 export async function captureCheckedValues(
     page: Page, timeout: number, sensitiveValues: readonly string[],
-    checks: readonly { locator: Locator; value: string; field: string }[],
+    checks: readonly { locator: Locator; value: string; field: string; center?: boolean }[],
 ): Promise<{ bytes: Buffer; maskedCategories: ScreenshotMaskCategory[]; missingHighlights: string[] }> {
     const marker = `data-qa-checked-value-${randomUUID()}`;
     const deadline = Date.now() + Math.min(timeout, 10_000);
@@ -222,7 +222,13 @@ export async function captureCheckedValues(
     const missingHighlights: string[] = [];
     try {
         const first = checks[0]?.locator.filter({ visible: true }).first();
-        if (first && await first.count() > 0) await first.scrollIntoViewIfNeeded({ timeout: remaining() });
+        if (first && await first.count() > 0) {
+            if (checks[0]?.center) {
+                await first.evaluate(element => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }), undefined, { timeout: remaining() });
+            } else {
+                await first.scrollIntoViewIfNeeded({ timeout: remaining() });
+            }
+        }
         for (const check of checks) {
             const marked = await check.locator.filter({ visible: true }).evaluateAll((elements, { marker, value }) => {
                 const text = { normalize(value: string | null) { return (value ?? "").trim().replace(/\s+/g, " "); } };
@@ -233,7 +239,8 @@ export async function captureCheckedValues(
                         const textNode = Array.from(candidate.childNodes).find(node =>
                             node.nodeType === Node.TEXT_NODE && text.normalize(node.textContent) === value,
                         );
-                        if (!textNode && text.normalize(candidate.textContent) !== value) continue;
+                        const rendered = candidate instanceof HTMLElement ? candidate.innerText : candidate.textContent;
+                        if (!textNode && text.normalize(rendered) !== value) continue;
                         const range = document.createRange();
                         range.selectNodeContents(textNode ?? candidate);
                         const bounds = range.getBoundingClientRect();

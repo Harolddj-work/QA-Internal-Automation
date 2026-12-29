@@ -212,13 +212,15 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   const testData = testCase.testData;
   let match: RegExpMatchArray | null;
 
-  if (submitInstagramReplyStep.test(step)) {
+  const submitFcr = step.match(submitInstagramReplyStep);
+  if (submitFcr) {
     const macro = testDataValue(testData, /^instagram\s+reply\s+macro$/i)?.split(">").map(part => part.trim());
     const data = parseTestData(testData);
     const ticketFields = socialFcrTicketFields.flatMap(field => {
       const value = data.find(entry => entry.key.toLowerCase() === field.toLowerCase())?.value;
       return value ? [{ field, value }] : [];
     });
+    if (submitFcr[1] && ticketFields.length !== socialFcrTicketFields.length) return null;
     return macro?.every(part => part && !findPlaceholder(part)) && ticketFields.every(entry => !findPlaceholder(entry.value))
       ? [{ type: "submitInstagramFcrReply", macro, ...(ticketFields.length ? { ticketFields } : {}),
         description: "Send one public Instagram reply and submit the ticket as Closed.", sourceStep }]

@@ -15,12 +15,16 @@ export function zendeskTicketId(url: URL): string | undefined {
 }
 
 export function locateInstagramTicketMessage(page: Page, message: string, interaction?: "comment"): Locator {
+    const scope = page.locator(interaction === "comment" ? commentMessages : conversationMessages);
+    // Exact string matching normalizes the whitespace that Zendesk adds when
+    // rendering a multiline reply as separate paragraphs.
+    let exact = scope.getByText(message, { exact: true });
     const normalized = message.replace(/\s+/g, " ").trim();
-    const plainEnding = /[\p{L}\p{N}]\.?$/u.test(normalized);
-    const commentText = (plainEnding ? normalized.replace(/\.$/, "") : normalized).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const expected = interaction === "comment" ? new RegExp(`^${commentText}${plainEnding ? "\\.?" : ""}$`) : message;
-    return page.locator(interaction === "comment" ? commentMessages : conversationMessages)
-        .getByText(expected, { exact: true }).filter({ visible: true })
+    if (interaction === "comment" && /[\p{L}\p{N}]\.?$/u.test(normalized)) {
+        const alternate = normalized.endsWith(".") ? normalized.slice(0, -1) : `${normalized}.`;
+        exact = exact.or(scope.getByText(alternate, { exact: true }));
+    }
+    return exact.filter({ visible: true })
         .filter({ hasNot: page.locator('[contenteditable="true"], textarea') })
         .and(page.locator(':not([contenteditable="true"], [contenteditable="true"] *, textarea)')).first();
 }

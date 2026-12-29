@@ -17,7 +17,7 @@ import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJEC
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
-import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, type InstagramFcrReply } from "./social-fcr.ts";
+import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, waitForClosedZendeskConversation, type InstagramFcrReply } from "./social-fcr.ts";
 import { zendeskChannelExpectation, zendeskEventExpectation } from "../conversion/utils/zendesk-events.ts";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
@@ -391,7 +391,7 @@ export async function executeAttempt(
         : -1;
     const commentFill = postIndex >= 0 ? item.actions.slice(0, postIndex).findLast(action => action.type === "fill") : undefined;
     let postedComment: Locator | undefined;
-    let socialFcrEvidence: { locator: Locator; value: string; field: string }[] = [];
+    let socialFcrEvidence: { locator: Locator; value: string; field: string; center?: boolean }[] = [];
     const verifyClosure = item.actions.some(action => action.type === "verifyLinkedInstagramClosed");
     let blockedNavigation: { origin: string | null; signInRedirect: boolean } | undefined;
     let crashed = false;
@@ -806,11 +806,8 @@ export async function executeAttempt(
                         extra.recordFcrReply({ ticketUrl: instagramTicket.url, postUrl: extra.instagramPostUrl, comment: source.message, reply });
                     } else if (action.type === "verifyLinkedInstagramReply") {
                         if (!extra?.linkedFcrReply) throw new SocialFcrError("The linked public reply has not been confirmed yet.");
-                        const evidence = await verifyInstagramFcrReply(page, extra.linkedFcrReply, options.timeout);
-                        socialFcrEvidence = [
-                            { locator: evidence.comment, value: extra.linkedFcrReply.comment, field: "original comment" },
-                            { locator: evidence.reply, value: extra.linkedFcrReply.reply, field: "received reply" },
-                        ];
+                        const evidence = await verifyInstagramFcrReply(page, extra.linkedFcrReply, options.timeout, options.signal);
+                        socialFcrEvidence = [{ locator: evidence.reply, value: extra.linkedFcrReply.reply, field: "received reply", center: true }];
                     } else if (action.type === "verifyLinkedInstagramClosed") {
                         if (!extra?.linkedFcrReply) throw new SocialFcrError("The linked public reply has not been confirmed yet.");
                         const status = await verifyClosedZendeskTicket(page, extra.linkedFcrReply.ticketUrl, options.timeout);
@@ -1252,6 +1249,13 @@ export async function executeAttempt(
             try {
                 // Never capture an unapproved page or a closed/crashed browser.
                 checkPage();
+                if (verifyClosure && extra?.linkedFcrReply && socialFcrEvidence.length > 0) {
+                    // The Closed badge renders before the conversation on a reopened ticket.
+                    await waitForClosedZendeskConversation(page!, extra.linkedFcrReply.reply, options.timeout).catch(() => {
+                        throw new ScreenshotWithheld("Screenshot withheld: the closed Zendesk ticket's conversation did not finish loading.");
+                    });
+                    checkPage();
+                }
                 screenshot = await captureWithScreenshotRetry(page!, options.timeout, async (timeout) => {
                     checkPage();
                     if (postIndex >= 0 && (!postedComment || !(await postedComment.isVisible()))) {

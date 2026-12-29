@@ -96,10 +96,10 @@ function instagramPostUrl(data: Map<string, string>): string {
 /** Registry is executable: full-line patterns and builders are colocated. */
 export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule<Item | Item[]>[] }> = {
   reply: { method: 'Agent Workspace', rules: [{
-    syntax: 'Reply on Instagram using the macro in Test Data and submit as Closed',
+    syntax: 'Reply on Instagram using the macro in Test Data, fill the required ticket fields from Test Data, and submit as Closed',
     pattern: submitInstagramReplyStep,
-    parse: (_, data) => {
-      const ticketFields = socialFcrTicketFields.filter(field => data.has(keyOf(field))).map(field => ({ field, value: dataValue(data, field) }));
+    parse: (match, data) => {
+      const ticketFields = socialFcrTicketFields.filter(field => match[1] || data.has(keyOf(field))).map(field => ({ field, value: dataValue(data, field) }));
       return { type: 'submitInstagramFcrReply', macro: dataValue(data, 'Instagram reply macro').split('>').map(part => part.trim()),
         ...(ticketFields.length ? { ticketFields } : {}) };
     },
