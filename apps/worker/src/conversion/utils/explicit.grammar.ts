@@ -330,6 +330,36 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
     }];
   }
 
+  // Plain-English Apply macro "NAME" (e.g., Apply macro "CRU" or Apply macro "Escalate to > CRU")
+  match = step.match(/^apply\s+macro\s+(.+)$/i);
+  if (match?.[1]) {
+    const value = cleanValue(match[1], testData);
+    if (value && !findPlaceholder(value)) {
+      return [{
+        type: "select",
+        locator: { strategy: "label", value: "Apply macro", exact: false },
+        value,
+        description: `Apply the "${value}" macro.`,
+        sourceStep,
+      }];
+    }
+  }
+
+  // Plain-English Select "OPTION" in "FIELD" [dropdown|field]
+  match = step.match(/^(?:select|choose)\s+(.+?)\s+(?:in|from)\s+["“]([^"”]+)["”](?:\s+(?:dropdown|field))?$/i);
+  if (match?.[1] && match[2]) {
+    const value = cleanValue(match[1], testData);
+    if (value && !findPlaceholder(value) && !findPlaceholder(match[2])) {
+      return [{
+        type: "select",
+        locator: { strategy: "label", value: match[2].trim(), exact: false },
+        value,
+        description: `Select "${value}" in the "${match[2].trim()}" dropdown.`,
+        sourceStep,
+      }];
+    }
+  }
+
   // Select the option with value|label X in <selector>   /   Select X from <selector>
   match = step.match(/^(?:select|choose)\s+(?:the\s+)?option\s+(?:with\s+(?:the\s+)?(?:value|label|text)\s+)?(.+?)\s+(?:in|from)\s+(?:the\s+)?(?:dropdown\s+|element\s+)?(.+)$/i)
     ?? step.match(/^(?:select|choose)\s+(.+?)\s+(?:in|from)\s+(?:the\s+)?(?:dropdown\s+|element\s+)?(.+)$/i);
@@ -340,6 +370,27 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
       type: "select", locator: locatorFrom(selector), value,
       description: "Select the explicitly supplied option in the explicitly identified element.", sourceStep,
     }];
+  }
+
+  // Plain-English ticket reply / internal note composer fill:
+  // "Fill public reply with ...", "Fill reply with ...", "Enter ... into public reply"
+  match =
+    step.match(/^(?:fill|enter|type|input)\s+(?:in\s+)?(?:the\s+)?(?:public reply|internal note|reply)(?:\s+(?:box|field|composer|editor))?\s+(?:with|using)\s+(.+)$/i)
+    ?? step.match(/^(?:enter|type|input|fill)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?(?:public reply|internal note|reply)(?:\s+(?:box|field|composer|editor))?$/i);
+  if (match?.[1]) {
+    const value = cleanValue(match[1], testData);
+    if (value !== null && !findPlaceholder(value)) {
+      return [{
+        type: "fill",
+        locator: {
+          strategy: "xpath",
+          value: '//*[@data-test-id="omnicomposer-rich-text-ckeditor" or (@role="textbox" and @contenteditable="true")]',
+        },
+        value,
+        description: "Fill the active ticket reply composer with the supplied message.",
+        sourceStep,
+      }];
+    }
   }
 
   // Fill|Enter|Type|Input <selector> with <value>
@@ -406,6 +457,48 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
         sourceStep,
       }];
     }
+  }
+
+  // Plain-English Zendesk Submit button, Submit arrow, and dropdown status/option clicks
+  if (/^click\s+(?:the\s+)?(?:(?:arrow|dropdown)(?:\s+button)?\s+next\s+to\s+submit(?:\s+as\s+[A-Za-z -]+)?|submit(?:\s+ticket)?\s+(?:arrow|options|menu|dropdown))$/i.test(step)) {
+    return [{
+      type: "click",
+      locator: {
+        strategy: "xpath",
+        value: '//button[@data-test-id="submit_button-menu-button" or @data-test-id="ticket-footer-submit-menu-button"] | //button[contains(normalize-space(.), "Submit as")]/following::button[1]',
+      },
+      description: "Open the Zendesk ticket submit status options menu.",
+      sourceStep,
+    }];
+  }
+  if (/^click\s+(?:the\s+)?submit(?:\s+ticket)?\s+button$/i.test(step)) {
+    return [{
+      type: "click",
+      locator: {
+        strategy: "xpath",
+        value: '//button[@data-test-id="submit_button-button" or starts-with(normalize-space(.), "Submit as")]',
+      },
+      description: "Click the Zendesk Submit ticket button.",
+      sourceStep,
+    }];
+  }
+  match = step.match(/^click\s+(?:the\s+)?(?:status|menu option|option)\s+["“]([^"”]+)["”]$/i);
+  if (match?.[1] && !findPlaceholder(match[1])) {
+    const label = match[1].trim();
+    const escaped = !label.includes('"')
+      ? `"${label}"`
+      : !label.includes("'")
+        ? `'${label}'`
+        : `concat(${label.split('"').map((p) => `"${p}"`).join(', \'"\', ')})`;
+    return [{
+      type: "click",
+      locator: {
+        strategy: "xpath",
+        value: `//*[(@role="menuitem" or @role="option" or (self::li and ancestor::*[@role="menu" or @role="listbox" or @data-garden-id="dropdowns.menu" or @data-garden-id="dropdowns.legacy.menu"])) and normalize-space(.)=${escaped}]`,
+      },
+      description: `Click the "${label}" option in the open menu.`,
+      sourceStep,
+    }];
   }
 
   // Click|Tap [on] <selector>

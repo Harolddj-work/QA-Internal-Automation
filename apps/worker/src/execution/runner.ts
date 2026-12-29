@@ -449,7 +449,11 @@ export async function executeAttempt(
         throw new Error("Multiple pages are not supported by v4 browser adapter."); assertApprovedUrl(page.url(), origins); };
     const openBrowserPage = async (storageState?: RunnerOptions["storageState"]) => {
         if (!browser) throw new Error("Chromium is required for this case.");
-        const nextContext = await browser.newContext({ serviceWorkers: "block", ...(storageState ? { storageState } : {}) });
+        const nextContext = await browser.newContext({
+            serviceWorkers: "block",
+            viewport: options.headless ? { width: 1920, height: 1080 } : null,
+            ...(storageState ? { storageState } : {}),
+        });
         await nextContext.route("**/*", async (route) => {
             const request = route.request();
             let isMainFrame = true;
@@ -1248,11 +1252,16 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     const submittedRequests = new Map<InstructionCase, TicketSubmission>();
     let browser: Browser | undefined;
     let launchFailed = false;
-    const ensureBrowser = async (): Promise<Browser | undefined> => {
-        if (browser && !browser.isConnected()) {
+    const recycleBrowser = async (): Promise<void> => {
+        if (browser) {
             await browser.close().catch(() => { });
             browser = undefined;
-            launchFailed = false;
+        }
+        launchFailed = false;
+    };
+    const ensureBrowser = async (): Promise<Browser | undefined> => {
+        if (browser && !browser.isConnected()) {
+            await recycleBrowser();
         }
         if (!browser && !launchFailed) {
             try {
@@ -1271,6 +1280,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 } else {
                     browser = await chromium.launch({
                         headless: options.headless,
+                        args: options.headless
+                            ? ["--disable-dev-shm-usage", "--window-size=1920,1080"]
+                            : ["--disable-dev-shm-usage", "--start-maximized"],
                         timeout: Math.max(options.timeout, 15000)
                     });
                 }
@@ -1487,6 +1499,13 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         intentCache: caseIntentCache,
                     });
                     attempts.push(result);
+                    const hitBrowserCrash =
+                        /browser(?:\/page)? closed or crashed|browser page closed or crashed|target page, context or browser has been closed/i.test(
+                            [result.failureReason ?? "", ...(result.errors ?? [])].join(" "),
+                        );
+                    if (hitBrowserCrash && requiresBrowser) {
+                        await recycleBrowser();
+                    }
                     if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {
                         break;
                     }

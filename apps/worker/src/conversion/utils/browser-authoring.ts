@@ -248,7 +248,13 @@ export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
       return path.map(label => `Click ${JSON.stringify(label)}`);
     }
     const target = clean.match(/^(?:click|tap|expand) (?:the )?(.+)$/i)?.[1];
-    if (target && controls.test(target) && !/\b(?:button|link|tab|dropdown|menu|checkbox|icon)\b/i.test(target) && !/^(?:on |and |after )/i.test(target) && !/\b(?:and|then|if|when|until)\b/i.test(target)) {
+    if (
+      target
+      && controls.test(target)
+      && !/\b(?:button|link|tab|dropdown|menu|checkbox|icon|arrow|options)\b/i.test(target)
+      && !/^(?:on |and |after )/i.test(target)
+      && !/\b(?:and|then|if|when|until)\b/i.test(target)
+    ) {
       changedSteps = true;
       return [`Click ${JSON.stringify(target)}`];
     }

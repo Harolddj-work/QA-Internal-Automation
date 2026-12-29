@@ -66,3 +66,71 @@ test('exact and contains semantics, preserved case and whitespace',()=>{
  assert.deepEqual(result.assertions.map(a=>a.match),['exact','contains','exact','contains',undefined]);
  assert.equal(result.assertions[4]?.expected,' AbC ');
 });
+test('human-friendly public reply and internal note fill syntax',()=>{
+ const input={
+   testData:'URL: https://example.zendesk.com/agent/tickets/402\nReply Message: Thank you for contacting Bank Islam.',
+   testSteps:[
+     '1. Navigate to the URL in Test Data',
+     '2. Click button "Internal note"',
+     '3. Click "Public reply"',
+     '4. Fill public reply with "Thank you for contacting Bank Islam."',
+     '5. Fill reply with Reply Message from Test Data',
+     '6. Enter "Escalating to CRU" into internal note',
+     '7. Click button "Submit as New"',
+     '8. Click the submit arrow',
+     '9. Click arrow next to Submit as New',
+     '10. Click status "Pending"',
+     '11. Click option "On-hold"',
+     '12. Click the submit button',
+     '13. Select "Credit Card" in "Product*"',
+     '14. Select "Medium" in "Priority*" dropdown',
+     '15. Apply macro "Escalate to > CRU"',
+   ].join('\n'),
+   expectedOutput:'The text "Public reply" is displayed',
+ };
+ const {result,status}=check(input);
+ assert.equal(status,'READY',result.clarificationQuestions.join('\n'));
+ assert.equal(result.actions[3]?.type,'fill');
+ assert.equal(result.actions[3]?.value,'Thank you for contacting Bank Islam.');
+ assert.equal(result.actions[4]?.type,'fill');
+ assert.equal(result.actions[4]?.value,'Thank you for contacting Bank Islam.');
+ assert.equal(result.actions[5]?.type,'fill');
+ assert.equal(result.actions[5]?.value,'Escalating to CRU');
+ assert.equal(result.actions[6]?.type,'click');
+ assert.equal(result.actions[7]?.type,'click');
+ assert.equal(result.actions[8]?.type,'click');
+ assert.equal(result.actions[9]?.type,'click');
+ assert.equal(result.actions[10]?.type,'click');
+ assert.equal(result.actions[11]?.type,'click');
+ assert.equal(result.actions[12]?.type,'select');
+ assert.equal(result.actions[12]?.value,'Credit Card');
+ assert.equal(result.actions[13]?.type,'select');
+ assert.equal(result.actions[13]?.value,'Medium');
+ assert.equal(result.actions[14]?.type,'select');
+ assert.equal(result.actions[14]?.value,'Escalate to > CRU');
+});
+
+test('browser authoring does not rewrite Click the submit arrow into a literal text click', async () => {
+ const { resolveBrowserAuthoring } = await import('../utils/browser-authoring.ts');
+ const authored = resolveBrowserAuthoring({
+   channel: 'Web',
+   testData: 'URL: https://bankislamsupport1796967976.zendesk.com/agent/tickets/482',
+   testSteps: [
+     '1. Navigate to the URL in Test Data',
+     '2. Select "Credit Card" in "Product*"',
+     '3. Click the submit arrow',
+     '4. Click status "Open"',
+   ].join('\n'),
+   expectedOutput: 'The text "Credit Card" is displayed',
+ });
+ const { result, status } = check({
+   testData: 'URL: https://bankislamsupport1796967976.zendesk.com/agent/tickets/482',
+   testSteps: authored.testSteps,
+   expectedOutput: authored.expectedOutput,
+ });
+ assert.equal(status, 'READY', result.clarificationQuestions.join('\n'));
+ const submitArrow = result.actions[2] as { type?: string; locator?: { strategy?: string; value?: string } } | undefined;
+ assert.equal(submitArrow?.type, 'click');
+ assert.equal(submitArrow?.locator?.strategy, 'xpath');
+ assert.ok(submitArrow?.locator?.value?.includes('submit_button-menu-button'));
+});

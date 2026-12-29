@@ -83,6 +83,31 @@ function fillValue(raw: string, data: Map<string, string>): string {
   return ref ? dataValue(data, ref[1]!) : literal(raw);
 }
 type Rule = { syntax: string; pattern: RegExp; parse: (m: RegExpMatchArray, data: Map<string, string>) => Item };
+const REPLY_COMPOSER_LOCATOR: Locator = {
+  strategy: 'xpath',
+  value: '//*[@data-test-id="omnicomposer-rich-text-ckeditor" or (@role="textbox" and @contenteditable="true")]',
+};
+const SUBMIT_ARROW_LOCATOR: Locator = {
+  strategy: 'xpath',
+  value: '//button[@data-test-id="submit_button-menu-button" or @data-test-id="ticket-footer-submit-menu-button"] | //button[contains(normalize-space(.), "Submit as")]/following::button[1]',
+};
+const SUBMIT_BUTTON_LOCATOR: Locator = {
+  strategy: 'xpath',
+  value: '//button[@data-test-id="submit_button-button" or starts-with(normalize-space(.), "Submit as")]',
+};
+function xpathString(value: string): string {
+  if (!value.includes('"')) return `"${value}"`;
+  if (!value.includes("'")) return `'${value}'`;
+  return `concat(${value.split('"').map(part => `"${part}"`).join(', \'"\', ')})`;
+}
+function menuOptionLocator(rawName: string): Locator {
+  const name = literal(rawName);
+  if (!name.trim()) fail('Provide a nonempty option name.');
+  return {
+    strategy: 'xpath',
+    value: `//*[(@role="menuitem" or @role="option" or (self::li and ancestor::*[@role="menu" or @role="listbox" or @data-garden-id="dropdowns.menu" or @data-garden-id="dropdowns.legacy.menu"])) and normalize-space(.)=${xpathString(name)}]`,
+  };
+}
 const locAction = (type: string, locator: Locator, extra: Item = {}): Item => ({ type, locator, ...extra });
 /** Registry is executable: full-line patterns and builders are colocated. */
 export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule[] }> = {
@@ -103,6 +128,9 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   },
   click: {
     method: 'locator.click', rules: [
+      { syntax: 'Click the submit arrow', pattern: /^Click (?:the )?(?:(?:arrow|dropdown)(?: button)? next to Submit(?: as [A-Za-z -]+)?|submit(?: ticket)? (?:arrow|options|menu|dropdown))$/i, parse: () => locAction('click', SUBMIT_ARROW_LOCATOR) },
+      { syntax: 'Click the submit button', pattern: /^Click (?:the )?submit(?: ticket)? button$/i, parse: () => locAction('click', SUBMIT_BUTTON_LOCATOR) },
+      { syntax: 'Click status "NAME" / Click option "NAME"', pattern: new RegExp(`^Click (?:the )?(?:status|menu option|option) (${quoted})$`, 'i'), parse: m => locAction('click', menuOptionLocator(m[1]!)) },
       { syntax: 'Click the Nth dropdown menu', pattern: /^Click (?:the )?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) dropdown(?: menu)?$/i, parse: m => locAction('click', { strategy: 'xpath', value: `(//*[@role="combobox"])[${ORDINAL_INDEX[m[1]!.toLowerCase()] ?? 1}]` }) },
       { syntax: 'Click button "NAME"', pattern: new RegExp(`^Click (button|link|tab) (${quoted})$`, 'i'), parse: m => locAction('click', role(m[1]!, m[2]!)) },
       { syntax: 'Click "TEXT"', pattern: new RegExp(`^Click (${quoted})$`, 'i'), parse: m => locAction('click', named('text', m[1]!)) },
@@ -111,18 +139,26 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   },
   fill: {
     method: 'locator.fill', rules: [
-      { syntax: 'Fill "LABEL" field with "VALUE"', pattern: new RegExp(`^Fill (${quoted}) field with (${quoted})$`, 'i'), parse: m => locAction('fill', { strategy: 'label', value: literal(m[1]!), exact: false }, { value: literal(m[2]!) }) },
+      { syntax: 'Fill public reply with "VALUE" / KEY from Test Data', pattern: /^Fill (?:in )?(?:the )?(?:public reply|internal note|reply)(?: box| field| composer| editor)? with (.+)$/i, parse: (m, d) => locAction('fill', REPLY_COMPOSER_LOCATOR, { value: fillValue(m[1]!, d) }) },
+      { syntax: 'Fill "LABEL" field with "VALUE" / KEY from Test Data', pattern: new RegExp(`^Fill (${quoted}) field with (.+)$`, 'i'), parse: (m, d) => locAction('fill', { strategy: 'label', value: literal(m[1]!), exact: false }, { value: fillValue(m[2]!, d) }) },
       { syntax: 'Fill SELECTOR with "VALUE" / KEY from Test Data', pattern: /^Fill (.+?) with (.+)$/i, parse: (m, d) => locAction('fill', css(m[1]!), { value: fillValue(m[2]!, d) }) },
     ]
   },
   enter: {
     method: 'locator.fill', rules: [
+      { syntax: 'Enter "VALUE" into public reply', pattern: /^Enter (.+?) (?:in|into) (?:the )?(?:public reply|internal note|reply)(?: box| field| composer| editor)?$/i, parse: (m, d) => locAction('fill', REPLY_COMPOSER_LOCATOR, { value: fillValue(m[1]!, d) }) },
       { syntax: 'Enter "VALUE" into "LABEL" field', pattern: new RegExp(`^Enter (${quoted}) into (${quoted}) field$`, 'i'), parse: m => locAction('fill', named('label', m[2]!), { value: literal(m[1]!) }) },
     ]
   },
   select: {
     method: 'locator.selectOption(value)', rules: [
       { syntax: 'Select the option with value VALUE in SELECTOR', pattern: new RegExp(`^Select the option with value (${quoted}|[A-Za-z0-9_-]+) in (.+)$`, 'i'), parse: m => { const value = m[1]!.startsWith('"') ? literal(m[1]!) : m[1]!; if (placeholder.test(value)) fail('Provide the actual option value.'); return locAction('select', css(m[2]!), { value }); } },
+      { syntax: 'Select "OPTION" in "FIELD"', pattern: new RegExp(`^Select (.+?) (?:in|from) (${quoted})(?: dropdown| field)?$`, 'i'), parse: (m, d) => locAction('select', { strategy: 'label', value: literal(m[2]!), exact: false }, { value: fillValue(m[1]!, d) }) },
+    ]
+  },
+  apply: {
+    method: 'applyZendeskMacro', rules: [
+      { syntax: 'Apply macro "NAME"', pattern: /^Apply macro (.+)$/i, parse: (m, d) => locAction('select', { strategy: 'label', value: 'Apply macro', exact: false }, { value: fillValue(m[1]!, d) }) },
     ]
   },
   check: { method: 'locator.check', rules: [{ syntax: 'Check SELECTOR', pattern: /^Check (.+)$/i, parse: m => locAction('check', css(m[1]!)) }] },
