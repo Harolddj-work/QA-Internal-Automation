@@ -179,16 +179,20 @@ export async function prepareLibraryCases(
     }
     if (/\b(?:after|wait)\s+(?:for\s+)?\d+\s+(?:(?:business|calendar)\s+)?(?:hours?|days?)\b/i.test(steps)
       || /\bafter (?:the )?\d+[- ]hours?\b/i.test(steps)) {
-      results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
-        "This case depends on elapsed hours or days. Use a sandbox ticket that has already reached the required age and put its URL and the event or status to check in the case.",
-      ] });
+      results.set(id, {
+        id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
+          "This case depends on elapsed hours or days. Use a sandbox ticket that has already reached the required age and put its URL and the event or status to check in the case.",
+        ]
+      });
       return [];
     }
     if (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
       || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`)) {
-      results.set(id, { id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
-        "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
-      ] });
+      results.set(id, {
+        id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
+          "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
+        ]
+      });
       return [];
     }
     const authoring = resolveBrowserAuthoring({ channel: content.channel, testData, testSteps: steps, expectedOutput: expected });
@@ -315,7 +319,7 @@ export async function prepareLibraryCases(
               && (aiModule?.shouldInvokeAiAnalysis
                 ? aiModule.shouldInvokeAiAnalysis(deterministic, content)
                 : deterministic.readiness === "needs_human_input"
-                  || deterministic.readiness === "auto_ready_with_warnings");
+                || deterministic.readiness === "auto_ready_with_warnings");
             if (!shouldInvokeAi || !aiModule?.analyzeConversationCaseWithAi) {
               return {
                 ...deterministic,

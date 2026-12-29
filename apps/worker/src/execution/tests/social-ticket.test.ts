@@ -19,19 +19,21 @@ const options = {
 };
 
 async function plan() {
-    const { instructions } = await convertPipelineData({ cases: [{
-        testCaseId: "FBM-01", sourceSheet: "Facebook", sourceRow: 2,
-        testScenario: "Create a ticket", preCondition: "Fresh conversation",
-        channel: "Browser", classification: "READY_FOR_PLANNING",
-        testData: [
-            "URL: " + thread,
-            "Platform: Facebook Messenger",
-            "Message text: Hello, reference FBM01{{QA_RUN_ID}}.",
-            "Zendesk search: " + origin + "/api/v2/search.json?query=type%3Aticket%20comment%3A%22FBM01{{QA_RUN_ID}}%22",
-        ].join("\n"),
-        testSteps: "1. Navigate to the URL in Test Data\n2. Zendesk social: Send Messenger message",
-        expectedOutput: "Zendesk social check: New ticket = 1\nZendesk social check: Channel = Facebook Messenger",
-    }] }, undefined, undefined, undefined, { deterministicOnly: true });
+    const { instructions } = await convertPipelineData({
+        cases: [{
+            testCaseId: "FBM-01", sourceSheet: "Facebook", sourceRow: 2,
+            testScenario: "Create a ticket", preCondition: "Fresh conversation",
+            channel: "Browser", classification: "READY_FOR_PLANNING",
+            testData: [
+                "URL: " + thread,
+                "Platform: Facebook Messenger",
+                "Message text: Hello, reference FBM01{{QA_RUN_ID}}.",
+                "Zendesk search: " + origin + "/api/v2/search.json?query=type%3Aticket%20comment%3A%22FBM01{{QA_RUN_ID}}%22",
+            ].join("\n"),
+            testSteps: "1. Navigate to the URL in Test Data\n2. Zendesk social: Send Messenger message",
+            expectedOutput: "Zendesk social check: New ticket = 1\nZendesk social check: Channel = Facebook Messenger",
+        }]
+    }, undefined, undefined, undefined, { deterministicOnly: true });
     const instruction = instructions[0]!;
     assert.equal(instruction.status, "READY");
     assert.equal(preflight(instruction, options), null);
@@ -54,7 +56,7 @@ test("a Messenger case correlates the exact message and checks the ticket before
             fill: (text: string) => assert.equal(text, "Hello, reference FBM01QA-123ABC."),
             press: () => { sends++; },
         }),
-        getByText: () => ({ filter: () => ({ and: () => ({ waitFor: () => {} }) }) }),
+        getByText: () => ({ filter: () => ({ and: () => ({ waitFor: () => { } }) }) }),
         request: {
             get: async (url: string) => {
                 const target = new URL(url);
@@ -62,9 +64,9 @@ test("a Messenger case correlates the exact message and checks the ticket before
                 const id = Number(target.pathname.match(/tickets\/(\d+)/)?.[1]);
                 const body = target.pathname.endsWith("me.json") ? { user: { role: "agent" } }
                     : target.pathname.endsWith("search.json") ? { count: sends ? count : 0, results: sends ? candidates.map(id => ({ id })) : [] }
-                    : target.pathname.endsWith("comments.json") ? { comments: [{ author_id: 19, body: id === 13 || exactDuplicate ? action.message : "Other message" }] }
-                    : { ticket: { id, requester_id: 19, via: { channel: "sunshine_conversations_facebook_messenger" } } };
-                return { ok: () => true, status: () => 200, json: () => body, dispose: () => {} };
+                        : target.pathname.endsWith("comments.json") ? { comments: [{ author_id: 19, body: id === 13 || exactDuplicate ? action.message : "Other message" }] }
+                            : { ticket: { id, requester_id: 19, via: { channel: "sunshine_conversations_facebook_messenger" } } };
+                return { ok: () => true, status: () => 200, json: () => body, dispose: () => { } };
             },
         },
     } as unknown as Page;
@@ -73,9 +75,11 @@ test("a Messenger case correlates the exact message and checks the ticket before
     assert.ok(result.outcomes.every(o => o.passed));
     await assert.rejects(runSocialTicket(page, action, checks, options), /already exists/);
     assert.equal(sends, 1);
-    const lookup = () => runSocialTicket(page, { ...action, operation: "Find social ticket", data: {
-        ...action.data, url: origin + "/api/v2/users/me.json",
-    } }, checks, options);
+    const lookup = () => runSocialTicket(page, {
+        ...action, operation: "Find social ticket", data: {
+            ...action.data, url: origin + "/api/v2/users/me.json",
+        }
+    }, checks, options);
     count = 2;
     await assert.rejects(lookup(), /reported 2 results.*returned 1/);
     candidates = [14, 13];
@@ -141,14 +145,16 @@ test("Shared Facebook setup generates Messenger messages and post comments witho
     assert.deepEqual(plans.map(plan => plan?.data.get("message text")), [
         "test FBPOST{{QA_RUN_ID}}", "test FBMSG{{QA_RUN_ID}}", "test FBMSG3{{QA_RUN_ID}}",
     ]);
-    const { instructions } = await convertPipelineData({ cases: cases.map((item, index) => {
-        const effective = applySocialSetup(updates.get(item.id)!);
-        return {
-            sourceSheet: "Facebook", sourceRow: index + 2, testCaseId: item.case_key, channel: item.content.channel,
-            classification: "READY_FOR_PLANNING" as const, testSteps: item.content.steps, expectedOutput: item.content.expected,
-            testData: effective.testData,
-        };
-    }) }, undefined, undefined, undefined, { deterministicOnly: true });
+    const { instructions } = await convertPipelineData({
+        cases: cases.map((item, index) => {
+            const effective = applySocialSetup(updates.get(item.id)!);
+            return {
+                sourceSheet: "Facebook", sourceRow: index + 2, testCaseId: item.case_key, channel: item.content.channel,
+                classification: "READY_FOR_PLANNING" as const, testSteps: item.content.steps, expectedOutput: item.content.expected,
+                testData: effective.testData,
+            };
+        })
+    }, undefined, undefined, undefined, { deterministicOnly: true });
     const action = substituteRuntimeTokensInCase(instructions[1]!, { runId: "QA-123ABC" }).actions[1]!;
     assert.equal(action.type, "socialTicket");
     assert.equal(action.message, "test FBMSGQA-123ABC");
@@ -181,11 +187,13 @@ test("requester checks need no manual ID and preserve an existing explicit ID", 
 
 test("a Facebook comment requires a permalink and refuses to post on a different destination", async t => {
     const url = "https://www.facebook.com/123/posts/pfbid123";
-    const { instructions } = await convertPipelineData({ cases: [{
-        testCaseId: "FB-01", sourceSheet: "Facebook", sourceRow: 2, channel: "Facebook Post",
-        classification: "READY_FOR_PLANNING", testSteps: "1. Customer leaves a comment on the Facebook page post.",
-        expectedOutput: "A new Zendesk ticket is created.", testData: "URL: " + url + "\nZendesk URL: test-account",
-    }] }, undefined, undefined, undefined, { deterministicOnly: true });
+    const { instructions } = await convertPipelineData({
+        cases: [{
+            testCaseId: "FB-01", sourceSheet: "Facebook", sourceRow: 2, channel: "Facebook Post",
+            classification: "READY_FOR_PLANNING", testSteps: "1. Customer leaves a comment on the Facebook page post.",
+            expectedOutput: "A new Zendesk ticket is created.", testData: "URL: " + url + "\nZendesk URL: test-account",
+        }]
+    }, undefined, undefined, undefined, { deterministicOnly: true });
     const item = substituteRuntimeTokensInCase(instructions[0]!, { runId: "QA-123ABC" });
     const action = item.actions[1]!;
     assert.equal(action.type, "socialTicket");
@@ -200,7 +208,8 @@ test("a Facebook comment requires a permalink and refuses to post on a different
     const opened: string[] = [];
     await page.route("**/*", route => {
         opened.push(route.request().url());
-        return route.fulfill({ contentType: "text/html", body: `
+        return route.fulfill({
+            contentType: "text/html", body: `
             <a href="/123/posts/other">Other post</a>
             <div role="textbox" aria-label="Write a comment" contenteditable="true"></div>` });
     });
@@ -229,7 +238,8 @@ test("a Facebook permalink uses the open post composer and waits for the overlay
         const overlay = `<div style="position:fixed;inset:0;background:#ffffffcc">
             <button onclick="this.parentElement.remove()">Close</button>
         </div>`;
-        await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: `
+        await page.route("**/*", route => route.fulfill({
+            contentType: "text/html", body: `
             <aside><a href="/profile.php?id=999">Other account</a></aside>
             <div role="dialog">
                 <h2>Test Page's Post</h2>
@@ -240,7 +250,8 @@ test("a Facebook permalink uses the open post composer and waits for the overlay
                     onkeydown="if(event.key==='Enter'){event.preventDefault();document.querySelector('output').textContent=this.innerText;this.textContent=''}"></div>
                 <output></output>
             </div>
-            ${overlay}` }));
+            ${overlay}`
+        }));
         await page.goto(url);
         const checks = item.assertions.filter(c => c.type === "socialCheck");
         checks[1]!.expected = "Facebook Post";
@@ -250,7 +261,8 @@ test("a Facebook permalink uses the open post composer and waits for the overlay
         let profileVisits = 0;
         await page.context().route("**/me", route => {
             profileVisits++;
-            return route.fulfill({ contentType: "text/html", body: `
+            return route.fulfill({
+                contentType: "text/html", body: `
                 <h1>Facebook</h1>
                 <h1 hidden>${profileName}</h1>
                 <div style="position:fixed;inset:0;background:#ffffffcc">
@@ -261,19 +273,21 @@ test("a Facebook permalink uses the open post composer and waits for the overlay
         assert.equal(await page.locator("output").textContent(), "");
         assert.equal(await page.getByRole("button", { name: "Close" }).count(), 1);
         await page.reload();
-        Object.defineProperty(page, "request", { value: {
-            get: async (path: string) => {
-                const published = await page.locator("output").textContent();
-                const body = path.endsWith("me.json") ? { user: { role: "agent" } }
-                    : path.endsWith("/users/19.json") ? { user: { id: 19, role: "end-user", name: requesterName } }
-                    : path.endsWith("/users/20.json") ? { user: { id: 20, role: "agent" } }
-                    : path.includes("search.json") ? { count: 0, results: [] }
-                    : path.includes("tickets.json") ? { tickets: [{ id: 20, description: published }] }
-                    : path.endsWith("comments.json") ? { comments: [{ author_id: 19, body: published, via: { channel: "facebook" } }] }
-                    : { ticket: { id: 20, requester_id: 19, via: { channel: "facebook" } } };
-                return { ok: () => true, status: () => 200, json: () => body, dispose: () => {} };
-            },
-        } });
+        Object.defineProperty(page, "request", {
+            value: {
+                get: async (path: string) => {
+                    const published = await page.locator("output").textContent();
+                    const body = path.endsWith("me.json") ? { user: { role: "agent" } }
+                        : path.endsWith("/users/19.json") ? { user: { id: 19, role: "end-user", name: requesterName } }
+                            : path.endsWith("/users/20.json") ? { user: { id: 20, role: "agent" } }
+                                : path.includes("search.json") ? { count: 0, results: [] }
+                                    : path.includes("tickets.json") ? { tickets: [{ id: 20, description: published }] }
+                                        : path.endsWith("comments.json") ? { comments: [{ author_id: 19, body: published, via: { channel: "facebook" } }] }
+                                            : { ticket: { id: 20, requester_id: 19, via: { channel: "facebook" } } };
+                    return { ok: () => true, status: () => 200, json: () => body, dispose: () => { } };
+                },
+            }
+        });
         action.data["requester id"] = "20";
         await assert.rejects(runSocialTicket(page, action, checks, postOptions), /active test customer/);
         assert.equal(await page.locator("output").textContent(), "");
@@ -294,9 +308,11 @@ test("a Facebook permalink uses the open post composer and waits for the overlay
             aside.insertAdjacentHTML("beforeend", '<a href="/profile.php?id=123">Test Customer</a>');
         });
         const visitsBeforeLookup = profileVisits;
-        const lookup = await runSocialTicket(page, { ...action, operation: "Find social ticket", data: {
-            ...action.data, "ticket id": "20", url: origin + "/api/v2/users/me.json",
-        } }, checks, postOptions);
+        const lookup = await runSocialTicket(page, {
+            ...action, operation: "Find social ticket", data: {
+                ...action.data, "ticket id": "20", url: origin + "/api/v2/users/me.json",
+            }
+        }, checks, postOptions);
         assert.equal(lookup.outcomes.find(outcome => outcome.detail.includes("Requester"))?.passed, false);
         assert.equal(profileVisits, visitsBeforeLookup);
     } finally {
@@ -319,7 +335,8 @@ test("Facebook post comments retry dismissing late, pre-hydration, and dialog-wr
     const postOptions = { ...options, origins: new Set([origin, new URL(url).origin]), timeout: 8000 };
     const checks = item.assertions.filter(c => c.type === "socialCheck");
     checks[1]!.expected = "Facebook Post";
-    await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: `
+    await page.route("**/*", route => route.fulfill({
+        contentType: "text/html", body: `
         <header role="banner">
             <button id="header-close" aria-label="Close" style="position:fixed;left:16px;top:8px;width:40px;height:40px"
                 onclick="window.__wrongClose=(window.__wrongClose||0)+1"></button>
@@ -363,16 +380,18 @@ test("Facebook post comments retry dismissing late, pre-hydration, and dialog-wr
             }, 250);
         </script>` }));
     await page.goto(url);
-    Object.defineProperty(page, "request", { value: {
-        get: async (path: string) => {
-            const published = await page.locator("output").textContent();
-            const body = path.endsWith("me.json") ? { user: { role: "agent" } }
-                : path.includes("search.json") ? { count: published ? 1 : 0, results: published ? [{ id: 21 }] : [] }
-                : path.endsWith("comments.json") ? { comments: [{ author_id: 19, body: published, via: { channel: "facebook" } }] }
-                : { ticket: { id: 21, requester_id: 19, via: { channel: "facebook" } } };
-            return { ok: () => true, status: () => 200, json: () => body, dispose: () => {} };
-        },
-    } });
+    Object.defineProperty(page, "request", {
+        value: {
+            get: async (path: string) => {
+                const published = await page.locator("output").textContent();
+                const body = path.endsWith("me.json") ? { user: { role: "agent" } }
+                    : path.includes("search.json") ? { count: published ? 1 : 0, results: published ? [{ id: 21 }] : [] }
+                        : path.endsWith("comments.json") ? { comments: [{ author_id: 19, body: published, via: { channel: "facebook" } }] }
+                            : { ticket: { id: 21, requester_id: 19, via: { channel: "facebook" } } };
+                return { ok: () => true, status: () => 200, json: () => body, dispose: () => { } };
+            },
+        }
+    });
     const result = await runSocialTicket(page, action, checks, postOptions);
     assert.equal(result.id, 21);
     assert.ok(result.outcomes.every(o => o.passed));
@@ -395,7 +414,8 @@ test("continuous 1s overlay monitor clears an overlay that pops up during commen
     const postOptions = { ...options, origins: new Set([origin, new URL(url).origin]), timeout: 8000 };
     const checks = item.assertions.filter(c => c.type === "socialCheck");
     checks[1]!.expected = "Facebook Post";
-    await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: `
+    await page.route("**/*", route => route.fulfill({
+        contentType: "text/html", body: `
         <div id="post-dialog" role="dialog" style="margin:60px auto;width:500px">
             <h2>BIMB Test 2's Post</h2>
             <button onclick="window.__wrongClose=(window.__wrongClose||0)+1;this.parentElement.remove()">Close</button>
@@ -417,16 +437,18 @@ test("continuous 1s overlay monitor clears an overlay that pops up during commen
             <output></output>
         </div>` }));
     await page.goto(url);
-    Object.defineProperty(page, "request", { value: {
-        get: async (path: string) => {
-            const published = await page.locator("output").textContent();
-            const body = path.endsWith("me.json") ? { user: { role: "agent" } }
-                : path.includes("search.json") ? { count: published ? 1 : 0, results: published ? [{ id: 22 }] : [] }
-                : path.endsWith("comments.json") ? { comments: [{ author_id: 19, body: published, via: { channel: "facebook" } }] }
-                : { ticket: { id: 22, requester_id: 19, via: { channel: "facebook" } } };
-            return { ok: () => true, status: () => 200, json: () => body, dispose: () => {} };
-        },
-    } });
+    Object.defineProperty(page, "request", {
+        value: {
+            get: async (path: string) => {
+                const published = await page.locator("output").textContent();
+                const body = path.endsWith("me.json") ? { user: { role: "agent" } }
+                    : path.includes("search.json") ? { count: published ? 1 : 0, results: published ? [{ id: 22 }] : [] }
+                        : path.endsWith("comments.json") ? { comments: [{ author_id: 19, body: published, via: { channel: "facebook" } }] }
+                            : { ticket: { id: 22, requester_id: 19, via: { channel: "facebook" } } };
+                return { ok: () => true, status: () => 200, json: () => body, dispose: () => { } };
+            },
+        }
+    });
     const result = await runSocialTicket(page, action, checks, postOptions);
     assert.equal(result.id, 22);
     assert.ok(result.outcomes.every(o => o.passed));
@@ -452,7 +474,8 @@ test("Messenger waits for a transient sign-in screen and rejects a different thr
                     assert.equal(route.request().url(), direct);
                     const id = wrongThread ? "999" : "123";
                     const prompt = confirmation ? '<button onclick="openThread()">Continue as Test Customer</button>' : "";
-                    return route.fulfill({ contentType: "text/html", body: `
+                    return route.fulfill({
+                        contentType: "text/html", body: `
                         <input type="password">
                         ${prompt}
                         ${multiple ? '<button onclick="openThread()">Continue as Other Account</button>' : ""}
@@ -466,12 +489,14 @@ test("Messenger waits for a transient sign-in screen and rejects a different thr
                         </script>` });
                 });
                 context.on("page", page => {
-                    Object.defineProperty(page, "request", { value: {
-                        get: async () => {
-                            requests++;
-                            return { ok: () => false, status: () => 403, dispose: () => {} };
-                        },
-                    } });
+                    Object.defineProperty(page, "request", {
+                        value: {
+                            get: async () => {
+                                requests++;
+                                return { ok: () => false, status: () => 403, dispose: () => { } };
+                            },
+                        }
+                    });
                 });
                 return context;
             },
