@@ -5,6 +5,7 @@ import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
 import { instagramCommentActions, instagramCommentStep, instagramPostNavigation, linkedInstagramCommentStep } from "./instagram-comment.ts";
 import { openZendeskEventsStep, scrollZendeskEventStep, zendeskChannelExpectation, zendeskEventExpectation, zendeskEventField, zendeskTicketChannel } from "./zendesk-events.ts";
 import { socialFcrTicketFields, submitInstagramReplyStep, verifyInstagramReplyStep, verifyInstagramClosedStep } from "./social-fcr.ts";
+import { applyZendeskMacroFromDataStep, applyZendeskMacroLiteralStep, splitZendeskMacroPath, submitZendeskTicketStep } from "./zendesk-ticket-actions.ts";
 
 /**
  * Explicit-source grammar (deterministic, no AI).
@@ -236,6 +237,36 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   }
   if (openZendeskEventsStep.test(step)) {
     return [{ type: "openZendeskTicketEvents", description: "Open the Events view on the Zendesk ticket.", sourceStep }];
+  }
+  const applyMacroLiteral = step.match(applyZendeskMacroLiteralStep);
+  if (applyMacroLiteral) {
+    try {
+      const raw = JSON.parse(applyMacroLiteral[1]!) as string;
+      const macro = splitZendeskMacroPath(raw);
+      return macro.length && macro.every(part => !findPlaceholder(part))
+        ? [{ type: "applyZendeskMacro", macro, description: `Apply Zendesk macro ${macro.join(" > ")}.`, sourceStep }]
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  if (applyZendeskMacroFromDataStep.test(step)) {
+    const raw = testDataValue(testData, /^(?:escalation\s+|zendesk\s+)?macro$/i);
+    const macro = raw ? splitZendeskMacroPath(raw) : [];
+    return macro.length && macro.every(part => !findPlaceholder(part))
+      ? [{ type: "applyZendeskMacro", macro, description: `Apply Zendesk macro ${macro.join(" > ")}.`, sourceStep }]
+      : null;
+  }
+  const submitTicket = step.match(submitZendeskTicketStep);
+  if (submitTicket) {
+    try {
+      const status = (JSON.parse(submitTicket[1]!) as string).trim();
+      return status && !findPlaceholder(status)
+        ? [{ type: "submitZendeskTicket", status, description: `Submit the Zendesk ticket as ${status}.`, sourceStep }]
+        : null;
+    } catch {
+      return null;
+    }
   }
   const scrollEvent = step.match(scrollZendeskEventStep);
   if (scrollEvent) {

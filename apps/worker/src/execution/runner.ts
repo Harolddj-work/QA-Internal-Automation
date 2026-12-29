@@ -16,6 +16,7 @@ import type { InstructionCaseSchema } from "../conversion/schemas/instruction.sc
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
+import { ZendeskTicketActionError } from "./zendesk-ticket-actions.ts";
 import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
 import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, waitForClosedZendeskConversation, type InstagramFcrReply } from "./social-fcr.ts";
 import { zendeskChannelExpectation, zendeskEventExpectation } from "../conversion/utils/zendesk-events.ts";
@@ -326,6 +327,7 @@ export function errorKind(error: unknown): string {
         || error instanceof InstagramCommentUnconfirmedError
         || error instanceof SocialFcrError
         || error instanceof ZendeskDmViewError
+        || error instanceof ZendeskTicketActionError
     ) {
         return error.message;
     }
@@ -1590,7 +1592,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     if (isPost) {
                         if (firstNavAction?.type === "navigate" && !caseContent?.conversation && !loginGroup
                             && item.actions[1] === instagramCheck
-                            && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll" || action.type === "submitInstagramFcrReply")) {
+                            && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll" || action.type === "applyZendeskMacro" || action.type === "submitZendeskTicket" || action.type === "submitInstagramFcrReply")) {
                             const key = JSON.stringify([sourceKey(sendCase), new URL(firstNavAction.url).origin]);
                             reusableInstagramTicket = instagramTickets.get(key) ?? {};
                             instagramTickets.set(key, reusableInstagramTicket);

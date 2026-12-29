@@ -101,9 +101,9 @@ export function orderCasesBySubmissionDependency(
       const replyCase = byId.get(replyCheck.replyCaseId.trim().toLowerCase());
       if (replyCase) visit(replyCase);
     }
-    if (instagramCheck && item.actions.some(action => action.type === "submitInstagramFcrReply")) {
+    if (instagramCheck && item.actions.some(action => action.type === "submitInstagramFcrReply" || action.type === "submitZendeskTicket")) {
       for (const candidate of items) {
-        if (candidate === item || candidate.actions.some(action => action.type === "submitInstagramFcrReply")) continue;
+        if (candidate === item || candidate.actions.some(action => action.type === "submitInstagramFcrReply" || action.type === "submitZendeskTicket")) continue;
         if (candidate.actions.some(action => action.type === "openInstagramDmInZendesk"
           && action.interaction === "comment" && action.sendCaseId.toLowerCase() === instagramCheck.sendCaseId.toLowerCase())) visit(candidate);
       }

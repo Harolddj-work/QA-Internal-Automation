@@ -5,6 +5,7 @@ import { isInstagramPostUrl } from "../../execution/browser-account-session.ts";
 import { instagramCommentActions, instagramCommentStep, instagramPostNavigation, linkedInstagramCommentStep } from "./instagram-comment.ts";
 import { openZendeskEventsStep, scrollZendeskEventStep, zendeskChannelExpectation, zendeskEventExpectation, zendeskEventField, zendeskTicketChannel } from "./zendesk-events.ts";
 import { socialFcrTicketFields, submitInstagramReplyStep, verifyInstagramReplyStep, verifyInstagramClosedStep } from "./social-fcr.ts";
+import { applyZendeskMacroFromDataStep, applyZendeskMacroLiteralStep, splitZendeskMacroPath, submitZendeskTicketStep, zendeskMacroDataKeys } from "./zendesk-ticket-actions.ts";
 
 type Input = {
   testSteps?: string | null | undefined;
@@ -95,6 +96,34 @@ function instagramPostUrl(data: Map<string, string>): string {
 }
 /** Registry is executable: full-line patterns and builders are colocated. */
 export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rule<Item | Item[]>[] }> = {
+  apply: { method: 'Agent Workspace', rules: [{
+    syntax: 'Apply macro "A > B > C"',
+    pattern: applyZendeskMacroLiteralStep,
+    parse: (match) => {
+      const macro = splitZendeskMacroPath(literal(match[1]!));
+      if (!macro.length) fail('Provide a nonempty Zendesk macro path.');
+      return { type: 'applyZendeskMacro', macro };
+    },
+  }, {
+    syntax: 'Apply macro from Test Data',
+    pattern: applyZendeskMacroFromDataStep,
+    parse: (_, data) => {
+      const key = zendeskMacroDataKeys.find(candidate => data.has(keyOf(candidate)));
+      const raw = dataValue(data, key ?? 'Macro');
+      const macro = splitZendeskMacroPath(raw);
+      if (!macro.length) fail('Provide a nonempty Zendesk macro path in Test Data.');
+      return { type: 'applyZendeskMacro', macro };
+    },
+  }] },
+  submit: { method: 'Agent Workspace', rules: [{
+    syntax: 'Submit ticket as "STATUS"',
+    pattern: submitZendeskTicketStep,
+    parse: (match) => {
+      const status = literal(match[1]!).trim();
+      if (!status) fail('Provide a nonempty Zendesk ticket status.');
+      return { type: 'submitZendeskTicket', status };
+    },
+  }] },
   reply: { method: 'Agent Workspace', rules: [{
     syntax: 'Reply on Instagram using the macro in Test Data, fill the required ticket fields from Test Data, and submit as Closed',
     pattern: submitInstagramReplyStep,

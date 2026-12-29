@@ -1,11 +1,12 @@
 import { messagePattern } from "./message-match.js";
 import { openMatchingInstagramDm, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
+import { applyZendeskMacro, submitZendeskTicket } from "./zendesk-ticket-actions.ts";
 import { isZendeskApiUrl, resolveOAuthPlaceholders, ZendeskOAuthAccessError } from "./oauth.js";
 import type { Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
 import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
-export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "openInstagramDmInZendesk", "openZendeskTicketEvents", "submitInstagramFcrReply", "verifyLinkedInstagramReply", "verifyLinkedInstagramClosed"]);
+export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "openInstagramDmInZendesk", "openZendeskTicketEvents", "applyZendeskMacro", "submitZendeskTicket", "submitInstagramFcrReply", "verifyLinkedInstagramReply", "verifyLinkedInstagramClosed"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
     const exact = spec.exact === undefined ? {} : { exact: spec.exact };
@@ -75,6 +76,14 @@ export async function runAction(
         if (current.origin !== ticket.origin || zendeskTicketId(current) !== ticketId) {
             throw new ZendeskDmViewError("The Events control left the matched Zendesk ticket.");
         }
+        return;
+    }
+    if (action.type === "applyZendeskMacro") {
+        await applyZendeskMacro(page, action.macro, origins, timeout, runtimeSecrets?.signal);
+        return;
+    }
+    if (action.type === "submitZendeskTicket") {
+        await submitZendeskTicket(page, action.status, origins, timeout, runtimeSecrets?.signal);
         return;
     }
     if (!('locator' in action))

@@ -143,6 +143,10 @@ function actionDetails(action: PlannedAction): string {
       return `Find the Instagram ticket from ${action.sendCaseId} in the New (${action.interaction === "comment" ? "Comment" : "DM"}) view.`;
     case "openZendeskTicketEvents":
       return "Open Events on the matched Zendesk ticket.";
+    case "applyZendeskMacro":
+      return `Apply Zendesk macro ${action.macro.join(" > ")}.`;
+    case "submitZendeskTicket":
+      return `Submit the Zendesk ticket as ${action.status}.`;
     case "submitInstagramFcrReply":
       return `Reply on Instagram with ${action.macro.join(" > ")} and submit as Closed.`;
     case "verifyLinkedInstagramReply":

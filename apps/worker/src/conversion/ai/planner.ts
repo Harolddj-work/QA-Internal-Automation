@@ -120,6 +120,8 @@ function actionDescription(action: JsonRecord): string {
     case "sendEmail": return "Send email via configured SMTP mailbox.";
     case "openInstagramDmInZendesk": return "Open the matching Instagram DM from Zendesk Views.";
     case "openZendeskTicketEvents": return "Open Events on the Zendesk ticket.";
+    case "applyZendeskMacro": return "Apply the specified Zendesk macro.";
+    case "submitZendeskTicket": return "Submit the Zendesk ticket with the specified status.";
     case "submitInstagramFcrReply": return "Send the public Instagram macro reply and submit as Closed.";
     case "verifyLinkedInstagramReply": return "Verify the linked reply under the original Instagram comment.";
     case "verifyLinkedInstagramClosed": return "Verify the linked ticket is Closed.";
@@ -164,7 +166,7 @@ function normalizeActions(
   if (!Array.isArray(value)) throw new PlannerOutputError("Planner output must include an actions array.");
   const inferredTransport = getTransport(channel);
   const browserActions = new Set(["click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
-  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "waitForEmailReply", "openInstagramDmInZendesk", "openZendeskTicketEvents", "submitInstagramFcrReply", "verifyLinkedInstagramReply", "verifyLinkedInstagramClosed", "sendMessage", "expectResponse", "unsupported"]);
+  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "waitForEmailReply", "openInstagramDmInZendesk", "openZendeskTicketEvents", "applyZendeskMacro", "submitZendeskTicket", "submitInstagramFcrReply", "verifyLinkedInstagramReply", "verifyLinkedInstagramClosed", "sendMessage", "expectResponse", "unsupported"]);
 
   return value.flatMap((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
