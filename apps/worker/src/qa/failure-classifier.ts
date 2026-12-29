@@ -94,6 +94,7 @@ const DATA_PATTERNS: readonly RegExp[] = [
 ];
 
 const ENVIRONMENT_PATTERNS: readonly RegExp[] = [
+    /Zendesk Events did not expose the "[^"]+" field on verified ticket #\d+/i,
     /\bERR_CONNECTION_REFUSED\b/i,
     /\bERR_NAME_NOT_RESOLVED\b/i,
     /\bERR_CONNECTION_RESET\b/i,

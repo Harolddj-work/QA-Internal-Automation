@@ -94,9 +94,9 @@ export async function openMatchingInstagramDm(
     const viewName = customPath.length ? customPath.at(-1)! : (interaction === "comment" ? "New (Comment)" : "New (DM)");
     const customFolders = customPath.length ? customPath.slice(0, -1) : null;
     const initial = new URL(page.url());
-    const checkWorkspace = (currentPage = page) => {
+    const checkWorkspace = () => {
         signal?.throwIfAborted();
-        const current = new URL(currentPage.url());
+        const current = new URL(page.url());
         if (current.origin !== initial.origin || !origins.has(current.origin) || !isZendeskAgentUrl(current.href)) {
             throw new ZendeskDmViewError(`Open the approved Zendesk Agent Workspace and connect its browser sign-in before checking ${viewName}.`);
         }
@@ -172,20 +172,15 @@ export async function openMatchingInstagramDm(
             ?? el.getAttribute("href")?.match(/^\/agent\/tickets\/(\d+)(?:[?#].*)?$/);
         return match?.[1] ? [match[1]] : [];
     }))]);
-    async function openTicket(candidatePage: Page, id: string) {
+    async function openTicket(id: string) {
         signal?.throwIfAborted();
         const url = new URL(`/agent/tickets/${id}`, initial.origin);
-        await candidatePage.goto(url.href, { waitUntil: "domcontentloaded", timeout });
-        if (checkWorkspace(candidatePage).pathname !== url.pathname) {
+        await page.goto(url.href, { waitUntil: "domcontentloaded", timeout });
+        if (checkWorkspace().pathname !== url.pathname) {
             throw new ZendeskDmViewError(`The saved Zendesk agent could not open a ticket listed in ${viewName}.`);
         }
     }
-    if (interaction !== "comment" && ids.length > maxTickets) {
-        throw new ZendeskDmViewError(`New (DM) has more than ${maxTickets} tickets on the current page. Narrow the sandbox view before checking a unique DM.`);
-    }
-    const candidates = interaction === "comment" ? ids.slice(0, maxCommentTickets) : ids;
-    let matchedId: string | undefined;
-    let scanPage: Page | undefined;
+    const candidates = ids.slice(0, interaction === "comment" ? maxCommentTickets : maxTickets);
     let otherChannelTickets = 0;
     const exact = locateInstagramTicketMessage(page, message, interaction);
     const messageTimeout = Math.min(timeout, interaction === "comment" ? 10_000 : 4000);
@@ -197,12 +192,12 @@ export async function openMatchingInstagramDm(
         return platform !== "" &&
             (!/\bInstagram\b/i.test(platform) || (interaction === "comment" && /\b(?:DM|direct message)\b/i.test(platform)));
     };
-    async function matchesTicket(candidatePage: Page, id: string): Promise<boolean> {
-        await openTicket(candidatePage, id);
-        const label = candidatePage.locator(ticketChannel).filter({ visible: true }).first();
+    async function matchesTicket(id: string): Promise<boolean> {
+        await openTicket(id);
+        const label = page.locator(ticketChannel).filter({ visible: true }).first();
         if (interaction !== "comment") {
             try {
-                await label.or(candidatePage.locator(dmConversation).filter({ visible: true })).first()
+                await label.or(page.locator(dmConversation).filter({ visible: true })).first()
                     .waitFor({ state: "visible", timeout: messageTimeout });
             } catch {
                 signal?.throwIfAborted();
@@ -217,7 +212,7 @@ export async function openMatchingInstagramDm(
         }
         const found = interaction === "comment"
             ? await exact.waitFor({ state: "visible", timeout: messageTimeout }).then(() => true, () => false)
-            : await findInstagramDmInConversation(candidatePage, message, messageTimeout, signal);
+            : await findInstagramDmInConversation(page, message, messageTimeout, signal);
         signal?.throwIfAborted();
         if (!found) return false;
         // Recheck late-rendered labels before accepting the conversation.
@@ -230,32 +225,17 @@ export async function openMatchingInstagramDm(
             || (neutralChannel(channel) && /\bQA-[0-9A-F]{6}\b/i.test(message));
     }
 
-    try {
-        for (const id of candidates) {
-            signal?.throwIfAborted();
-            // Keep the original ticket and its loaded history in the evidence tab.
-            // Check later candidates under the same sign-in in a temporary tab.
-            if (matchedId && !scanPage) scanPage = await page.context().newPage();
-            if (!await matchesTicket(scanPage ?? page, id)) continue;
-            if (interaction === "comment") return;
-            if (matchedId) {
-                throw new ZendeskDmViewError(`More than one Instagram ticket in ${viewName} contains this run's exact message.`);
-            }
-            matchedId = id;
+    for (const id of candidates) {
+        if (!await matchesTicket(id)) continue;
+        if (zendeskTicketId(checkWorkspace()) !== id) {
+            throw new ZendeskDmViewError(`Zendesk left matched ticket #${id} before verification finished.`);
         }
-    } finally {
-        if (scanPage) await scanPage.close();
+        if (interaction !== "comment") {
+            await exact.scrollIntoViewIfNeeded({ timeout: Math.min(timeout, 3000) }).catch(() => undefined);
+        }
+        return;
     }
-    if (!matchedId) {
-        throw new ZendeskDmViewError(interaction === "comment"
-            ? `Checked ${candidates.length} tickets at the top of ${viewName}. Skipped ${otherChannelTickets} with a different channel. None of the other tickets showed this run's exact comment in the conversation.`
-            : `Checked ${candidates.length} tickets in ${viewName} and skipped ${otherChannelTickets} from another channel. No eligible ticket displayed the exact test DM in its conversation history.`);
-    }
-    if (zendeskTicketId(checkWorkspace()) !== matchedId) {
-        throw new ZendeskDmViewError(`Zendesk left matched ticket #${matchedId} before verification finished.`);
-    }
-    if (!await findInstagramDmInConversation(page, message, messageTimeout, signal)) {
-        throw new ZendeskDmViewError(`Ticket #${matchedId} stayed open, but its matched DM did not remain visible after the conversation updated.`);
-    }
-    await exact.scrollIntoViewIfNeeded({ timeout: Math.min(timeout, 3000) }).catch(() => undefined);
+    throw new ZendeskDmViewError(interaction === "comment"
+        ? `Checked ${candidates.length} tickets at the top of ${viewName}. Skipped ${otherChannelTickets} with a different channel. None of the other tickets showed this run's exact comment in the conversation.`
+        : `Checked the top ${candidates.length} tickets in ${viewName} and skipped ${otherChannelTickets} from another channel. No eligible ticket displayed the exact test DM in its conversation history.`);
 }

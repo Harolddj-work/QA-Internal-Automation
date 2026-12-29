@@ -1,4 +1,4 @@
-const fieldName = '(Brand|Requester|Group|Form|Priority|SLA Policy)';
+const fieldName = '(Brand|Requester|Group|Form|Skills|Priority|SLA Policy)';
 const jsonString = String.raw`("(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})+")`;
 export const openZendeskEventsStep = /^Open ticket Events\.?$/i;
 export const scrollZendeskEventStep = new RegExp(`^Scroll to "${fieldName}" in ticket Events\\.?$`, "i");

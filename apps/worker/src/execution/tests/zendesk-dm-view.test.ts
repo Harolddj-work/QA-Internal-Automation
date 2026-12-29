@@ -13,7 +13,8 @@ import type { PlannedAction } from "../../conversion/types/conversion.types.ts";
 import { locateInstagramTicketMessage, openMatchingInstagramDm } from "../zendesk-dm-view.ts";
 import { captureCheckedValues } from "../screenshots.ts";
 import { executeAttempt, optionsFromEnv, runBrowserCases } from "../runner.ts";
-import { sourceKey } from "../results.ts";
+import { sourceKey, summarize } from "../results.ts";
+import { classifyCaseFailureDeterministically } from "../../qa/failure-classifier.ts";
 import { bindLinkedInstagramComment, substituteRuntimeTokensInCase } from "../ticket-chaining.ts";
 import { runAction, runAssertion } from "../browser.ts";
 
@@ -143,7 +144,7 @@ test("linked comment checks use the sender's current text and replace legacy cop
     }
 });
 
-test("keeps the original Instagram DM open and highlighted while checking later tickets", async () => {
+test("stops at the first confirmed Instagram DM and highlights the original message", async () => {
     const browser = await chromium.launch();
     try {
         const context = await browser.newContext();
@@ -196,7 +197,7 @@ test("keeps the original Instagram DM open and highlighted while checking later 
         await openMatchingInstagramDm(page, message, new Set([origin]), 4000);
         assert.equal(page.url(), `${origin}/agent/tickets/8`);
         assert.deepEqual(paths.filter(path => path !== "/favicon.ico"), [
-            "/agent", "/agent/filters", "/agent/filters/4", "/agent/tickets/7", "/agent/tickets/8", "/agent/tickets/9",
+            "/agent", "/agent/filters", "/agent/filters/4", "/agent/tickets/7", "/agent/tickets/8",
         ]);
         assert.deepEqual(page.context().pages(), [page]);
         const locator = locateInstagramTicketMessage(page, message);
@@ -208,7 +209,7 @@ test("keeps the original Instagram DM open and highlighted while checking later 
     }
 });
 
-test("rejects duplicate DM matches and closes the temporary scan tab", async () => {
+test("leaves the first exact DM ticket open without visiting later rows", async () => {
     const browser = await chromium.launch();
     try {
         const context = await browser.newContext();
@@ -216,7 +217,10 @@ test("rejects duplicate DM matches and closes the temporary scan tab", async () 
         const origin = "https://fixture.zendesk.com";
         const viewUrl = `${origin}/agent/filters/4`;
         const message = "BIMB QA-ABC123 - Test DM";
-        await page.context().route(`${origin}/**`, route => route.fulfill({
+        const visited: string[] = [];
+        await page.context().route(`${origin}/**`, route => {
+            visited.push(new URL(route.request().url()).pathname);
+            return route.fulfill({
             contentType: "text/html",
             body: route.request().url() === viewUrl
                 ? `<h1>New (DM)</h1><table id="views_views-ticket-table">
@@ -224,10 +228,12 @@ test("rejects duplicate DM matches and closes the temporary scan tab", async () 
                     <tr aria-describedby="generic-table-row-8"><td>Ticket 8</td></tr>
                    </table>`
                 : `<span data-test-id="omni-header-via-label">Via Instagram Direct</span><div role="log"><p>${message}</p></div>`,
-        }));
+            });
+        });
         await page.goto(viewUrl);
-        await assert.rejects(openMatchingInstagramDm(page, message, new Set([origin]), 3000), /More than one Instagram ticket/);
+        await openMatchingInstagramDm(page, message, new Set([origin]), 3000);
         assert.equal(page.url(), `${origin}/agent/tickets/7`);
+        assert.deepEqual(visited.filter(url => url.startsWith("/agent/tickets/")), ["/agent/tickets/7"]);
         assert.deepEqual(page.context().pages(), [page]);
     } finally {
         await browser.close();
@@ -362,7 +368,8 @@ test("the Instagram sender waits for publication and highlights the confirmed co
 test("linked ticket cases open Events, scroll to each field, and match its value", async () => {
     const origin = "https://fixture.zendesk.com";
     const ticket = `${origin}/agent/tickets/12`;
-    const values = [["Brand", "Bank Islam"], ["Requester", "cnxdt.test"], ["Group", "Customer Care"], ["Form", "FCR"]] as const;
+    const values = [["Brand", "Bank Islam"], ["Requester", "cnxdt.test"], ["Group", "Customer Care"], ["Form", "FCR"],
+        ["Skills", "Social Media (SM) (Mandatory)"]] as const;
     const cases = values.map(([field, value], index) => ({
         sourceSheet: "Cases", sourceRow: index + 2, testCaseId: `EVENT-${field}`, channel: "Web", classification: "READY_FOR_PLANNING",
         testData: `URL: ${origin}/agent/\nInstagram send case: SENDER`,
@@ -381,6 +388,7 @@ test("linked ticket cases open Events, scroll to each field, and match its value
                 <div><div><b>Requester</b></div><div><a>cnxdt.test</a></div></div>
                 <div><b>Group</b><span>Customer Care <a>Trigger Assign tickets</a></span></div>
                 <div><b>Form</b>FCR</div>
+                <div><b>Skills</b><span><a>Social Media (SM) (Mandatory)</a> <a>Trigger Add Social Media Skill to Tickets</a></span></div>
             </section>
         ` }));
         for (const browserMode of ["legacy", "strict"]) {
@@ -407,12 +415,15 @@ test("linked ticket cases open Events, scroll to each field, and match its value
     }
 });
 
-test("channel and Events cases share a ticket and highlight the observed channel even when it fails", async () => {
+for (const interaction of ["comment", "dm"]) test(`${interaction} channel and Events checks share the verified ticket and Events panel`, async () => {
     const screenshotDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "qa-events-evidence-"));
     const browser = await chromium.launch();
     const origin = "https://fixture.zendesk.com";
     const ticket = `${origin}/agent/tickets/12`;
     const events = `${ticket}/events`;
+    const isDm = interaction === "dm";
+    const actualChannel = isDm ? "Via Instagram Direct" : "Via channel integration";
+    const message = "Fixture message {{QA_RUN_ID}}.";
     const visited: string[] = [];
     const fixture = {
         newContext: async (...args: Parameters<Browser["newContext"]>) => {
@@ -421,10 +432,10 @@ test("channel and Events cases share a ticket and highlight the observed channel
                 const pathname = new URL(route.request().url()).pathname;
                 visited.push(pathname);
                 const documents: Record<string, string> = {
-                    "/agent/filters/5": '<h1>New (Comment)</h1><table id="views_views-ticket-table"><tr aria-describedby="generic-table-row-12"><td>Ticket 12</td></tr></table>',
-                    "/agent/tickets/12": `<button aria-label="Events" onclick="history.pushState({}, '', '${events}'); document.getElementById('events').hidden = false">History</button>
-                        <div data-test-id="omni-header-via-label">Via channel integration</div>
-                        <section role="log"><p>Fixture comment QA-ABC123.</p></section>
+                    "/agent/filters/5": `<h1>New (${isDm ? "DM" : "Comment"})</h1><table id="views_views-ticket-table"><tr aria-describedby="generic-table-row-12"><td>Ticket 12</td></tr></table>`,
+                    "/agent/tickets/12": `<button aria-label="Events" onclick="this.dataset.clicks = String(Number(this.dataset.clicks || 0) + 1); history.pushState({}, '', '${events}'); document.getElementById('events').hidden = false">History</button>
+                        <div data-test-id="omni-header-via-label">${actualChannel}</div>
+                        <section role="log"><p>Fixture message QA-ABC123.</p></section>
                         <section hidden id="events"><div><b>Brand</b><span>Bank Islam</span></div><div><b>Form</b><span>FCR</span></div>
                             <input type="password" value="fixture-secret"></section>`,
                 };
@@ -435,20 +446,30 @@ test("channel and Events cases share a ticket and highlight the observed channel
     } as Browser;
     try {
         const { instructions } = await convertPipelineData({
-            cases: [["Channel", "Via Instagram"], ["Brand", "Bank Islam"], ["Form", "FCR"]].map(([field, value], index) => ({
+            cases: [["Channel", "Via Instagram"], ["Brand", "Bank Islam"], ["Form", "FCR"], ...(isDm ? [["Group", "Customer Care"]] : [])].map(([field, value], index) => ({
                 sourceSheet: "Cases", sourceRow: index + 2, testCaseId: `EVENT-${field}`, channel: "Web", classification: "READY_FOR_PLANNING",
-                testData: `URL: ${origin}/agent/filters/5\nInstagram send case: SENDER`,
-                testSteps: `1. Navigate to the URL in Test Data\n2. Open matching Instagram post comment ticket in Zendesk Views using the linked sender`
+                testData: `URL: ${origin}/agent/filters/5\nInstagram send case: SENDER` + (isDm ? `\nMessage text: ${message}` : ""),
+                testSteps: "1. Navigate to the URL in Test Data\n2. " + (isDm
+                    ? "Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data"
+                    : "Open matching Instagram post comment ticket in Zendesk Views using the linked sender")
                     + (field === "Channel" ? "" : `\n3. Open ticket Events\n4. Scroll to "${field}" in ticket Events`),
                 expectedOutput: field === "Channel" ? `Ticket channel equals "${value}"` : `In ticket Events, "${field}" equals "${value}"`,
             })),
         }, undefined, undefined, undefined, { browserMode: "strict", deterministicOnly: true });
         const instagramTicket = {};
-        const options = { ...optionsFromEnv({ QA_ALLOWED_ORIGINS: origin, QA_TIMEOUT_MS: "4000" }), screenshotDirectory };
+        const options = { ...optionsFromEnv({ QA_ALLOWED_ORIGINS: origin, QA_ACTION_TIMEOUT_MS: "3000" }), screenshotDirectory };
         for (const plan of instructions) {
-            const item = substituteRuntimeTokensInCase(bindLinkedInstagramComment(plan, "Fixture comment {{QA_RUN_ID}}."), { runId: "QA-ABC123" });
+            const item = substituteRuntimeTokensInCase(isDm ? plan : bindLinkedInstagramComment(plan, message), { runId: "QA-ABC123" });
             const result = await executeAttempt(fixture, item, 1, options, undefined, { instagramTicket });
             const channelCase = plan.testCaseId === "EVENT-Channel";
+            if (plan.testCaseId === "EVENT-Group") {
+                assert.equal(result.status, "ERROR");
+                assert.match(result.errors.join(" "), /Zendesk Events did not expose the "Group" field on verified ticket #12/);
+                assert.equal(shouldRetryAttempt(result, 1), false);
+                assert.equal(classifyCaseFailureDeterministically(summarize(item, [result]))?.category, "Environment");
+                assert.ok(result.screenshot, result.screenshotIssue);
+                continue;
+            }
             assert.equal(result.status, channelCase ? "FAIL" : "PASS", JSON.stringify(result.errors));
             assert.ok(result.screenshot, result.screenshotIssue);
             assert.equal(result.screenshotIssue, undefined);
@@ -475,15 +496,16 @@ test("channel and Events cases share a ticket and highlight the observed channel
                 });
             }, {
                 png: png.toString("base64"),
-                value: channelCase ? "Via channel integration" : plan.testCaseId === "EVENT-Brand" ? "Bank Islam" : "FCR",
+                value: channelCase ? actualChannel : plan.testCaseId === "EVENT-Brand" ? "Bank Islam" : "FCR",
                 selector: channelCase ? '[data-test-id="omni-header-via-label"]' : "#events span",
             });
             assert.equal(outlined, true, plan.testCaseId);
             assert.equal(await page.locator('[aria-hidden="true"]').count(), 0);
         }
-        assert.equal(instructions.length, 3);
+        assert.equal(instructions.length, isDm ? 4 : 3);
         assert.equal(browser.contexts().length, 1);
         assert.equal(browser.contexts()[0]?.pages()[0]?.url(), events);
+        assert.equal(await browser.contexts()[0]?.pages()[0]?.getByRole("button", { name: "Events" }).getAttribute("data-clicks"), "1");
         assert.deepEqual(visited, ["/agent/filters/5", "/agent/tickets/12"]);
     } finally {
         await browser.close();

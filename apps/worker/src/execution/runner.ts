@@ -19,7 +19,7 @@ import { findInstagramDmInConversation, locateInstagramTicketMessage, zendeskTic
 import { ZendeskTicketActionError } from "./zendesk-ticket-actions.ts";
 import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
 import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, waitForClosedZendeskConversation, type InstagramFcrReply } from "./social-fcr.ts";
-import { zendeskChannelExpectation, zendeskEventExpectation } from "../conversion/utils/zendesk-events.ts";
+import { scrollZendeskEventStep, zendeskChannelExpectation, zendeskEventExpectation, zendeskEventField } from "../conversion/utils/zendesk-events.ts";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl, isInstagramPostUrl,
@@ -689,6 +689,9 @@ export async function executeAttempt(
                 if (instagramTicket?.url && isMatchedInstagramTicket(page.url(), instagramTicket.url)
                     && (index === 0 || action.type === "openInstagramDmInZendesk" || (eventsOpen && action.type === "openZendeskTicketEvents"))) {
                     checkPage();
+                    if (action.type === "openInstagramDmInZendesk" && action.interaction !== "comment") {
+                        matchedInstagramDmTicket = instagramTicket.url;
+                    }
                     result.actions.push({ index, status: "PASS", detail: "Reused the matched Zendesk ticket from this run." });
                     continue;
                 }
@@ -930,6 +933,19 @@ export async function executeAttempt(
                 result.actions.push({ index, status: "PASS", detail: `Action ${index + 1} (${action.type}) completed.` });
             }
             catch (error) {
+                const eventField = action.type === "scroll"
+                    ? action.sourceStep?.trim().replace(/^\d+[.)]\s+/, "").match(scrollZendeskEventStep)?.[1]
+                    : undefined;
+                if (eventField && matchedInstagramDmTicket && eventsOpen && page && !page.isClosed()
+                    && isMatchedInstagramTicket(page.url(), matchedInstagramDmTicket)
+                    && error instanceof Error && error.name === "TimeoutError"
+                    && !await resolveLocator(page, zendeskEventField(eventField)).filter({ visible: true }).first().isVisible()
+                    && await resolveLocator(page, zendeskEventField("Brand"))
+                        .or(resolveLocator(page, zendeskEventField("Requester")))
+                        .or(resolveLocator(page, zendeskEventField("Form"))).filter({ visible: true }).first().isVisible()) {
+                    const id = zendeskTicketId(new URL(matchedInstagramDmTicket));
+                    error = new ZendeskDmViewError(`Zendesk Events did not expose the "${eventField}" field on verified ticket #${id}. Check the sandbox's ticket routing and event configuration.`);
+                }
                 if (error instanceof TwoFactorTimeoutError || error instanceof TwoFactorCancelledError) {
                     logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${error.message}`, index);
                     result.actions.push({ index, status: "FAIL", detail: `Action ${index + 1} (${action.type}): ${error.message}` });
@@ -1606,14 +1622,14 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         markCaseCompleted(item.testCaseId);
                         continue;
                     }
-                    if (isPost) {
-                        if (firstNavAction?.type === "navigate" && !caseContent?.conversation && !loginGroup
-                            && item.actions[1] === instagramCheck
-                            && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll" || action.type === "applyZendeskMacro" || action.type === "submitZendeskTicket" || action.type === "submitInstagramFcrReply")) {
-                            const key = JSON.stringify([sourceKey(sendCase), new URL(firstNavAction.url).origin]);
-                            reusableInstagramTicket = instagramTickets.get(key) ?? {};
-                            instagramTickets.set(key, reusableInstagramTicket);
-                        }
+                    if (firstNavAction?.type === "navigate" && !caseContent?.conversation && !loginGroup
+                        && item.actions[1] === instagramCheck
+                        && item.actions.slice(2).every(action => action.type === "openZendeskTicketEvents" || action.type === "scroll"
+                            || (isPost && (action.type === "applyZendeskMacro" || action.type === "submitZendeskTicket" || action.type === "submitInstagramFcrReply")))) {
+                        const key = JSON.stringify([sourceKey(sendCase), new URL(firstNavAction.url).origin,
+                            isPost ? "comment" : instagramCheck.viewPath ?? []]);
+                        reusableInstagramTicket = instagramTickets.get(key) ?? {};
+                        instagramTickets.set(key, reusableInstagramTicket);
                     }
                     if (isPost && !reusableInstagramTicket?.url) {
                         const detail = "Waiting 10 seconds for the Instagram comment to create a Zendesk ticket...";
