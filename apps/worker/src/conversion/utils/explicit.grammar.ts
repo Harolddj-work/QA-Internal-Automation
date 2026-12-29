@@ -299,10 +299,15 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
   if (instagramView || linkedComment) {
     const message = linkedComment ? TICKET_RUN_ID : testDataValue(testData, /^message\s*text$/i);
     const sendCaseId = testDataValue(testData, /^instagram\s+send\s+case$/i);
+    const rawView = testDataValue(testData, /^(?:zendesk\s+)?view$/i);
+    const viewPath = rawView && !findPlaceholder(rawView) ? splitZendeskMacroPath(rawView) : [];
     if (message?.includes("{{QA_RUN_ID}}") && sendCaseId) {
       const isComment = linkedComment || instagramView?.[1]?.toLowerCase() === "post comment";
-      return [{ type: "openInstagramDmInZendesk", message, sendCaseId, ...(isComment ? { interaction: "comment" } : {}),
-        description: `Open the matching Instagram ticket in New (${isComment ? "Comment" : "DM"}).`, sourceStep }];
+      const viewLabel = viewPath.length ? viewPath.join(" > ") : `New (${isComment ? "Comment" : "DM"})`;
+      return [{ type: "openInstagramDmInZendesk", message, sendCaseId,
+        ...(isComment ? { interaction: "comment" } : {}),
+        ...(viewPath.length ? { viewPath } : {}),
+        description: `Open the matching Instagram ticket in ${viewLabel}.`, sourceStep }];
     }
     return null;
   }

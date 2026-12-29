@@ -140,7 +140,7 @@ function actionDetails(action: PlannedAction): string {
     case "navigate":
       return action.url;
     case "openInstagramDmInZendesk":
-      return `Find the Instagram ticket from ${action.sendCaseId} in the New (${action.interaction === "comment" ? "Comment" : "DM"}) view.`;
+      return `Find the Instagram ticket from ${action.sendCaseId} in the ${action.viewPath?.length ? action.viewPath.join(" > ") : `New (${action.interaction === "comment" ? "Comment" : "DM"})`} view.`;
     case "openZendeskTicketEvents":
       return "Open Events on the matched Zendesk ticket.";
     case "applyZendeskMacro":

@@ -10,7 +10,8 @@ import { browserAccountForAuthoringSource, resolveBrowserAuthoring } from "../..
 import { requiresBrowserAccountSignIn } from "../browser-account-session.ts";
 import { shouldRetryAttempt } from "../attempt-policy.ts";
 import type { PlannedAction } from "../../conversion/types/conversion.types.ts";
-import { openMatchingInstagramDm } from "../zendesk-dm-view.ts";
+import { locateInstagramTicketMessage, openMatchingInstagramDm } from "../zendesk-dm-view.ts";
+import { captureCheckedValues } from "../screenshots.ts";
 import { executeAttempt, optionsFromEnv, runBrowserCases } from "../runner.ts";
 import { sourceKey } from "../results.ts";
 import { bindLinkedInstagramComment, substituteRuntimeTokensInCase } from "../ticket-chaining.ts";
@@ -142,13 +143,15 @@ test("linked comment checks use the sender's current text and replace legacy cop
     }
 });
 
-test("opens the ticket with the exact Instagram message from the New (DM) view", async () => {
+test("keeps the original Instagram DM open and highlighted while checking later tickets", async () => {
     const browser = await chromium.launch();
     try {
-        const page = await browser.newPage();
+        const context = await browser.newContext();
+        const page = await context.newPage();
         const origin = "https://fixture.zendesk.com";
+        const message = "BIMB QA-ABC123 - Test DM";
         const paths: string[] = [];
-        await page.route(`${origin}/**`, route => {
+        await page.context().route(`${origin}/**`, route => {
             const path = new URL(route.request().url()).pathname;
             paths.push(path);
             const channel = '<span data-test-id="omni-header-via-label">Via Instagram</span>';
@@ -164,18 +167,68 @@ test("opens the ticket with the exact Instagram message from the New (DM) view",
                 "/agent/filters/4": `<h1>New (DM)</h1><table id="views_views-ticket-table">
                     <tr aria-describedby="generic-table-row-7"><td>Ticket 7</td></tr>
                     <tr aria-describedby="generic-table-row-8"><td>Ticket 8</td></tr>
+                    <tr aria-describedby="generic-table-row-9"><td>Ticket 9</td></tr>
                     </table>`,
-                "/agent/tickets/7": `${channel}<aside>BIMB QA-TEST - Test DM</aside><div role="log">Different message</div>`,
-                "/agent/tickets/8": `${channel}<div role="log"><p>BIMB QA-TEST - Test DM</p></div>`,
+                "/agent/tickets/7": `${channel}<aside>${message}</aside><div role="log">
+                    <p data-message-direction="outgoing">${message}</p></div>`,
+                "/agent/tickets/8": `<span data-test-id="omni-header-via-label">Via channel integration</span>
+                    <div id="conversation" role="log" style="height:180px;overflow-y:auto">
+                        <div style="height:440px"></div><p>Thanks for reaching out.</p>
+                    </div>
+                    <script>
+                        const pane = document.getElementById('conversation');
+                        pane.scrollTop = pane.scrollHeight;
+                        pane.addEventListener('scroll', () => {
+                            if (pane.scrollTop || pane.querySelector('[data-message-direction]')) return;
+                            setTimeout(() => {
+                                const message = document.createElement('p');
+                                message.dataset.messageDirection = 'inbound';
+                                message.textContent = ${JSON.stringify(message)};
+                                pane.prepend(message);
+                            }, 1400);
+                        });
+                    </script>`,
+                "/agent/tickets/9": '<span data-test-id="omni-header-via-label">Via email</span>',
             };
             return route.fulfill({ contentType: "text/html", body: documents[path] ?? "" });
         });
         await page.goto(`${origin}/agent`);
-        await openMatchingInstagramDm(page, "BIMB QA-TEST - Test DM", new Set([origin]), 3000);
+        await openMatchingInstagramDm(page, message, new Set([origin]), 4000);
         assert.equal(page.url(), `${origin}/agent/tickets/8`);
         assert.deepEqual(paths.filter(path => path !== "/favicon.ico"), [
-            "/agent", "/agent/filters", "/agent/filters/4", "/agent/tickets/7", "/agent/tickets/8", "/agent/tickets/8",
+            "/agent", "/agent/filters", "/agent/filters/4", "/agent/tickets/7", "/agent/tickets/8", "/agent/tickets/9",
         ]);
+        assert.deepEqual(page.context().pages(), [page]);
+        const locator = locateInstagramTicketMessage(page, message);
+        const evidence = await captureCheckedValues(page, 4000, [], [{ locator, field: "matched DM", value: message, center: true }]);
+        assert.deepEqual(evidence.missingHighlights, []);
+        assert.ok(evidence.bytes.length);
+    } finally {
+        await browser.close();
+    }
+});
+
+test("rejects duplicate DM matches and closes the temporary scan tab", async () => {
+    const browser = await chromium.launch();
+    try {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        const origin = "https://fixture.zendesk.com";
+        const viewUrl = `${origin}/agent/filters/4`;
+        const message = "BIMB QA-ABC123 - Test DM";
+        await page.context().route(`${origin}/**`, route => route.fulfill({
+            contentType: "text/html",
+            body: route.request().url() === viewUrl
+                ? `<h1>New (DM)</h1><table id="views_views-ticket-table">
+                    <tr aria-describedby="generic-table-row-7"><td>Ticket 7</td></tr>
+                    <tr aria-describedby="generic-table-row-8"><td>Ticket 8</td></tr>
+                   </table>`
+                : `<span data-test-id="omni-header-via-label">Via Instagram Direct</span><div role="log"><p>${message}</p></div>`,
+        }));
+        await page.goto(viewUrl);
+        await assert.rejects(openMatchingInstagramDm(page, message, new Set([origin]), 3000), /More than one Instagram ticket/);
+        assert.equal(page.url(), `${origin}/agent/tickets/7`);
+        assert.deepEqual(page.context().pages(), [page]);
     } finally {
         await browser.close();
     }

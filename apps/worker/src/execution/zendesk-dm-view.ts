@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Locator, Page } from "playwright";
 import { isZendeskAgentUrl } from "./oauth.js";
 
@@ -5,6 +6,9 @@ const ticketTable = "#views_views-ticket-table";
 const ticketChannel = '[data-test-id="omni-header-via-label"]';
 const conversationMessages = '[role="log"], [data-test-id*="comment"], [data-test-id*="message-bubble"]';
 const commentMessages = `${conversationMessages}, [data-test-id*="conversation"], [data-test-id*="message-body"], [data-test-id*="message-content"]`;
+const dmConversation = '[role="log"], [data-test-id="omni-log"], [data-test-id="omni-log-conversation"], [data-test-id="omni-log-message-content"]';
+const outboundDm = ':is([data-message-direction="outbound" i], [data-message-direction="outgoing" i], [data-direction="outbound" i], [data-direction="outgoing" i])';
+const olderMessages = /^(?:load|show|view)\s+(?:older|previous|earlier)\s+(?:messages|comments)$/i;
 const maxTickets = 20;
 const maxCommentTickets = 3;
 
@@ -15,7 +19,7 @@ export function zendeskTicketId(url: URL): string | undefined {
 }
 
 export function locateInstagramTicketMessage(page: Page, message: string, interaction?: "comment"): Locator {
-    const scope = page.locator(interaction === "comment" ? commentMessages : conversationMessages);
+    const scope = page.locator(interaction === "comment" ? commentMessages : `${conversationMessages}, ${dmConversation}`);
     // Exact string matching normalizes the whitespace that Zendesk adds when
     // rendering a multiline reply as separate paragraphs.
     let exact = scope.getByText(message, { exact: true });
@@ -24,9 +28,57 @@ export function locateInstagramTicketMessage(page: Page, message: string, intera
         const alternate = normalized.endsWith(".") ? normalized.slice(0, -1) : `${normalized}.`;
         exact = exact.or(scope.getByText(alternate, { exact: true }));
     }
+    if (interaction !== "comment") exact = exact.and(page.locator(`:not(${outboundDm}, ${outboundDm} *)`));
     return exact.filter({ visible: true })
         .filter({ hasNot: page.locator('[contenteditable="true"], textarea') })
         .and(page.locator(':not([contenteditable="true"], [contenteditable="true"] *, textarea)')).first();
+}
+
+export async function findInstagramDmInConversation(
+    page: Page, message: string, timeout: number, signal?: AbortSignal,
+): Promise<Locator | undefined> {
+    const ticketUrl = new URL(page.url());
+    const ticketId = zendeskTicketId(ticketUrl);
+    if (!ticketId) return undefined;
+
+    const match = locateInstagramTicketMessage(page, message);
+    const conversation = page.locator(dmConversation).filter({ visible: true });
+    const loadOlder = conversation.getByRole("button", { name: olderMessages })
+        .or(conversation.getByRole("link", { name: olderMessages })).filter({ visible: true });
+    const deadline = Date.now() + timeout;
+    let nextLoad = 0;
+    do {
+        signal?.throwIfAborted();
+        const current = new URL(page.url());
+        if (current.origin !== ticketUrl.origin || zendeskTicketId(current) !== ticketId) return undefined;
+        if (await match.isVisible()) return match;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+
+        if (Date.now() >= nextLoad && await loadOlder.count() === 1 && await loadOlder.isEnabled()) {
+            nextLoad = Date.now() + 750;
+            await loadOlder.click({ timeout: Math.min(remaining, 500) }).catch(error => {
+                if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+            });
+        } else {
+            // Zendesk can mount older messages when the conversation pane reaches its top.
+            await conversation.evaluateAll(elements => {
+                for (const anchor of elements) {
+                    for (let pane: Element | null = anchor; pane && pane !== document.body; pane = pane.parentElement) {
+                        if (pane.scrollHeight <= pane.clientHeight || !/^(?:auto|scroll|overlay)$/.test(getComputedStyle(pane).overflowY)) continue;
+                        if (pane.scrollTop > 0) pane.scrollTop = 0;
+                        return;
+                    }
+                }
+            });
+        }
+        await delay(Math.min(150, Math.max(0, deadline - Date.now())), undefined, { signal });
+    } while (Date.now() < deadline);
+    return undefined;
+}
+
+function escapeRegex(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export async function openMatchingInstagramDm(
@@ -36,12 +88,15 @@ export async function openMatchingInstagramDm(
     timeout: number,
     signal?: AbortSignal,
     interaction?: "comment",
+    viewPath?: readonly string[],
 ): Promise<void> {
-    const viewName = interaction === "comment" ? "New (Comment)" : "New (DM)";
+    const customPath = viewPath?.map(segment => segment.trim()).filter(Boolean) ?? [];
+    const viewName = customPath.length ? customPath.at(-1)! : (interaction === "comment" ? "New (Comment)" : "New (DM)");
+    const customFolders = customPath.length ? customPath.slice(0, -1) : null;
     const initial = new URL(page.url());
-    const checkWorkspace = () => {
+    const checkWorkspace = (currentPage = page) => {
         signal?.throwIfAborted();
-        const current = new URL(page.url());
+        const current = new URL(currentPage.url());
         if (current.origin !== initial.origin || !origins.has(current.origin) || !isZendeskAgentUrl(current.href)) {
             throw new ZendeskDmViewError(`Open the approved Zendesk Agent Workspace and connect its browser sign-in before checking ${viewName}.`);
         }
@@ -73,16 +128,30 @@ export async function openMatchingInstagramDm(
         }
     }
     const heading = page.getByRole("heading", {
-        name: interaction === "comment" ? /(?:^|::)\s*New \(Comment\)\s*$/i : /(?:^|::)\s*New \(DM\)\s*$/i,
+        name: new RegExp(`(?:^|::)\\s*${escapeRegex(viewName)}\\s*$`, "i"),
     });
     if (await heading.filter({ visible: true }).count() === 0) {
-        await expandFolder("Customer Care");
-        const contactCenter = page.getByText("Contact Center", { exact: true }).filter({ visible: true });
-        const socialMedia = page.getByText("Social Media", { exact: true }).filter({ visible: true });
-        await contactCenter.or(socialMedia).first().waitFor({ state: "visible", timeout }).catch(() => undefined);
-        if (await contactCenter.count() === 1) await expandFolder("Contact Center");
-        await expandFolder("Social Media");
-        await clickControl(page.getByText(viewName, { exact: true }), viewName);
+        if (customFolders) {
+            for (const [index, folder] of customFolders.entries()) {
+                await expandFolder(folder);
+                const next = customFolders[index + 1] ?? viewName;
+                if (/^customer care$/i.test(folder) && !/^contact center$/i.test(next)) {
+                    const contactCenter = page.getByText("Contact Center", { exact: true }).filter({ visible: true });
+                    const nextTarget = page.getByText(next, { exact: true }).filter({ visible: true });
+                    await contactCenter.or(nextTarget).first().waitFor({ state: "visible", timeout }).catch(() => undefined);
+                    if (await nextTarget.count() === 0 && await contactCenter.count() === 1) await expandFolder("Contact Center");
+                }
+            }
+            await clickControl(page.getByText(viewName, { exact: true }), viewName);
+        } else {
+            await expandFolder("Customer Care");
+            const contactCenter = page.getByText("Contact Center", { exact: true }).filter({ visible: true });
+            const socialMedia = page.getByText("Social Media", { exact: true }).filter({ visible: true });
+            await contactCenter.or(socialMedia).first().waitFor({ state: "visible", timeout }).catch(() => undefined);
+            if (await contactCenter.count() === 1) await expandFolder("Contact Center");
+            await expandFolder("Social Media");
+            await clickControl(page.getByText(viewName, { exact: true }), viewName);
+        }
     }
     try {
         await heading.waitFor({ state: "visible", timeout });
@@ -103,11 +172,11 @@ export async function openMatchingInstagramDm(
             ?? el.getAttribute("href")?.match(/^\/agent\/tickets\/(\d+)(?:[?#].*)?$/);
         return match?.[1] ? [match[1]] : [];
     }))]);
-    async function openTicket(id: string) {
+    async function openTicket(candidatePage: Page, id: string) {
         signal?.throwIfAborted();
         const url = new URL(`/agent/tickets/${id}`, initial.origin);
-        await page.goto(url.href, { waitUntil: "domcontentloaded", timeout });
-        if (checkWorkspace().pathname !== url.pathname) {
+        await candidatePage.goto(url.href, { waitUntil: "domcontentloaded", timeout });
+        if (checkWorkspace(candidatePage).pathname !== url.pathname) {
             throw new ZendeskDmViewError(`The saved Zendesk agent could not open a ticket listed in ${viewName}.`);
         }
     }
@@ -115,24 +184,28 @@ export async function openMatchingInstagramDm(
         throw new ZendeskDmViewError(`New (DM) has more than ${maxTickets} tickets on the current page. Narrow the sandbox view before checking a unique DM.`);
     }
     const candidates = interaction === "comment" ? ids.slice(0, maxCommentTickets) : ids;
-    const matches: string[] = [];
+    let matchedId: string | undefined;
+    let scanPage: Page | undefined;
     let otherChannelTickets = 0;
     const exact = locateInstagramTicketMessage(page, message, interaction);
-    const messageTimeout = Math.min(timeout, interaction === "comment" ? 10_000 : 1200);
+    const messageTimeout = Math.min(timeout, interaction === "comment" ? 10_000 : 4000);
+    const neutralChannel = (channel: string) => channel.replace(/\b(?:via\s+)?channel integration\b/gi, "").trim() === "";
     const isDifferentChannel = (channel: string) => {
         // Zendesk's integration label describes the transport, not the social platform.
-        const platform = interaction === "comment" ? channel.replace(/\b(?:via\s+)?channel integration\b/gi, "").trim() : channel;
+        if (neutralChannel(channel)) return false;
+        const platform = channel.replace(/\b(?:via\s+)?channel integration\b/gi, "").trim();
         return platform !== "" &&
             (!/\bInstagram\b/i.test(platform) || (interaction === "comment" && /\b(?:DM|direct message)\b/i.test(platform)));
     };
-    for (const id of candidates) {
-        await openTicket(id);
-        const label = page.locator(ticketChannel).filter({ visible: true }).first();
+    async function matchesTicket(candidatePage: Page, id: string): Promise<boolean> {
+        await openTicket(candidatePage, id);
+        const label = candidatePage.locator(ticketChannel).filter({ visible: true }).first();
         if (interaction !== "comment") {
             try {
-                await label.waitFor({ state: "visible", timeout });
+                await label.or(candidatePage.locator(dmConversation).filter({ visible: true })).first()
+                    .waitFor({ state: "visible", timeout: messageTimeout });
             } catch {
-                throw new ZendeskDmViewError(`Ticket #${id} in ${viewName} did not display its channel label.`);
+                signal?.throwIfAborted();
             }
         }
         const readChannel = async () => (await label.evaluateAll(elements => elements
@@ -140,30 +213,49 @@ export async function openMatchingInstagramDm(
             .join(" ").trim()));
         if (isDifferentChannel(await readChannel())) {
             otherChannelTickets += 1;
-            continue;
+            return false;
         }
-        const found = await exact.waitFor({ state: "visible", timeout: messageTimeout }).then(() => true, () => false);
+        const found = interaction === "comment"
+            ? await exact.waitFor({ state: "visible", timeout: messageTimeout }).then(() => true, () => false)
+            : await findInstagramDmInConversation(candidatePage, message, messageTimeout, signal);
         signal?.throwIfAborted();
-        if (found) {
-            // The saved comment view and the full comment identify the ticket when
-            // the channel label is generic or missing. Recheck late-rendered labels.
-            const channel = await readChannel();
-            if (isDifferentChannel(channel)) otherChannelTickets += 1;
-            else if (interaction === "comment") return;
-            else if (channel) matches.push(id);
+        if (!found) return false;
+        // Recheck late-rendered labels before accepting the conversation.
+        const channel = await readChannel();
+        if (isDifferentChannel(channel)) {
+            otherChannelTickets += 1;
+            return false;
         }
-        if (matches.length > 1) break;
+        return interaction === "comment" || /\bInstagram\b/i.test(channel)
+            || (neutralChannel(channel) && /\bQA-[0-9A-F]{6}\b/i.test(message));
     }
-    if (matches.length !== 1) {
-        throw new ZendeskDmViewError(matches.length > 1
-            ? `More than one Instagram ticket in ${viewName} contains this run's exact message.`
-            : interaction === "comment"
-                ? `Checked ${candidates.length} tickets at the top of ${viewName}. Skipped ${otherChannelTickets} with a different channel. None of the other tickets showed this run's exact comment in the conversation.`
-                : "No Instagram ticket on the current New (DM) page contains this run's exact message. Check routing and ticket arrival before rerunning.");
+
+    try {
+        for (const id of candidates) {
+            signal?.throwIfAborted();
+            // Keep the original ticket and its loaded history in the evidence tab.
+            // Check later candidates under the same sign-in in a temporary tab.
+            if (matchedId && !scanPage) scanPage = await page.context().newPage();
+            if (!await matchesTicket(scanPage ?? page, id)) continue;
+            if (interaction === "comment") return;
+            if (matchedId) {
+                throw new ZendeskDmViewError(`More than one Instagram ticket in ${viewName} contains this run's exact message.`);
+            }
+            matchedId = id;
+        }
+    } finally {
+        if (scanPage) await scanPage.close();
     }
-    const match = matches[0]!;
-    if (interaction !== "comment" || !page.url().endsWith(`/agent/tickets/${match}`)) {
-        await openTicket(match);
-        if (interaction === "comment") await exact.waitFor({ state: "visible", timeout: messageTimeout });
+    if (!matchedId) {
+        throw new ZendeskDmViewError(interaction === "comment"
+            ? `Checked ${candidates.length} tickets at the top of ${viewName}. Skipped ${otherChannelTickets} with a different channel. None of the other tickets showed this run's exact comment in the conversation.`
+            : `Checked ${candidates.length} tickets in ${viewName} and skipped ${otherChannelTickets} from another channel. No eligible ticket displayed the exact test DM in its conversation history.`);
     }
+    if (zendeskTicketId(checkWorkspace()) !== matchedId) {
+        throw new ZendeskDmViewError(`Zendesk left matched ticket #${matchedId} before verification finished.`);
+    }
+    if (!await findInstagramDmInConversation(page, message, messageTimeout, signal)) {
+        throw new ZendeskDmViewError(`Ticket #${matchedId} stayed open, but its matched DM did not remain visible after the conversation updated.`);
+    }
+    await exact.scrollIntoViewIfNeeded({ timeout: Math.min(timeout, 3000) }).catch(() => undefined);
 }

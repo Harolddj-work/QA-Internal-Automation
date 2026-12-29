@@ -164,16 +164,24 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   }, {
     syntax: 'Open matching Instagram post comment ticket in Zendesk Views using the linked sender',
     pattern: linkedInstagramCommentStep,
-    parse: (_, data) => ({ type: 'openInstagramDmInZendesk', interaction: 'comment',
-      message: TICKET_RUN_ID, sendCaseId: dataValue(data, 'Instagram send case') }),
+    parse: (_, data) => {
+      const viewKey = ['Zendesk view', 'View'].find(key => data.has(keyOf(key)));
+      const viewPath = viewKey ? splitZendeskMacroPath(dataValue(data, viewKey)) : [];
+      return { type: 'openInstagramDmInZendesk', interaction: 'comment',
+        message: TICKET_RUN_ID, sendCaseId: dataValue(data, 'Instagram send case'),
+        ...(viewPath.length ? { viewPath } : {}) };
+    },
   }, {
     syntax: 'Open matching Instagram DM or post comment ticket in Zendesk Views using Message text from Test Data',
     pattern: /^Open matching Instagram (DM|post comment) ticket in Zendesk Views using Message text from Test Data$/i,
     parse: (match, data) => {
       const message = dataValue(data, 'Message text');
       if (!message.includes('{{QA_RUN_ID}}')) fail('Include {{QA_RUN_ID}} in the shared Message text.');
+      const viewKey = ['Zendesk view', 'View'].find(key => data.has(keyOf(key)));
+      const viewPath = viewKey ? splitZendeskMacroPath(dataValue(data, viewKey)) : [];
       return { type: 'openInstagramDmInZendesk', message, sendCaseId: dataValue(data, 'Instagram send case'),
-        ...(match[1]?.toLowerCase() === 'post comment' ? { interaction: 'comment' } : {}) };
+        ...(match[1]?.toLowerCase() === 'post comment' ? { interaction: 'comment' } : {}),
+        ...(viewPath.length ? { viewPath } : {}) };
     },
   }] },
   navigate: {

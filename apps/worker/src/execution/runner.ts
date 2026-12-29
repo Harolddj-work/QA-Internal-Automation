@@ -15,7 +15,7 @@ import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
 import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
-import { locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
+import { findInstagramDmInConversation, locateInstagramTicketMessage, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import { ZendeskTicketActionError } from "./zendesk-ticket-actions.ts";
 import { InstagramCommentUnconfirmedError, waitForPostedInstagramComment } from "./instagram-post-evidence.ts";
 import { SocialFcrError, submitInstagramFcrReply, verifyClosedZendeskTicket, verifyInstagramFcrReply, waitForClosedZendeskConversation, type InstagramFcrReply } from "./social-fcr.ts";
@@ -393,6 +393,7 @@ export async function executeAttempt(
         : -1;
     const commentFill = postIndex >= 0 ? item.actions.slice(0, postIndex).findLast(action => action.type === "fill") : undefined;
     let postedComment: Locator | undefined;
+    let matchedInstagramDmTicket: string | undefined;
     let socialFcrEvidence: { locator: Locator; value: string; field: string; center?: boolean }[] = [];
     const verifyClosure = item.actions.some(action => action.type === "verifyLinkedInstagramClosed");
     let blockedNavigation: { origin: string | null; signInRedirect: boolean } | undefined;
@@ -849,10 +850,14 @@ export async function executeAttempt(
                     );
                     result.runtime.instagramCommentPublished = true;
                 }
-                if (instagramTicket && action.type === "openInstagramDmInZendesk") {
+                if (action.type === "openInstagramDmInZendesk") {
                     const current = new URL(page.url());
                     const id = zendeskTicketId(current);
-                    if (id) instagramTicket.url = new URL(`/agent/tickets/${id}`, current.origin).href;
+                    if (id) {
+                        const ticketUrl = new URL(`/agent/tickets/${id}`, current.origin).href;
+                        if (instagramTicket) instagramTicket.url = ticketUrl;
+                        if (action.interaction !== "comment") matchedInstagramDmTicket = ticketUrl;
+                    }
                 }
                 if (action.type === "openZendeskTicketEvents") eventsOpen = true;
                 if (usesZendeskAccountSession && effectiveStorageState && (
@@ -1267,7 +1272,7 @@ export async function executeAttempt(
                     if ((validation && suppliedTwoFactor) || await detectLiveTwoFactorInput(page!)) {
                         throw new ScreenshotWithheld("Screenshot withheld for a verification challenge.");
                     }
-                    const checkedValues = result.assertions.flatMap(outcome => {
+                    const checkedValues: { locator: Locator; field: string; value: string; center?: boolean }[] = result.assertions.flatMap(outcome => {
                         const assertion = item.assertions[outcome.index];
                         if (outcome.status !== "PASS" || assertion?.type !== "visible") return [];
                         const match = assertion.sourceStep?.trim().match(zendeskEventExpectation);
@@ -1291,12 +1296,24 @@ export async function executeAttempt(
                     if (postedComment && commentFill?.type === "fill") {
                         checkedValues.push({ locator: postedComment, field: "posted comment", value: commentFill.value });
                     } else if (checkedValues.length === 0 && !eventsOpen) {
-                        const lookup = item.actions.findIndex(action => action.type === "openInstagramDmInZendesk" && action.interaction === "comment");
+                        const lookup = item.actions.findIndex(action => action.type === "openInstagramDmInZendesk");
                         const match = item.actions[lookup];
                         if (match?.type === "openInstagramDmInZendesk" && result.actions.some(action => action.index === lookup && action.status === "PASS")) {
-                            const locator = locateInstagramTicketMessage(page!, match.message, "comment");
-                            if (await locator.isVisible()) {
-                                checkedValues.push({ locator, field: "matched comment", value: await locator.innerText({ timeout }) });
+                            const locator = match.interaction === "comment"
+                                ? locateInstagramTicketMessage(page!, match.message, "comment")
+                                : matchedInstagramDmTicket && isMatchedInstagramTicket(page!.url(), matchedInstagramDmTicket)
+                                    ? await findInstagramDmInConversation(page!, match.message, Math.min(timeout, 2000), options.signal)
+                                    : undefined;
+                            if (locator && await locator.isVisible()) {
+                                checkedValues.push({
+                                    locator,
+                                    field: match.interaction === "comment" ? "matched comment" : "matched DM",
+                                    value: await locator.innerText({ timeout }),
+                                    center: true,
+                                });
+                            } else if (match.interaction !== "comment" && matchedInstagramDmTicket
+                                && isMatchedInstagramTicket(page!.url(), matchedInstagramDmTicket)) {
+                                result.screenshotIssue = "Screenshot captured. The matched DM was no longer visible for highlighting.";
                             }
                         }
                     }

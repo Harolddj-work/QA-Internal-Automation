@@ -50,7 +50,7 @@ export async function runAction(
         return;
     }
     if (action.type === "openInstagramDmInZendesk") {
-        await openMatchingInstagramDm(page, action.message, origins, timeout, runtimeSecrets?.signal, action.interaction);
+        await openMatchingInstagramDm(page, action.message, origins, timeout, runtimeSecrets?.signal, action.interaction, action.viewPath);
         return;
     }
     if (action.type === "openZendeskTicketEvents") {
