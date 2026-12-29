@@ -83,6 +83,24 @@ for (const [provider, label, url] of [
         assert.equal(preflight(plan, connected), null);
     });
 }
+
+test("Facebook and TikTok selector-based interactions require a saved social account", () => {
+    for (const [provider, label, url] of [
+        ["facebook", "Facebook", "https://www.facebook.com/permalink.php?story_fbid=1&id=2"],
+        ["tiktok", "TikTok", "https://www.tiktok.com/@test-account/video/123"],
+    ] as const) {
+        const plan: InstructionCase = {
+            ...good,
+            actions: [
+                { ...good.actions[0]!, type: "navigate", url },
+                { type: "click", locator: { strategy: "css", value: "#comment" }, description: "Open comments", sourceStep: "2. Click #comment", mappingSource: "DETERMINISTIC" },
+            ],
+        };
+        const config = { ...options, origins: new Set([new URL(url).origin]), storageState: "zendesk-state.json" };
+        assert.match(preflight(plan, config) ?? "", new RegExp(`Sign in to ${label} in Connections`));
+        assert.equal(preflight(plan, { ...config, browserAccountStorageStates: { [provider]: "saved-state.json" } }), null);
+    }
+});
 test("preflight allows zendesk_api adapter and external zendesk_api assertions for UAT-INT02-005 style cases", () => {
     const zendeskApiPlan: InstructionCase = {
         ...good,

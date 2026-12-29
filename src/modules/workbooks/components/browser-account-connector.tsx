@@ -11,11 +11,13 @@ export function BrowserAccountConnector({
   provider,
   disabled,
   embedded = false,
+  requireReconnect = false,
   onStatusChange,
 }: {
   provider: BrowserAccountProvider;
   disabled?: boolean;
   embedded?: boolean;
+  requireReconnect?: boolean;
   onStatusChange?: (provider: BrowserAccountProvider, signedIn: boolean) => void;
 }) {
   const label = browserAccountProviders[provider].label;
@@ -32,14 +34,15 @@ export function BrowserAccountConnector({
       .then(async response => {
         if (!response.ok) throw new Error(`Could not check ${label} sign-in.`);
         const status = await response.json() as SessionStatus;
-        setSession(status);
-        onStatusChange?.(provider, status.signedIn);
+        const signedIn = status.signedIn && !requireReconnect;
+        setSession({ ...status, signedIn });
+        onStatusChange?.(provider, signedIn);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(`Could not check ${label} sign-in. Reopen Connections to retry.`);
       });
     return () => controller.abort();
-  }, [endpoint, label, onStatusChange, provider]);
+  }, [endpoint, label, onStatusChange, provider, requireReconnect]);
 
   async function update(method: "POST" | "DELETE") {
     const controller = new AbortController();

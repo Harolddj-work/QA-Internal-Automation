@@ -13,7 +13,7 @@ import { isExecutionRunCancelled, watchRunCancellation } from "./run-cancellatio
 import { detectCaseListAuthRequirements, TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
 import { resolveBrowserAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.js";
 import { isSocialWorkflow } from "../../../../apps/worker/src/conversion/utils/social-ticket.js";
-import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
+import { materializeBrowserAccountSessions, requireVerifiedBrowserAccounts } from "@/modules/workbooks/services/browser-account-session";
 import {
   clearZendeskAccountSessionIfMatching,
   getZendeskAccountSessionStatus,
@@ -339,21 +339,24 @@ export async function executeQaRunDirectly(input: {
       }
     }
 
+    const runnableContents = hydratedSelection.map(item => item.content)
+      .filter(content => !content.draft && !content.skipReason?.trim());
     const authReq = !environment
-      ? detectCaseListAuthRequirements(hydratedSelection.map((item) => item.content))
+      ? detectCaseListAuthRequirements(runnableContents)
       : null;
     const expectedZendeskSubdomain =
-      input.zendeskSubdomain?.trim()
-      || authReq?.zendeskStaffSubdomain
+      authReq?.zendeskStaffSubdomain
+      || input.zendeskSubdomain?.trim()
       || authReq?.zendeskApiSubdomain
       || authReq?.zendeskSubdomain
       || null;
 
-    if (!environment && authReq?.requiresZendeskAccountLogin && !input.zendeskOAuthKey) {
+    if (!environment && (authReq?.requiresStrictBrowserSession || (authReq?.requiresZendeskAccountLogin && !input.zendeskOAuthKey))) {
       const validation = await validateZendeskAccountSession(input.userId, {
         expectedSubdomain: expectedZendeskSubdomain,
+        forceRefresh: true,
       });
-      if (validation.outcome === "expired" || validation.outcome === "invalid" || validation.outcome === "disconnected") {
+      if (validation.outcome !== "valid") {
         throw new Error(
           validation.reason
           ?? "Your Zendesk session is no longer valid. Reconnect your account in Connections before running these test cases.",
@@ -366,13 +369,22 @@ export async function executeQaRunDirectly(input: {
       : null;
     const zendeskStorageStatePath = materializedZendesk?.statePath ?? null;
     const browserAccountEnv = await materializeBrowserAccountSessions(input.userId, tempDir);
+    await requireVerifiedBrowserAccounts(
+      input.userId, runnableContents.map(content => ({
+        channel: content.channel, testData: content.testData, testSteps: content.steps, expectedOutput: content.expected,
+      })), browserAccountEnv, cancellation.signal,
+    );
+    if (authReq?.requiresStrictBrowserSession && !zendeskStorageStatePath) {
+      throw new Error("Complete Zendesk Account Sign-In in Connections before starting this run.");
+    }
     const accountStatus = await getZendeskAccountSessionStatus(input.userId);
     const emailConnection = getUserEmailConnection(input.userId);
     if (emailConnection?.config.password) {
       secretValues.push(emailConnection.config.password);
     }
     const resolvedZendeskSubdomain =
-      input.zendeskSubdomain?.trim()
+      authReq?.zendeskStaffSubdomain
+      || input.zendeskSubdomain?.trim()
       || (accountStatus.signedIn ? accountStatus.subdomain : "");
 
     const baseRuntimeEnv: NodeJS.ProcessEnv = {

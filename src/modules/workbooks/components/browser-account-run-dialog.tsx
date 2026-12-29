@@ -26,7 +26,7 @@ export function BrowserAccountRunDialog({ providers, onClose, onContinue, prepar
           <DialogTitle>{preparing ? "Sign in before preparing" : "Sign in before running"}</DialogTitle>
           <DialogDescription>Complete sign-in for the accounts used by the selected cases. Continue once their sessions are saved.</DialogDescription>
         </DialogHeader>
-        {providers.map(provider => <BrowserAccountConnector key={provider} provider={provider} onStatusChange={handleStatus} />)}
+        {providers.map(provider => <BrowserAccountConnector key={provider} provider={provider} requireReconnect={!preparing} onStatusChange={handleStatus} />)}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>{preparing ? "Cancel preparation" : "Cancel run"}</Button>
           <Button type="button" disabled={!providers.every(provider => signedIn[provider])} onClick={onContinue}>{preparing ? "Continue to prepare" : "Continue to run"}</Button>

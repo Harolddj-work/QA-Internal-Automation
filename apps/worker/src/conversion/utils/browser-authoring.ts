@@ -3,7 +3,7 @@ import { browserAccountProviders, type BrowserAccountProvider, browserAccountPro
 import { resolveZendeskTicketCheck } from "./zendesk-ticket-check.js";
 import { facebookPostQuestion, facebookTestMessage, isRequesterId, resolveSocialAuthoring, zendeskOrigin } from "./social-authoring.js";
 import { facebookPost } from "../../execution/facebook-page.js";
-import { socialSearchReference } from "./social-ticket.js";
+import { needsFacebookCustomerSession, socialSearchReference } from "./social-ticket.js";
 import { instagramCommentStep, instagramPostNavigation } from "./instagram-comment.ts";
 
 export interface BrowserAuthoringQuestion {
@@ -134,14 +134,20 @@ export function savedBrowserAuthoringDestination(source: BrowserAuthoringSource)
 }
 
 export function browserAccountForAuthoringSource(source: BrowserAuthoringSource) {
-  const { testSteps, questions, testData, sessionProvider } = resolveBrowserAuthoring(source);
+  const { testSteps, expectedOutput, questions, testData, sessionProvider } = resolveBrowserAuthoring(source);
   if (sessionProvider) return sessionProvider === "zendesk" ? undefined : sessionProvider;
   if (questions.some(question => question.field === "URL")) return undefined;
+  const operation = testSteps.match(/^2\. Zendesk social: (.+)$/m)?.[1]?.trim();
+  if (operation) {
+    const data = fields(testData);
+    const checks = Array.from(expectedOutput.matchAll(/^Zendesk social check: (.+?) = /gm), match => match[1]!);
+    if (needsFacebookCustomerSession(operation, checks, Boolean(data.get("requesterid") || data.get("requestername")))) return "facebook";
+  }
   const startingStep = testSteps.split(/\r?\n/).map(stripNumber).find(Boolean)?.replace(/[.]$/, "") ?? "";
   const destination = startingStep.match(needsNavigation)?.[1];
   if (!destination) return undefined;
-const url = instagramPostNavigation.test(startingStep) || /\b(?:in|from|given in|specified in) test data$/i.test(destination)
-    ? fields(source.testData).get("url")
+  const url = instagramPostNavigation.test(startingStep) || /\b(?:in|from|given in|specified in) test data$/i.test(destination)
+    ? fields(testData).get("url")
     : destination;
   if (!url) return undefined;
   const provider = browserAccountProviderForUrl(url);

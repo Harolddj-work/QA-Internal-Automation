@@ -15,6 +15,8 @@ import {
   isBrowserAccountSignInUrl,
   type BrowserAccountProvider,
 } from "../../../../apps/worker/src/execution/browser-account-session";
+import { probeBrowserAccount, type BrowserAccountProbeOutcome } from "../../../../apps/worker/src/execution/browser-account-probe";
+import { browserAccountForAuthoringSource, type BrowserAuthoringSource } from "../../../../apps/worker/src/conversion/utils/browser-authoring";
 
 const sessionDurationMs = 12 * 60 * 60 * 1000;
 const loginTimeoutMs = 3 * 60 * 1000;
@@ -43,6 +45,69 @@ async function readSession(provider: BrowserAccountProvider, userId: string): Pr
 export async function getBrowserAccountSessionStatus(provider: BrowserAccountProvider, userId: string) {
   const session = await readSession(provider, userId);
   return session ? { signedIn: true, expiresAt: session.expiresAt } : { signedIn: false };
+}
+
+export async function verifyBrowserAccountSessions(
+  userId: string,
+  providers: Iterable<BrowserAccountProvider>,
+  signal?: AbortSignal,
+  materialized?: Readonly<Record<string, string | undefined>>,
+): Promise<{ provider: BrowserAccountProvider; outcome: BrowserAccountProbeOutcome }[]> {
+  type StorageState = NonNullable<Parameters<Browser["newContext"]>[0]>["storageState"];
+  const entries = await Promise.all(Array.from(new Set(providers), async provider => {
+    let state: StorageState;
+    if (materialized) {
+      state = materialized[browserAccountStateVariable(provider)];
+    } else {
+      const saved = await readSession(provider, userId);
+      if (saved) {
+        try {
+          state = JSON.parse(decryptOAuthSecret(saved.encryptedState)) as StorageState;
+        } catch {
+          state = undefined;
+        }
+      }
+    }
+    return { provider, state };
+  }));
+  signal?.throwIfAborted();
+  if (!entries.some(entry => entry.state)) return entries.map(({ provider }) => ({ provider, outcome: "reconnect" }));
+
+  let browser: Browser | undefined;
+  try {
+    const { chromium } = await import("playwright");
+    const launched = await chromium.launch({ headless: true, timeout: 10_000 });
+    browser = launched;
+    signal?.throwIfAborted();
+    return await Promise.all(entries.map(async ({ provider, state }) => ({
+      provider,
+      outcome: await probeBrowserAccount(launched, provider, state, signal),
+    })));
+  } catch {
+    signal?.throwIfAborted();
+    return entries.map(({ provider, state }) => ({ provider, outcome: state ? "unavailable" : "reconnect" }));
+  } finally {
+    await browser?.close().catch(() => undefined);
+  }
+}
+
+export async function requireVerifiedBrowserAccounts(
+  userId: string, sources: readonly BrowserAuthoringSource[],
+  materialized: Readonly<Record<string, string | undefined>>, signal?: AbortSignal,
+): Promise<void> {
+  const providers = sources.flatMap(source => {
+    const provider = browserAccountForAuthoringSource(source);
+    return provider ? [provider] : [];
+  });
+  const checks = await verifyBrowserAccountSessions(userId, providers, signal, materialized);
+  const namesFor = (outcome: BrowserAccountProbeOutcome) => checks
+    .filter(check => check.outcome === outcome).map(check => browserAccountProviders[check.provider].label);
+  const missing = namesFor("reconnect");
+  if (missing.length) throw new Error(`Complete sign-in in Connections before starting this run. Required accounts: ${missing.join(", ")}.`);
+  const unavailable = namesFor("unavailable");
+  if (unavailable.length) {
+    throw new Error(`Workbench couldn't verify the saved sign-in for ${unavailable.join(", ")}. Retry the run when the connection is available.`);
+  }
 }
 
 export async function clearBrowserAccountSession(provider: BrowserAccountProvider, userId: string): Promise<boolean> {

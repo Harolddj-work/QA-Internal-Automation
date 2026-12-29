@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { convertPipelineData } from "../../conversion/processors/conversion.processor.ts";
-import { resolveBrowserAuthoring } from "../../conversion/utils/browser-authoring.ts";
+import { browserAccountForAuthoringSource, resolveBrowserAuthoring } from "../../conversion/utils/browser-authoring.ts";
 import { applySocialSetup, buildSocialUpdates, socialPlan } from "../../qa/social-setup.ts";
 import type { QaCaseContent } from "../../qa/contracts.ts";
 import { executeAttempt, optionsFromEnv, preflight, runBrowserCases } from "../runner.js";
@@ -39,6 +39,28 @@ async function plan() {
     assert.equal(preflight(instruction, options), null);
     return substituteRuntimeTokensInCase(instruction, { runId: "QA-123ABC" });
 }
+
+test("a Zendesk-first Facebook check asks for the customer session when it reads the social profile", async () => {
+    const instruction = await plan();
+    const navigation = instruction.actions[0]!;
+    const lookup = instruction.actions[1]!;
+    assert.equal(navigation.type, "navigate");
+    assert.equal(lookup.type, "socialTicket");
+    navigation.url = origin + "/agent/";
+    lookup.data.url = navigation.url;
+    lookup.operation = "Find social ticket";
+    instruction.assertions = [{ type: "socialCheck", check: "Requester", expected: "Test customer", description: "Verify the Zendesk requester", mappingSource: "DETERMINISTIC" }];
+    const source = {
+        channel: "Web",
+        testSteps: "1. Navigate to the URL in Test Data\n2. Zendesk social: Find social ticket",
+        testData: `URL: ${navigation.url}\nPlatform: Facebook Messenger\nMessage text: ${lookup.message}\nZendesk search: ${lookup.searchUrl}`,
+        expectedOutput: "Zendesk social check: Requester = Test customer",
+    };
+    assert.equal(browserAccountForAuthoringSource(source), "facebook");
+    assert.match(preflight(instruction, { ...options, browserAccountStorageStates: {} }) ?? "", /Sign in to Facebook/);
+    assert.equal(preflight(instruction, options), null);
+    assert.equal(browserAccountForAuthoringSource({ ...source, testData: source.testData + "\nRequester ID: 123" }), undefined);
+});
 
 test("a Messenger case correlates the exact message and checks the ticket before accepting a result", async () => {
     const item = await plan();

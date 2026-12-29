@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Locator, Page } from "playwright";
 import type { PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
-import { socialSearchReference } from "../conversion/utils/social-ticket.js";
+import { needsFacebookCustomerSession, socialSearchReference } from "../conversion/utils/social-ticket.js";
 import { isRequesterId } from "../conversion/utils/social-authoring.js";
 import { findMatchingViewForTicket, openTicketInZendeskUi, openView, ticketInView, zendeskClient } from "./zendesk-ticket-check.js";
 import { assertApprovedUrl, type Observation } from "./browser.js";
@@ -49,6 +49,10 @@ export function socialPreflight(action: Action, url: string, options: RunnerOpti
     requireValue(action.message.includes(reference),
         "Use the same unique reference in the customer message and Zendesk comment search.");
     requireValue(options.storageState || options.zendeskOAuthToken, "Connect the Zendesk test account for ticket verification.");
+    if (needsFacebookCustomerSession(action.operation, checks.map(check => check.check),
+        Boolean(action.data["requester id"] || action.data["requester name"]?.trim()))) {
+        requireValue(options.browserAccountStorageStates?.facebook, "Sign in to Facebook in Connections before running this case.");
+    }
     if (checks.some(check => check.check === "Requester") && action.data["requester id"]) {
         requireValue(isRequesterId(action.data["requester id"]), "The configured Zendesk requester ID must be a positive number.");
     }
@@ -57,7 +61,6 @@ export function socialPreflight(action: Action, url: string, options: RunnerOpti
             "The Zendesk connection and the ticket search must use the same test account.");
     }
     if (action.operation === "Post Facebook comment") {
-        requireValue(options.browserAccountStorageStates?.facebook, "Connect the Facebook test customer account before posting.");
         requireValue(action.data.platform === "Facebook Post", "Select Facebook Post for a public comment.");
         requireValue(facebookPost(url), "Enter a direct Facebook post permalink. No comment was sent.");
     } else if (action.operation === "Send Messenger message" || action.operation === "Submit positive CSAT") {

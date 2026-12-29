@@ -24,15 +24,18 @@ import {
   registerAutomationInteraction,
   unregisterAutomationInteraction,
 } from "@/modules/automation/services/automation-interactions";
-import { TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
-import { materializeZendeskStorageStateFile } from "@/modules/workbooks/services/zendesk-account-session";
-import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
+import { detectCaseListAuthRequirements, TWO_FACTOR_TIMEOUT_MS } from "@/modules/workbooks/services/auth-requirements";
+import { materializeZendeskStorageStateFile, validateZendeskAccountSession } from "@/modules/workbooks/services/zendesk-account-session";
+import { materializeBrowserAccountSessions, requireVerifiedBrowserAccounts } from "@/modules/workbooks/services/browser-account-session";
 import { getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { runWorkerCommand } from "@/modules/automation/services/worker-command";
 import { isExecutionRunCancelled, watchRunCancellation } from "@/modules/automation/services/run-cancellation";
 import { findWorkflowRunDirectory } from "@/modules/automation/services/workflow-artifacts";
 import { requireWorkbookProject, safeWorkbookName } from "@/modules/workbooks/services/workbook-project";
 import { runWorkflow } from "../../../../apps/worker/src/workflow/workflow.ts";
+import { readWorkbook } from "../../../../apps/worker/src/pipeline/readWorkbook.js";
+import { extractWorksheetCases, findHeaderMap, flagWorksheetDuplicates } from "../../../../apps/worker/src/pipeline/normalize.js";
+import { EXCLUDED_SHEET_NAMES } from "../../../../apps/worker/src/pipeline/processWorkbook.js";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -480,6 +483,29 @@ export async function POST(
     const workbookBytes = new Uint8Array(
       await upload.arrayBuffer()
     );
+    const workbook = await readWorkbook(Buffer.from(workbookBytes));
+    const runnableCases = workbook.worksheets.flatMap(sheet => {
+      if (EXCLUDED_SHEET_NAMES.has(sheet.name.trim().toLowerCase())) return [];
+      const header = findHeaderMap(sheet);
+      if (!header) return [];
+      const rows = extractWorksheetCases(sheet, header);
+      flagWorksheetDuplicates(rows);
+      return rows.filter(row => row.classification === "READY_FOR_PLANNING");
+    });
+    const authRequirements = detectCaseListAuthRequirements(runnableCases.map(row => ({
+      channel: row.channel, testData: row.testData, steps: row.testSteps, expected: row.expectedOutput,
+    })));
+    const checkZendesk = authRequirements.requiresStrictBrowserSession
+      || (authRequirements.requiresZendeskAccountLogin && !zendeskOAuthKey);
+    if (checkZendesk) {
+      const validation = await validateZendeskAccountSession(auth.user.id, {
+        expectedSubdomain: authRequirements.zendeskStaffSubdomain ?? authRequirements.zendeskApiSubdomain,
+        forceRefresh: true,
+      });
+      if (validation.outcome !== "valid") {
+        throw new Error(validation.reason ?? "Complete Zendesk Account Sign-In in Connections before starting this run.");
+      }
+    }
 
     // Preserve existing automatic origin detection locally.
     // Never authorize arbitrary workbook URLs on Vercel.
@@ -515,6 +541,10 @@ export async function POST(
       temporaryDirectory,
     );
     const browserAccountEnv = await materializeBrowserAccountSessions(auth.user.id, temporaryDirectory);
+    await requireVerifiedBrowserAccounts(auth.user.id, runnableCases, browserAccountEnv, cancellation.signal);
+    if (checkZendesk && !zendeskStorageStatePath) {
+      throw new Error("Complete Zendesk Account Sign-In in Connections before starting this run.");
+    }
     const workflowEnv = {
       ...envOverrides,
       QA_USAGE_PROJECT_ID: projectId,

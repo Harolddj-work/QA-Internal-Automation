@@ -43,3 +43,12 @@ export function socialSearchReference(value: string): string | undefined {
 export function isSocialWorkflow(steps: string | null | undefined): boolean {
     return /^2\. Zendesk social: /m.test(steps ?? "");
 }
+
+export function needsFacebookCustomerSession(
+    operation: string | undefined, checks: readonly string[], hasRequester: boolean,
+): boolean {
+    return operation === "Send Messenger message" || operation === "Post Facebook comment"
+        || operation === "Submit positive CSAT" || operation === "Send first public reply"
+        || operation === "Apply FCR macro" || operation === "Resolve with custom reply"
+        || checks.includes("Public reply") || (checks.includes("Requester") && !hasRequester);
+}

@@ -144,6 +144,33 @@ test("linked comment checks use the sender's current text and replace legacy cop
     }
 });
 
+test("a linked Instagram DM run blocks both cases when their saved sign-ins are missing", async () => {
+    const message = "BIMB UAT-IGM-01 {{QA_RUN_ID}} - Hello, this is a test message.";
+    const origin = "https://fixture.zendesk.com";
+    const { instructions } = await convertPipelineData({
+        cases: [{
+            testCaseId: "DM-CHECK", sourceSheet: "Cases", sourceRow: 2, channel: "Web", classification: "READY_FOR_PLANNING",
+            testData: `URL: ${origin}/agent/\nInstagram send case: DM-SEND\nMessage text: ${message}`,
+            testSteps: "1. Navigate to the URL in Test Data\n2. Open matching Instagram DM ticket in Zendesk Views using Message text from Test Data",
+            expectedOutput: `URL contains ${origin}/agent/tickets/`,
+        }, {
+            testCaseId: "DM-SEND", sourceSheet: "Cases", sourceRow: 3, channel: "Web", classification: "READY_FOR_PLANNING",
+            testData: `URL: https://www.instagram.com/demo.hub.page/\nMessage text: ${message}`,
+            testSteps: "1. Navigate to the URL in Test Data\n2. Send an Instagram DM",
+            expectedOutput: "The sent message is visible",
+        }],
+    }, undefined, undefined, undefined, { browserMode: "strict", deterministicOnly: true });
+    assert.ok(instructions.every(plan => plan.status === "READY"));
+    const results = await runBrowserCases(instructions, {
+        ...optionsFromEnv({ QA_ALLOWED_ORIGINS: `https://www.instagram.com,${origin}` }),
+        allowRepeat: true,
+    });
+    assert.deepEqual(results.map(result => result.testCaseId), ["DM-SEND", "DM-CHECK"]);
+    assert.ok(results.every(result => result.disposition === "PREFLIGHT_BLOCKED" && result.attempts.length === 0));
+    assert.match(results[0]?.remarks ?? "", /Instagram.*sign.?in|sign.?in.*Instagram/i);
+    assert.match(results[1]?.remarks ?? "", /Zendesk Account Sign-In/i);
+});
+
 test("stops at the first confirmed Instagram DM and highlights the original message", async () => {
     const browser = await chromium.launch();
     try {

@@ -29,7 +29,7 @@ import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-polic
 import { applySocialSetup } from "../../../../../../apps/worker/src/qa/social-setup.js";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
 import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
-import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
+import { getBrowserAccountSessionStatus, verifyBrowserAccountSessions } from "@/modules/workbooks/services/browser-account-session";
 import {
   getZendeskAccountSessionStatus,
   validateZendeskAccountSession,
@@ -337,28 +337,38 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           }
           const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
           const [statuses, savedAccount, accountValidation] = await Promise.all([
-            Promise.all(Array.from(required, async provider => ({
-              provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
-            }))),
+            preparing
+              ? Promise.all(Array.from(required, async provider => ({
+                provider, outcome: (await getBrowserAccountSessionStatus(provider, auth.user.id)).signedIn ? "valid" : "reconnect",
+              })))
+              : verifyBrowserAccountSessions(auth.user.id, required, request.signal),
             // Preparation only needs a saved session for the site. Run checks verify it live.
             preparing && needsStaffSession && !environment
               ? getZendeskAccountSessionStatus(auth.user.id)
               : null,
             !preparing && !environment && zendesk.requiresZendeskAccountLogin
-              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
+              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite, forceRefresh: true })
               : null,
           ]);
           const account = savedAccount?.signedIn ? savedAccount : accountValidation?.session ?? null;
           const hasZendeskAccount = Boolean(
             account
             && (!accountSite || account.subdomain === accountSite)
-            && (preparing
-              || accountValidation?.outcome === "valid"
-              || accountValidation?.outcome === "unavailable"
-              || accountValidation?.outcome === "permission_denied"),
+            && (preparing || accountValidation?.outcome === "valid"),
           );
-          const missing = statuses.filter(status => !status.signedIn).map(status => status.provider);
+          const missing = statuses.filter(status => status.outcome === "reconnect").map(status => status.provider);
           if (!preparing) {
+            const unavailable = statuses.filter(status => status.outcome === "unavailable")
+              .map(status => browserAccountProviders[status.provider].label);
+            if (unavailable.length) {
+              return problem(`Workbench couldn't verify the saved sign-in for ${unavailable.join(", ")}. Retry the run when the connection is available.`, 503);
+            }
+            if (accountValidation?.outcome === "unavailable" || accountValidation?.outcome === "permission_denied") {
+              return problem(
+                accountValidation.reason ?? "Workbench couldn't verify Zendesk Account Sign-In. Check the sandbox connection and try again.",
+                accountValidation.outcome === "permission_denied" ? 403 : 503,
+              );
+            }
             return Response.json({
               missing, zendesk, zendeskAccount: account, hasZendeskAccount,
               ...(accountValidation
