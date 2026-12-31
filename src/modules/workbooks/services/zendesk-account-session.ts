@@ -214,6 +214,10 @@ async function writeStoredSessionAtomically(
   getCache().set(record.userId, record);
 }
 
+export function transferAgentSessionKey(userId: string): string {
+  return `${userId}:transfer`;
+}
+
 export async function getZendeskAccountSessionStatus(
   userId: string,
 ): Promise<ZendeskAccountSessionStatus> {

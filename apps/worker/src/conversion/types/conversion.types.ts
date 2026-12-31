@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { socialActionFields, socialCheckFields } from "../utils/social-ticket.js";
+import { dynamicWorkflowActionFields, dynamicCheckAssertionFields } from "../utils/dynamic-workflow.js";
 
 export const LocatorSchema = z.object({
   strategy: z.enum(["role", "label", "placeholder", "text", "testId", "css", "xpath"]),
@@ -27,6 +28,7 @@ const BaseAssertion = z.object({
 
 export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend(socialActionFields).strict(),
+  BaseAction.extend(dynamicWorkflowActionFields).strict(),
   BaseAction.extend({ type: z.literal("navigate"), url: z.string().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("click"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("fill"), locator: LocatorSchema, value: z.string() }).strict(),
@@ -52,6 +54,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
 
 export const AssertionSchema = z.discriminatedUnion("type", [
   BaseAssertion.extend(socialCheckFields).strict(),
+  BaseAssertion.extend(dynamicCheckAssertionFields).strict(),
   BaseAssertion.extend({ type: z.literal("visible"), locator: LocatorSchema, anyMatch: z.literal(true).optional() }).strict(),
   BaseAssertion.extend({ type: z.literal("hidden"), locator: LocatorSchema }).strict(),
   BaseAssertion.extend({ type: z.literal("text"), locator: LocatorSchema, expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),

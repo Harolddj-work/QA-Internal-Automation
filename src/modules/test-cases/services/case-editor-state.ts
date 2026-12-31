@@ -17,6 +17,7 @@ import {
 } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { hasNluExpectation } from "../../../../apps/worker/src/qa/nlu-validation.ts";
 import {
+  credentialReviewMarker,
   maskFieldForHiddenEditing,
   restoreHiddenMasksToTokens,
 } from "../../../infrastructure/security/qa-credentials.ts";
@@ -845,6 +846,26 @@ function selectPrimaryRequirement(
   );
 }
 
+export function isReadyImportedDraft(
+  item: LibraryCase,
+  preparation: CasePreparation | undefined,
+): boolean {
+  if (!item.content.draft) return false;
+  if (!item.content.sourceFile?.trim()) return false;
+  if (preparation?.status !== "READY") return false;
+  if (!item.content.steps.trim() || !item.content.expected.trim()) return false;
+  const fields = [
+    item.content.title,
+    item.content.precondition,
+    item.content.testData,
+    item.content.steps,
+    item.content.expected,
+    item.content.loginGroup ?? "",
+    item.content.skipReason ?? "",
+  ];
+  return !fields.some((field) => field.includes(credentialReviewMarker));
+}
+
 export function partitionSelectionForExecution(
   cases: readonly LibraryCase[],
   preparedById: ReadonlyMap<string, CasePreparation> | Record<string, CasePreparation>,
@@ -856,11 +877,11 @@ export function partitionSelectionForExecution(
   for (const item of cases) {
     if (item.retired) continue;
 
-    if (item.content.draft) {
+    const preparation = lookupPreparationForCase(item, preparedById);
+
+    if (item.content.draft && !isReadyImportedDraft(item, preparation)) {
       continue;
     }
-
-    const preparation = lookupPreparationForCase(item, preparedById);
 
     if (!preparation) {
       if (item.content.skipReason?.trim()) {

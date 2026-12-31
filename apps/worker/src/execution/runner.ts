@@ -1,4 +1,5 @@
 import { runSocialTicket, socialPreflight } from "./social-ticket.js";
+import { dynamicWorkflowPreflight, runDynamicWorkflow } from "./dynamic-workflow.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { capturePage, captureWithScreenshotRetry, captureZendeskTicketHighlight, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
@@ -67,7 +68,9 @@ import {
 } from "./api-validation.js";
 import {
     generateQaRunId,
+    bindDynamicTicket,
     bindSocialTicket,
+    dynamicLink,
     ticketCheckSource,
     socialLink,
     orderCasesBySubmissionDependency,
@@ -132,11 +135,13 @@ export interface RunnerOptions {
     assertionTimeout: number;
     headless: boolean;
     storageState?: string;
+    transferStorageState?: string;
     browserAccountStorageStates?: Partial<Record<BrowserAccountProvider, string>>;
     captureText: boolean;
     allowRepeat: boolean;
     screenshotDirectory?: string;
     ticketSubmissionCases?: ReadonlyMap<string, string>;
+    selectedCaseIds?: ReadonlySet<string>;
     evidenceSecrets?: readonly string[];
     zendeskOAuthToken?: string;
     zendeskSubdomain?: string;
@@ -189,6 +194,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         assertionTimeout: timeout("QA_ASSERTION_TIMEOUT_MS", 10000),
         headless: env.QA_HEADLESS !== "false",
         ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}),
+        ...(env.QA_ZENDESK_TRANSFER_STORAGE_STATE ? { transferStorageState: env.QA_ZENDESK_TRANSFER_STORAGE_STATE } : {}),
         browserAccountStorageStates: Object.fromEntries(browserAccountProviderIds.map(provider => [provider, env[browserAccountStateVariable(provider)]])),
         captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
@@ -227,6 +233,23 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
             return errorKind(error);
         }
     }
+    const dynamicAction = item.actions.find(action => action.type === "dynamicWorkflow");
+    if (dynamicAction || item.assertions.some(assertion => assertion.type === "dynamicCheck")) {
+        if (!dynamicAction || item.assertions.some(assertion => assertion.type !== "dynamicCheck")) {
+            return "Dynamic workflows require a dynamicWorkflow action and dynamicCheck assertions.";
+        }
+        const firstNav = item.actions[0]?.type === "navigate" ? item.actions[0].url : undefined;
+        try {
+            dynamicWorkflowPreflight(
+                dynamicAction,
+                firstNav,
+                options,
+                item.assertions.filter(assertion => assertion.type === "dynamicCheck"),
+            );
+        } catch (error) {
+            return errorKind(error);
+        }
+    }
     const ticketCheck = item.assertions.some(isTicketCheckAssertion);
     if (ticketCheck) {
         const problem = ticketCheckPreflight(item.actions, item.assertions, options);
@@ -260,7 +283,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
     );
     const unavailable = item.requiredAdapters.filter((adapter) => {
         if (adapter === "playwright") return false;
-        if (adapter === "zendesk_api" && (usesBrowserZendeskApi || hasZendeskExternalAssertion || social)) return false;
+        if (adapter === "zendesk_api" && (usesBrowserZendeskApi || hasZendeskExternalAssertion || social || dynamicAction?.usesZendesk)) return false;
         return true;
     });
     if (unavailable.length)
@@ -284,7 +307,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         return `Set QA_ALLOW_REPEAT=1 only after authorizing up to ${MAX_ATTEMPTS} total attempts in a test environment.`;
     if (usesBrowserNavigation && !origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
-    if (item.actions[0]?.type !== "navigate" && item.actions[0]?.type !== "sendEmail")
+    if (item.actions[0]?.type !== "navigate" && item.actions[0]?.type !== "sendEmail" && item.actions[0]?.type !== "dynamicWorkflow")
         return "A fresh browser context requires an explicit initial Navigate or Send email action; no URL is inferred from preconditions.";
     if (!options.environmentLogin && item.actions.some(action => action.type === "fill" && environmentLoginField(action.value)))
         return "Configure a browser login for the selected project environment.";
@@ -648,6 +671,7 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
         let lastEmailReply: ReceivedEmailReply | undefined;
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         let socialResult: Awaited<ReturnType<typeof runSocialTicket>> | undefined;
+        let dynamicResult: Awaited<ReturnType<typeof runDynamicWorkflow>> | undefined;
         for (const [index, action] of item.actions.entries()) {
             activeStepIndex = index;
             try {
@@ -705,6 +729,24 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                     if (socialResult.requesterName) extra?.recordSocialRequesterName?.(socialResult.requesterName);
                     if (isZendeskAgentUrl(page.url())) verifiedZendeskTicketId = socialResult.id;
                     result.actions.push({ index, status: "PASS", detail: "Matched Zendesk ticket #" + socialResult.id + "." });
+                    continue;
+                }
+                if (action.type === "dynamicWorkflow") {
+                    const checks = item.assertions.filter(assertion => assertion.type === "dynamicCheck");
+                    const preboundId = Number(action.ticketId);
+                    if (Number.isSafeInteger(preboundId) && preboundId > 0) verifiedZendeskTicketId = preboundId;
+                    progress?.(action.description || "Running dynamic workflow.");
+                    dynamicResult = await runDynamicWorkflow(page, action, checks, options, async message => {
+                        progress?.(message);
+                        logCollector.push("info", "runner", message, index);
+                        await extra?.reportSocialProgress?.(message);
+                    });
+                    if (dynamicResult.id) {
+                        result.runtime.submittedTicketId = dynamicResult.id;
+                        if (isZendeskAgentUrl(page.url())) verifiedZendeskTicketId = dynamicResult.id;
+                    }
+                    if (dynamicResult.requesterName) extra?.recordSocialRequesterName?.(dynamicResult.requesterName);
+                    result.actions.push({ index, status: "PASS", detail: dynamicResult.detail });
                     continue;
                 }
                 if (action === ticketNavigation && submittedSubject) {
@@ -1132,6 +1174,15 @@ if (usesZendeskAccountSession && effectiveStorageState && (
                     result.assertions.push({ index, status: outcome.passed ? "PASS" : "FAIL", detail: outcome.detail, evidence: outcome.detail });
                     continue;
                 }
+                if (assertion.type === "dynamicCheck") {
+                    const outcome = dynamicResult?.outcomes[index];
+                    if (!outcome) throw new Error("Missing dynamic workflow check evidence.");
+                    if (!outcome.passed) {
+                        logCollector.push("error", "runner", `Assertion ${index + 1} (dynamicCheck:${assertion.kind}): ${outcome.detail}`, index);
+                    }
+                    result.assertions.push({ index, status: outcome.passed ? "PASS" : "FAIL", detail: outcome.detail, evidence: outcome.detail });
+                    continue;
+                }
                 if (assertion.type === "emailReply") {
                     const outcome = evaluateEmailReplyAssertion(lastEmailReply, assertion, sensitiveValues);
                     if (!outcome.passed) {
@@ -1407,6 +1458,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         }
         const submissionResults = new Map<string, LinkedSubmissionRecord>();
         const verifiedTickets = new Map<string, { id: number; origin: string }>();
+        const dynamicTickets = new Map<string, { id: number; requesterName?: string }>();
         const socialResults = new Map<string, {
             action: Extract<InstructionCase["actions"][number], { type: "socialTicket" }>;
             id?: number;
@@ -1503,7 +1555,10 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     const linked = verifiedTickets.get(ticketSource.toLowerCase());
                     const nav = runnableItem.actions[0];
                     if (!linked || nav?.type !== "navigate" || new URL(nav.url).origin !== linked.origin) {
-                        const reason = !items.some(entry => entry.testCaseId.toLowerCase() === ticketSource.toLowerCase())
+                        const ticketSourceLower = ticketSource.toLowerCase();
+                        const included = items.some(entry => entry.testCaseId.toLowerCase() === ticketSourceLower)
+                            || Boolean(options.selectedCaseIds?.has(ticketSourceLower));
+                        const reason = !included
                             ? "Select the ticket creation case " + ticketSource + " in the same run."
                             : "Case " + ticketSource + " did not pass with a verified ticket for this Zendesk account.";
                         results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
@@ -1519,7 +1574,9 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     const linked = socialResults.get(socialSource.toLowerCase());
                     const bound = linked?.id ? bindSocialTicket(runnableItem, linked.action, linked.id, linked.requesterName) : undefined;
                     if (!bound) {
-                        const included = items.some(entry => entry.testCaseId.toLowerCase() === socialSource.toLowerCase());
+                        const socialSourceLower = socialSource.toLowerCase();
+                        const included = items.some(entry => entry.testCaseId.toLowerCase() === socialSourceLower)
+                            || Boolean(options.selectedCaseIds?.has(socialSourceLower));
                         const reason = !included
                             ? "Select the ticket creation case " + socialSource + " in the same run."
                             : !linked?.id
@@ -1531,6 +1588,29 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     }
                     runnableItem = bound;
                     progress("Using verified Zendesk ticket #" + linked!.id + " from " + socialSource + ".");
+                }
+                const dynamicSource = dynamicLink(runnableItem);
+                if (dynamicSource) {
+                    const sourceKeyLower = dynamicSource.toLowerCase();
+                    const dynRecord = dynamicTickets.get(sourceKeyLower);
+                    const socialRecord = socialResults.get(sourceKeyLower);
+                    const linkedId = dynRecord?.id
+                        ?? verifiedTickets.get(sourceKeyLower)?.id
+                        ?? socialRecord?.id;
+                    const linkedRequesterName = dynRecord?.requesterName ?? socialRecord?.requesterName;
+                    const bound = linkedId ? bindDynamicTicket(runnableItem, linkedId, linkedRequesterName) : undefined;
+                    if (!bound) {
+                        const included = items.some(entry => entry.testCaseId.toLowerCase() === sourceKeyLower)
+                            || Boolean(options.selectedCaseIds?.has(sourceKeyLower));
+                        const reason = !included
+                            ? "Select the ticket creation case " + dynamicSource + " in the same run."
+                            : "Ticket creation case " + dynamicSource + " did not pass with a verified Zendesk ticket.";
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                    runnableItem = bound;
+                    progress("Using verified Zendesk ticket #" + linkedId + " from " + dynamicSource + ".");
                 }
                 let initialApiCache: Map<string, CachedApiResponse> | undefined;
                 let linkedAgentTicket: { url: string; subject: string } | undefined;
@@ -1707,9 +1787,16 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const verifiedId = lastAttempt?.runtime.submittedTicketId;
                 if (summary.status === "PASS" && typeof verifiedId === "number" && Number.isSafeInteger(verifiedId) && verifiedId > 0) {
+                    dynamicTickets.set(item.testCaseId.trim().toLowerCase(), {
+                        id: verifiedId,
+                        ...(lastSocialRequesterName ? { requesterName: lastSocialRequesterName } : {}),
+                    });
                     const nav = runnableItem.actions.find(action => action.type === "navigate" && isZendeskAgentUrl(action.url));
+                    const dynAct = runnableItem.actions.find(action => action.type === "dynamicWorkflow");
                     const origin = creator?.type === "socialTicket" ? new URL(creator.searchUrl).origin :
-                        nav?.type === "navigate" && ticketSubjectFill(item) ? new URL(nav.url).origin : undefined;
+                        dynAct?.type === "dynamicWorkflow" && dynAct.zendeskOrigin ? dynAct.zendeskOrigin :
+                        nav?.type === "navigate" && ticketSubjectFill(item) ? new URL(nav.url).origin :
+                        options.zendeskSubdomain ? `https://${options.zendeskSubdomain.trim().toLowerCase()}.zendesk.com` : undefined;
                     if (origin) verifiedTickets.set(item.testCaseId.trim().toLowerCase(), { id: verifiedId, origin });
                 }
                 await attachApiValidation(summary, capturedTicket);

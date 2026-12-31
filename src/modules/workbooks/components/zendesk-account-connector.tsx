@@ -40,6 +40,7 @@ export interface ZendeskAccountConnectorProps {
   accountSession: SignedInZendeskAccount | null;
   disabled?: boolean;
   lockSite?: boolean;
+  transferAgent?: boolean;
   onSessionChange: (session: SignedInZendeskAccount | null) => void;
 }
 
@@ -56,8 +57,10 @@ export function ZendeskAccountConnector({
   accountSession,
   disabled = false,
   lockSite = false,
+  transferAgent = false,
   onSessionChange,
 }: ZendeskAccountConnectorProps) {
+  const sessionApiBase = transferAgent ? "/api/zendesk-session?agent=transfer" : "/api/zendesk-session";
   const [subdomainInput, setSubdomainInput] = React.useState(
     detectedSubdomain ?? "",
   );
@@ -93,10 +96,10 @@ export function ZendeskAccountConnector({
     setVerificationNotice(null);
     setIsSigningIn(true);
     try {
-      const response = await fetch("/api/zendesk-session", {
+      const response = await fetch(sessionApiBase, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subdomain: cleaned }),
+        body: JSON.stringify({ subdomain: cleaned, ...(transferAgent ? { agent: "transfer" } : {}) }),
       });
       const payload = (await response.json().catch(() => null)) as
         | SignedInZendeskAccount
@@ -128,7 +131,11 @@ export function ZendeskAccountConnector({
     setVerificationNotice(null);
     setExpiredNotice(null);
     try {
-      const query = new URLSearchParams({ verify: "1", subdomain: accountSession.subdomain });
+      const query = new URLSearchParams({
+        verify: "1",
+        subdomain: accountSession.subdomain,
+        ...(transferAgent ? { agent: "transfer" } : {}),
+      });
       const response = await fetch(`/api/zendesk-session?${query.toString()}`, {
         cache: "no-store",
       });
@@ -179,7 +186,7 @@ export function ZendeskAccountConnector({
     setExpiredNotice(null);
     setVerificationNotice(null);
     try {
-      await fetch("/api/zendesk-session", { method: "DELETE" });
+      await fetch(sessionApiBase, { method: "DELETE" });
       onSessionChange(null);
     } catch {
       setError("Unable to clear your saved Zendesk session.");
@@ -339,7 +346,7 @@ export function ZendeskAccountConnector({
           ) : (
             <>
               <ExternalLink className="h-4 w-4" aria-hidden="true" />
-              {expiredNotice ? "Reconnect" : "Sign in to Zendesk"}
+              {expiredNotice ? "Reconnect" : transferAgent ? "Sign in Agent B (Transfer Only)" : "Sign in to Zendesk"}
             </>
           )}
         </Button>

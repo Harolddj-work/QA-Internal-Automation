@@ -117,6 +117,7 @@ import {
   buildOutgoingCaseContent,
   createDefaultConversationFromContent,
   getProvenanceLabel,
+  isReadyImportedDraft,
   partitionSelectionForExecution,
   READINESS_DISPLAY_LABELS,
   validateConversationDraft,
@@ -134,8 +135,10 @@ import { ZendeskOAuthModal } from "@/modules/workbooks/components/zendesk-oauth-
 import type { SignedInZendeskAccount } from "@/modules/workbooks/components/zendesk-account-connector";
 import type { ConnectedEmailAccount } from "@/modules/workbooks/components/email-connector";
 import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
-import { BrowserPreparationQuestions } from "./browser-preparation-questions";
+import { BrowserPreparationQuestions, TicketSourceEditor } from "./browser-preparation-questions";
 import { SocialSetupDialog, socialRows } from "./social-setup-dialog";
+import { CaseOutcomeEvidenceDialog } from "./case-outcome-evidence-dialog";
+import { findMissingDynamicDependency } from "../services/dynamic-dependencies";
 import { PreparationProgressPanel, type PreparationActivity } from "./preparation-progress-panel";
 import { BrowserAccountRunDialog } from "@/modules/workbooks/components/browser-account-run-dialog";
 import {
@@ -392,6 +395,15 @@ function compactPrepBadge(
   if (item.retired) {
     return { label: "Retired", title: "Case is retired from active runs.", variant: "muted" };
   }
+  if (item.content.draft && !isReadyImportedDraft(item, preparation)) {
+    return needsCredentialReview(item.content)
+      ? {
+        label: "Review",
+        title: "Draft requires credential review before running.",
+        variant: "gold",
+      }
+      : { label: "Draft", title: "Draft test case (incomplete).", variant: "muted" };
+  }
   if (preparation) {
     if (preparation.status === "SKIPPED") {
       return { label: "Skipped", title: preparationLabels.SKIPPED, variant: "muted" };
@@ -529,6 +541,10 @@ export function QaCaseLibrary({
   const [prepDetailTarget, setPrepDetailTarget] = useState<{
     item: LibraryCase;
     preparation: CasePreparation;
+  } | null>(null);
+  const [outcomeModalTarget, setOutcomeModalTarget] = useState<{
+    item: LibraryCase;
+    runId: string;
   } | null>(null);
 
   // Collapsible section dropdowns (divide Upload vs. Test Cases to reduce crowding)
@@ -885,8 +901,20 @@ export function QaCaseLibrary({
 
   const isWorksheetSubsetActive = effectiveIncludedWorksheets !== null;
 
+  const resetViewOnFilterChange = useCallback(() => {
+    setSelected([]);
+    setCasePage(1);
+    setExcludedListOpen(false);
+    setInlineRun(null);
+    setMessage("");
+    setError("");
+    setPreparationActivity(null);
+    setPrepVerificationSummary(null);
+  }, []);
+
   const toggleWorksheetIncluded = useCallback(
     (sheetName: string) => {
+      resetViewOnFilterChange();
       setIncludedWorksheets((current) => {
         const base = current === null ? availableWorksheets : current;
         const exists = base.includes(sheetName);
@@ -902,7 +930,7 @@ export function QaCaseLibrary({
         return next;
       });
     },
-    [availableWorksheets],
+    [availableWorksheets, resetViewOnFilterChange],
   );
 
   const matchesFileAndWorksheetScope = useCallback(
@@ -965,7 +993,8 @@ export function QaCaseLibrary({
     });
     if (!stale.length) return;
     const selected = socialRows(stale, environmentId)
-      .filter(({ item, plan }) => {
+      .filter(({ item, legacySocialPlan: plan }) => {
+        if (!plan) return false;
         const prompts = prepFor(item)?.browserQuestions ?? [];
         if (prompts.some(q => q.field === "Requester ID")) return true;
         if (plan.operation === "Find social ticket") return false;
@@ -1031,21 +1060,34 @@ export function QaCaseLibrary({
     [pagedVisible],
   );
   const selectedActive = useMemo(
-    () => selected.filter((id) => active.some((item) => item.id === id)),
-    [selected, active],
+    () => selected.filter((id) => visibleActive.some((item) => item.id === id)),
+    [selected, visibleActive],
   );
   const scopedActive = useMemo(
     () => active.filter(matchesFileAndWorksheetScope),
     [active, matchesFileAndWorksheetScope],
   );
+  const searchScopedActive = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    if (!query) return scopedActive;
+    return scopedActive.filter((item) =>
+      `${item.case_key} ${item.content.title} ${item.content.steps} ${item.content.expected} ${item.content.channel ?? ""} ${item.content.sourceSheet ?? ""} ${item.content.sourceFile ?? ""}`
+        .toLowerCase()
+        .includes(query),
+    );
+  }, [scopedActive, filter]);
   const activePartition = useMemo(
     () => partitionSelectionForExecution(scopedActive, prepared),
     [scopedActive, prepared],
   );
+  const visiblePartition = useMemo(
+    () => partitionSelectionForExecution(visibleActive, prepared),
+    [visibleActive, prepared],
+  );
   const ready = activePartition.runnable;
   const selectedCases = useMemo(
-    () => active.filter((item) => selectedActive.includes(item.id)),
-    [active, selectedActive],
+    () => visibleActive.filter((item) => selectedActive.includes(item.id)),
+    [visibleActive, selectedActive],
   );
   const selectedPartition = useMemo(
     () => partitionSelectionForExecution(selectedCases, prepared),
@@ -1053,10 +1095,10 @@ export function QaCaseLibrary({
   );
   const failedActiveIds = useMemo(
     () =>
-      active
+      searchScopedActive
         .filter(item => isFailedResult(currentCaseOutcome(item, outcomes)?.status))
         .map((item) => item.id),
-    [active, outcomes],
+    [searchScopedActive, outcomes],
   );
   const selectedReady = useMemo(
     () => selectedPartition.runnable.map((item) => item.id),
@@ -1081,29 +1123,50 @@ export function QaCaseLibrary({
   const nonActionableExcludedCount =
     excludedExecutionCases.length - actionableExcludedCases.length;
 
-  const setupRows = useMemo(() => socialRows(scopedActive, environmentId), [scopedActive, environmentId]);
+  const connectedZendeskSubdomain = environmentId ? undefined : zendeskAccountSession?.subdomain ?? connectedOAuth?.subdomain;
+  const setupRows = useMemo(
+    () => socialRows(scopedActive, environmentId, connectedZendeskSubdomain),
+    [scopedActive, environmentId, connectedZendeskSubdomain],
+  );
+  const hasSharedSetup = useMemo(
+    () => setupRows.some(row => row.needsDestination !== null || row.isFollowUp),
+    [setupRows],
+  );
+  const openResolutionStartingAt = useCallback(
+    (targetCaseId: string) => {
+      const withQuestions: string[] = [];
+      const withoutQuestions: string[] = [];
+      for (const entry of actionableExcludedCases) {
+        if (entry.item.id === targetCaseId) continue;
+        if ((prepFor(entry.item)?.browserQuestions?.length ?? 0) > 0) {
+          withQuestions.push(entry.item.id);
+        } else {
+          withoutQuestions.push(entry.item.id);
+        }
+      }
+      setPreparationReview({ ids: [targetCaseId, ...withQuestions, ...withoutQuestions] });
+    },
+    [actionableExcludedCases, prepFor],
+  );
+
   const openCaseResolution = useCallback(
     (entry: (typeof excludedExecutionCases)[number]) => {
-      const questions = prepFor(entry.item)?.browserQuestions ?? [];
-      if (questions.length > 0) {
-        setPreparationReview({ ids: [entry.item.id] });
-        return;
-      }
-      setInitialFocusRequirement(entry.requirement);
-      setEditor(entry.item);
+      openResolutionStartingAt(entry.item.id);
     },
-    [prepFor],
+    [openResolutionStartingAt],
   );
 
   const openBulkResolution = useCallback(() => {
     if (actionableExcludedCases.length === 0) return;
-    if (setupRows.some(row => row.plan.operation !== "Find social ticket")
-      && actionableExcludedCases.some(entry => setupRows.some(row => row.item.id === entry.item.id))) {
+    if (
+      setupRows.some(row => row.needsDestination !== null)
+      && actionableExcludedCases.some(entry => setupRows.some(row => row.item.id === entry.item.id && row.needsDestination !== null))
+    ) {
       setSharedSetupOpen(true);
       return;
     }
     if (actionableExcludedCases.length === 1) {
-      openCaseResolution(actionableExcludedCases[0]!);
+      openResolutionStartingAt(actionableExcludedCases[0]!.item.id);
       return;
     }
     const withQuestions: string[] = [];
@@ -1116,7 +1179,7 @@ export function QaCaseLibrary({
       }
     }
     setPreparationReview({ ids: [...withQuestions, ...withoutQuestions] });
-  }, [actionableExcludedCases, openCaseResolution, prepFor, setupRows]);
+  }, [actionableExcludedCases, openResolutionStartingAt, prepFor, setupRows]);
   const isBulkRunning = isRunning && (runInitiator === "all" || runInitiator === "selected");
   const allPageSelected =
     pagedVisibleActive.length > 0 && pagedVisibleActive.every((item) => selected.includes(item.id));
@@ -1162,6 +1225,7 @@ export function QaCaseLibrary({
       apiCallSignals: Array.from(
         new Set([...workbookAuth.apiCallSignals, ...casesAuth.apiCallSignals]),
       ),
+      requiresZendeskTransferAgent: Boolean(casesAuth.requiresZendeskTransferAgent),
     };
   }, [parsedWorkbook, active]);
 
@@ -1219,12 +1283,13 @@ export function QaCaseLibrary({
     }
   }, [path, environmentId]);
 
-  const prepareReviewCase = useCallback(async (id: string, signal?: AbortSignal) => {
+  const prepareReviewCase = useCallback(async (id: string, signal?: AbortSignal, peerIds?: readonly string[]) => {
     try {
-      const { preparation } = await requestPreparation([id], signal);
+      const selectedIds = peerIds?.length ? [...new Set([id, ...peerIds])] : [id];
+      const { preparation } = await requestPreparation(selectedIds, signal);
       const result = preparation.find(item => item.id === id);
       if (!result) throw new Error("Workbench did not return setup details for this case.");
-      mergeStoredPreparedCases(preparationScope, [result]);
+      mergeStoredPreparedCases(preparationScope, preparation);
       return result;
     } finally {
       router.refresh();
@@ -1745,7 +1810,12 @@ export function QaCaseLibrary({
           router.refresh();
         }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Test execution failed.");
+        const msg = cause instanceof Error ? cause.message : "Test execution failed.";
+        if (/^Select .+ together with .+ to verify its ticket in the same run\.$/i.test(msg)) {
+          setRunSetupError(msg);
+        } else {
+          setError(msg);
+        }
       } finally {
         setIsRunning(false);
         setBusy(false);
@@ -1876,13 +1946,15 @@ export function QaCaseLibrary({
   async function startRun(payload: WorkbookRunRequest, confirmingZendesk = false) {
     if (isBusy || browserAccountCheckInFlight.current || !payload.selected.length) return;
     const targetCases = effectiveCases.filter((item) => payload.selected.includes(item.id));
-    for (const item of targetCases) {
-      const source = item.content.testData.match(/^\s*ticket source case\s*:\s*([^\r\n]+)/im)?.[1]?.trim()
-        ?? item.content.socialSetup?.[environmentId || "default"]?.sourceCase;
-      if (source && !targetCases.some(entry => entry.case_key === source)) {
-        setRunSetupError("Select " + source + " together with " + item.case_key + " to verify its ticket in the same run.");
-        return;
-      }
+    const missingDep = findMissingDynamicDependency(
+      targetCases,
+      effectiveCases,
+      environmentId || undefined,
+      zendeskAccountSession?.subdomain ?? connectedOAuth?.subdomain ?? null,
+    );
+    if (missingDep) {
+      setRunSetupError(missingDep.message);
+      return;
     }
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
@@ -1898,11 +1970,20 @@ export function QaCaseLibrary({
     let authReq: WorkbookAuthRequirements;
     let hasZendeskAccount: boolean;
     try {
-      const { missing, zendesk, zendeskAccount, hasZendeskAccount: signedIn } = await qaRequest<{
+      const {
+        missing,
+        zendesk,
+        zendeskAccount,
+        hasZendeskAccount: signedIn,
+        requiresTransferAgent,
+        hasTransferAgent,
+      } = await qaRequest<{
         missing: BrowserAccountProvider[];
         zendesk: WorkbookAuthRequirements;
         zendeskAccount: SignedInZendeskAccount | null;
         hasZendeskAccount: boolean;
+        requiresTransferAgent?: boolean;
+        hasTransferAgent?: boolean;
       }>(path, {
         action: "check_browser_accounts",
         selected: payload.selected,
@@ -1913,6 +1994,13 @@ export function QaCaseLibrary({
         setPendingAccountModalOpen(false);
         setPendingRunPayload(null);
         setPendingBrowserRun({ payload, missing });
+        return;
+      }
+      if (requiresTransferAgent && !hasTransferAgent && !environmentId) {
+        setPendingAccountModalOpen(false);
+        setPendingRunPayload(null);
+        setConnectionsOpen(true);
+        setRunSetupError("Connect Agent B (Transfer Only) in Connections before running 2-agent Omnichannel routing tests.");
         return;
       }
       authReq = zendesk;
@@ -2022,13 +2110,16 @@ export function QaCaseLibrary({
     [activeInteractionId],
   );
 
-  const attentionCount = scopedActive.filter((item) => {
+  const visibleReadyCount = visiblePartition.runnable.length;
+  const attentionCount = visibleActive.filter((item) => {
     const prep = prepFor(item);
-    return (
-      item.content.draft ||
-      (!prep && !item.content.skipReason?.trim()) ||
-      (prep && prep.status !== "READY" && prep.status !== "SKIPPED")
-    );
+    if (prep?.status === "READY" && (!item.content.draft || isReadyImportedDraft(item, prep))) {
+      return false;
+    }
+    if (prep?.status === "SKIPPED" || (!prep && item.content.skipReason?.trim())) {
+      return false;
+    }
+    return true;
   }).length;
 
   const detectedConnections = useMemo(
@@ -2479,7 +2570,7 @@ export function QaCaseLibrary({
               {/* Utility: Templates */}
               <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
 
-              {canEdit && setupRows.some(row => row.plan.operation !== "Find social ticket") && (
+              {canEdit && hasSharedSetup && (
                 <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => setSharedSetupOpen(true)}>
                   <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />Shared setup
                 </Button>
@@ -2612,16 +2703,16 @@ export function QaCaseLibrary({
                 : `${cases.length} ${cases.length === 1 ? "case" : "cases"}`}
             </Badge>
             <span className="text-xs tabular-nums text-[var(--status-pass-fg)]">
-              {ready.length} ready
+              {visibleReadyCount} ready
             </span>
             {attentionCount > 0 && (
               <span className="text-xs tabular-nums text-[var(--status-flaky-fg)]">
                 {attentionCount} need attention
               </span>
             )}
-            {selected.length > 0 && (
+            {selectedActive.length > 0 && (
               <Badge variant="muted" className="tabular-nums text-[11px]">
-                {selected.length} selected
+                {selectedActive.length} selected
               </Badge>
             )}
           </div>
@@ -2650,7 +2741,10 @@ export function QaCaseLibrary({
                     aria-label="Search test cases"
                     placeholder="Search cases, files, or sheets…"
                     value={filter}
-                    onChange={(event) => setFilter(event.target.value)}
+                    onChange={(event) => {
+                      setFilter(event.target.value);
+                      resetViewOnFilterChange();
+                    }}
                   />
                 </div>
 
@@ -2662,6 +2756,7 @@ export function QaCaseLibrary({
                     onValueChange={(next) => {
                       setFileFilter(next);
                       setIncludedWorksheets(null);
+                      resetViewOnFilterChange();
                     }}
                     options={[
                       { value: "all", label: `All workbooks (${scopedCasesForCounts.length})` },
@@ -2730,14 +2825,20 @@ export function QaCaseLibrary({
                               <button
                                 type="button"
                                 className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--surface-secondary)]"
-                                onClick={() => setIncludedWorksheets(null)}
+                                onClick={() => {
+                                  setIncludedWorksheets(null);
+                                  resetViewOnFilterChange();
+                                }}
                               >
                                 All
                               </button>
                               <button
                                 type="button"
                                 className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-secondary)]"
-                                onClick={() => setIncludedWorksheets([])}
+                                onClick={() => {
+                                  setIncludedWorksheets([]);
+                                  resetViewOnFilterChange();
+                                }}
                               >
                                 None
                               </button>
@@ -2794,7 +2895,7 @@ export function QaCaseLibrary({
                   value={statusFilter}
                   onValueChange={next => {
                     setStatusFilter(next as StatusFilter);
-                    setCasePage(1);
+                    resetViewOnFilterChange();
                   }}
                   options={statusOptions}
                 />
@@ -2831,7 +2932,10 @@ export function QaCaseLibrary({
                     size="sm"
                     variant="ghost"
                     className="h-9 px-2.5 text-xs text-[var(--text-secondary)]"
-                    onClick={() => setFilter("")}
+                    onClick={() => {
+                      setFilter("");
+                      resetViewOnFilterChange();
+                    }}
                   >
                     Clear
                   </Button>
@@ -2853,6 +2957,7 @@ export function QaCaseLibrary({
                         onClick={() => {
                           setFileFilter("all");
                           setIncludedWorksheets(null);
+                          resetViewOnFilterChange();
                         }}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
@@ -2867,7 +2972,10 @@ export function QaCaseLibrary({
                         type="button"
                         aria-label="Include all worksheets"
                         className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        onClick={() => setIncludedWorksheets(null)}
+                        onClick={() => {
+                          setIncludedWorksheets(null);
+                          resetViewOnFilterChange();
+                        }}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -2903,7 +3011,10 @@ export function QaCaseLibrary({
                         type="button"
                         aria-label="Clear status filter"
                         className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]"
-                        onClick={() => setStatusFilter("all")}
+                        onClick={() => {
+                          setStatusFilter("all");
+                          resetViewOnFilterChange();
+                        }}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -2918,6 +3029,7 @@ export function QaCaseLibrary({
                       setFileFilter("all");
                       setIncludedWorksheets(null);
                       setStatusFilter("all");
+                      resetViewOnFilterChange();
                     }}
                   >
                     Clear all
@@ -3426,17 +3538,35 @@ export function QaCaseLibrary({
                         {/* Status: Case Readiness ONLY */}
                         <TableCell data-label="Status">
                           <div className="flex flex-col items-start gap-0.5">
-                            {prepBadge.label === "Review" && preparation ? (
+                            {preparation && (
+                              prepBadge.label === "Review"
+                              || preparation.status === "NEEDS_CLARIFICATION"
+                              || preparation.status === "CREDENTIAL_REVIEW"
+                              || preparation.status === "INVALID"
+                              || preparation.status === "CONVERSION_ERROR"
+                            ) ? (
                               <button
                                 type="button"
                                 aria-haspopup="dialog"
-                                aria-label={`Review preparation details for ${item.case_key}`}
+                                aria-label={`Resolve setup for ${item.case_key}`}
                                 className="cursor-pointer rounded-full hover:underline focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                                onClick={() => openResolutionStartingAt(item.id)}
+                              >
+                                <Badge variant={prepBadge.variant} title={prepBadge.title}>
+                                  {prepBadge.label}
+                                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                                </Badge>
+                              </button>
+                            ) : preparation && preparation.status === "READY" ? (
+                              <button
+                                type="button"
+                                aria-haspopup="dialog"
+                                aria-label={`View preparation details for ${item.case_key}`}
+                                className="cursor-pointer rounded-full hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                                 onClick={() => setPrepDetailTarget({ item, preparation })}
                               >
                                 <Badge variant={prepBadge.variant} title={prepBadge.title}>
-                                  Review
-                                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                                  {prepBadge.label}
                                 </Badge>
                               </button>
                             ) : (
@@ -3504,13 +3634,16 @@ export function QaCaseLibrary({
                               </Badge>
                             )
                           ) : !item.retired && latest?.runId ? (
-                            <Link
-                              href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
-                              className="inline-flex items-center hover:opacity-85"
-                              title={`Open run ${latest.runId}`}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (latest.runId) setOutcomeModalTarget({ item, runId: latest.runId });
+                              }}
+                              className="inline-flex cursor-pointer items-center hover:opacity-85"
+                              title="View test outcome and evidence"
                             >
                               {renderCaseOutcomeBadge(latest.status)}
-                            </Link>
+                            </button>
                           ) : (
                             <span
                               className="text-xs text-[var(--text-muted)]"
@@ -3526,13 +3659,16 @@ export function QaCaseLibrary({
                           <TableCell data-label="API Result">
                             {!item.retired && item.content.apiValidation?.enabled ? (
                               latest?.apiValidation?.enabled && latest.runId ? (
-                                <Link
-                                  href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
-                                  className="inline-flex items-center hover:opacity-85"
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (latest.runId) setOutcomeModalTarget({ item, runId: latest.runId });
+                                  }}
+                                  className="inline-flex cursor-pointer items-center hover:opacity-85"
                                   title={latest.apiValidation.summary}
                                 >
                                   <ApiValidationBadge result={latest.apiValidation} compact />
-                                </Link>
+                                </button>
                               ) : (
                                 <Badge
                                   variant="muted"
@@ -3650,6 +3786,7 @@ export function QaCaseLibrary({
           zendeskApiSubdomain={projectAuthRequirements.zendeskApiSubdomain}
           zendeskAccountSession={zendeskAccountSession}
           onZendeskAccountChange={setZendeskAccountSession}
+          requiresTransferAgent={Boolean(projectAuthRequirements.requiresZendeskTransferAgent)}
           connectedOAuth={connectedOAuth}
           manualOAuthKey={manualOAuthKey}
           onOAuthConnected={(session) => {
@@ -3678,6 +3815,29 @@ export function QaCaseLibrary({
           onSave={saveSharedSetup}
         />
       )}
+
+      <CaseOutcomeEvidenceDialog
+        open={outcomeModalTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setOutcomeModalTarget(null);
+        }}
+        projectId={projectId}
+        item={outcomeModalTarget?.item ?? null}
+        runId={outcomeModalTarget?.runId ?? null}
+        initialResultCase={
+          outcomeModalTarget && inlineRun && inlineRun.runId === outcomeModalTarget.runId
+            ? inlineRun.cases.find(
+              (c) => c.caseId === outcomeModalTarget.item.id || c.key === outcomeModalTarget.item.case_key,
+            ) ?? null
+            : null
+        }
+        initialGeneratedAt={
+          outcomeModalTarget && inlineRun && inlineRun.runId === outcomeModalTarget.runId
+            ? inlineRun.generatedAt
+            : null
+        }
+        renderOutcomeBadge={renderCaseOutcomeBadge}
+      />
 
       {preparationActivity && !preparing && !preparationReview && !prepDetailTarget && !editor && !isRunning && createPortal(
         <PreparationProgressPanel
@@ -3726,7 +3886,7 @@ export function QaCaseLibrary({
               void startRun({ ...payload, selected, label: `Reviewed cases (${selected.length})` });
             }
           } : undefined}
-          onSharedSetup={canEdit && setupRows.some(row => row.plan.operation !== "Find social ticket")
+          onSharedSetup={canEdit && hasSharedSetup
             && preparationReview.ids.some(id => setupRows.some(row => row.item.id === id)) ? () => {
               setPreparationReview(null);
               setSharedSetupOpen(true);
@@ -4111,6 +4271,29 @@ export function QaCaseLibrary({
               </DialogHeader>
 
               <div className="space-y-4 text-sm">
+                <TicketSourceEditor
+                  item={active.find(c => c.id === prepDetailTarget.item.id) ?? prepDetailTarget.item}
+                  cases={active}
+                  endpoint={path}
+                  environmentId={environmentId}
+                  canEdit={canEdit && !prepDetailTarget.item.retired}
+                  disabled={isBusy}
+                  onPrepare={prepareReviewCase}
+                  onUpdated={(nextPrep, nextContent) => {
+                    setPrepDetailTarget(current =>
+                      current
+                        ? {
+                          item: {
+                            ...current.item,
+                            current_version: current.item.current_version + 1,
+                            content: nextContent,
+                          },
+                          preparation: nextPrep,
+                        }
+                        : null,
+                    );
+                  }}
+                />
                 <PreparationDetails preparation={prepDetailTarget.preparation} />
               </div>
 

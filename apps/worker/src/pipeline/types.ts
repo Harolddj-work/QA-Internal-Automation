@@ -13,6 +13,7 @@ export interface NormalizedTestCase {
   sourceSheet: string;
   sourceRow: number;
   testCaseId: string;
+  sourceCaseId?: string | null;
   channel: string | null;
   actorRole: string | null;
   testScenario: string | null;

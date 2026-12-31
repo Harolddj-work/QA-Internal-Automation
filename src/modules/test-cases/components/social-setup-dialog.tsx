@@ -6,22 +6,25 @@ import { Button } from "@/shared/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/shared/components/ui/dialog";
 import { Input } from "@/shared/components/ui/input";
 import { Progress } from "@/shared/components/ui/progress";
-import { buildSocialUpdates, socialPlan, type SocialSetupRequest } from "../../../../apps/worker/src/qa/social-setup";
+import {
+  buildSharedSetupUpdates,
+  channelDestinationMeta,
+  collectSharedSetupRows,
+  type SharedSetupRequest,
+  type SharedSetupRow,
+} from "../../../../apps/worker/src/qa/shared-setup";
+import { dynamicChannelLabel, type DynamicChannel } from "../../../../apps/worker/src/conversion/utils/dynamic-workflow";
 import { facebookPost } from "../../../../apps/worker/src/execution/facebook-page";
 import type { LibraryCase, QaCaseContent } from "@/modules/reviews/services/qa-workflow";
 
-type SocialRow = { item: LibraryCase; plan: NonNullable<ReturnType<typeof socialPlan>> };
+export type SocialRow = SharedSetupRow<LibraryCase>;
 
-function usesCaseData(item: LibraryCase) {
-  return /^\s*(?:message text|zendesk search|ticket id)\s*:/im.test(item.content.testData);
-}
-
-export function socialRows(cases: readonly LibraryCase[], environmentId: string): SocialRow[] {
-  return cases.flatMap(item => {
-    if (item.content.skipReason || item.content.conversation) return [];
-    const plan = socialPlan(item.content, environmentId);
-    return plan ? [{ item, plan }] : [];
-  });
+export function socialRows(
+  cases: readonly LibraryCase[],
+  environmentId: string,
+  zendeskSite?: string | null,
+): SocialRow[] {
+  return collectSharedSetupRows(cases, environmentId, zendeskSite);
 }
 
 function unique(values: (string | undefined)[]) {
@@ -29,36 +32,77 @@ function unique(values: (string | undefined)[]) {
   return distinct.size === 1 ? [...distinct][0] ?? "" : "";
 }
 
-function initialSetup(rows: SocialRow[], environmentId: string, zendeskSite?: string): SocialSetupRequest {
-  const creators = rows.filter(row => row.plan.operation !== "Find social ticket");
+function summarizeCaseKeys(rows: readonly SocialRow[], maxShown = 6): string {
+  const keys = rows.map(row => row.item.case_key);
+  if (keys.length <= maxShown) return keys.join(", ");
+  return `${keys.slice(0, maxShown).join(", ")} + ${keys.length - maxShown} more`;
+}
+
+function initialSetup(
+  rows: readonly SocialRow[],
+  environmentId: string,
+  zendeskSite?: string,
+): SharedSetupRequest {
+  const scope = environmentId || "default";
+  const creators = rows.filter(row => row.isCreator);
+  const destinationRows = rows.filter(row => row.needsDestination !== null);
+  const followUpRows = rows.filter(row => row.isFollowUp);
+
   const sources: Record<string, string> = {};
   const messages: Record<string, string> = {};
-  const overrides: SocialSetupRequest["overrides"] = {};
-  const scope = environmentId || "default";
-  for (const { item, plan } of rows) {
-    if (plan.operation !== "Find social ticket") {
-      messages[item.id] = item.content.socialSetup?.[scope]?.message ?? "";
-      continue;
-    }
-    const matches = creators.filter(row => row.plan.platform === plan.platform && row.item.content.sourceFile === item.content.sourceFile);
-    const saved = item.content.socialSetup?.[scope]?.sourceCase;
-    if (!usesCaseData(item)) sources[item.id] = saved ?? (matches.length === 1 ? matches[0]!.item.case_key : "");
+  const overrides: SharedSetupRequest["overrides"] = {};
+  const channelDestinations: Partial<Record<DynamicChannel, string>> = {};
+
+  for (const row of destinationRows) {
+    messages[row.item.id] = row.item.content.socialSetup?.[scope]?.message ?? "";
   }
-  const destinations = (platform: string) => creators.filter(row => row.plan.platform === platform).map(row => row.plan.data.get("url"));
-  const postUrl = unique(destinations("Facebook Post").filter(url => url && facebookPost(url)));
-  const messengerUrl = unique(destinations("Facebook Messenger"));
-  const zendeskUrl = unique(creators.map(row => row.plan.data.get("zendesk url") || row.item.content.socialSetup?.[scope]?.zendeskUrl))
-    || zendeskSite || "";
-  for (const { item, plan } of creators) {
-    const settings = item.content.socialSetup?.[scope];
-    const shared = plan.platform === "Facebook Post" ? postUrl : messengerUrl;
-    overrides[item.id] = {
-      ...(settings?.url && settings.url !== shared && (plan.platform !== "Facebook Post" || facebookPost(settings.url))
-        ? { url: settings.url } : {}),
-      ...(settings?.zendeskUrl && settings.zendeskUrl !== zendeskUrl ? { zendeskUrl: settings.zendeskUrl } : {}),
+
+  for (const row of followUpRows) {
+    if (row.lockedSource) continue;
+    const sameChannelCreators = creators.filter(
+      candidate => candidate.channel === row.channel && candidate.item.content.sourceFile === row.item.content.sourceFile,
+    );
+    const saved = row.currentSourceCase;
+    sources[row.item.id] = saved ?? (sameChannelCreators.length === 1 ? sameChannelCreators[0]!.item.case_key : "");
+  }
+
+  const urlChannels = [...new Set(destinationRows.filter(row => row.needsDestination === "url").map(row => row.channel))];
+  for (const channel of urlChannels) {
+    const channelRows = destinationRows.filter(row => row.channel === channel && row.needsDestination === "url");
+    const values = channelRows.map(row => row.currentUrl).filter((url): url is string => {
+      if (!url) return false;
+      return channel === "facebook_post" ? Boolean(facebookPost(url)) : true;
+    });
+    channelDestinations[channel] = unique(values);
+  }
+
+  const emailRecipient = unique(
+    destinationRows
+      .filter(row => row.needsDestination === "recipient")
+      .map(row => row.currentRecipient),
+  );
+
+  const zendeskUrl = zendeskSite
+    ? `https://${zendeskSite}.zendesk.com`
+    : unique(rows.filter(row => row.usesZendesk).map(row => row.currentZendeskUrl));
+
+  for (const row of destinationRows) {
+    const settings = row.item.content.socialSetup?.[scope];
+    const sharedUrl = channelDestinations[row.channel] ?? "";
+    overrides[row.item.id] = {
+      ...(settings?.url && settings.url !== sharedUrl && (row.channel !== "facebook_post" || facebookPost(settings.url))
+        ? { url: settings.url }
+        : {}),
+      ...(settings?.recipient && settings.recipient !== emailRecipient
+        ? { recipient: settings.recipient }
+        : {}),
+      ...(settings?.zendeskUrl && settings.zendeskUrl !== zendeskUrl
+        ? { zendeskUrl: settings.zendeskUrl }
+        : {}),
     };
   }
-  return { zendeskUrl, postUrl, messengerUrl, messages, sources, overrides };
+
+  return { zendeskUrl, channelDestinations, emailRecipient, messages, sources, overrides };
 }
 
 export function SocialSetupDialog({ rows, environmentId, environmentName, onClose, onSave, zendeskSite }: {
@@ -70,27 +114,46 @@ export function SocialSetupDialog({ rows, environmentId, environmentName, onClos
   onSave: (updates: Map<string, QaCaseContent>, selected: string[]) => Promise<void>;
 }) {
   const [input, setInput] = useState(() => initialSetup(rows, environmentId, zendeskSite));
+  const [editingZendesk, setEditingZendesk] = useState(() => !zendeskSite);
   const [editingLinks, setEditingLinks] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const creators = rows.filter(row => row.plan.operation !== "Find social ticket");
-  const checks = rows.filter(row => row.plan.operation === "Find social ticket");
+
   const scope = environmentId || "default";
+  const destinationRows = rows.filter(row => row.needsDestination !== null);
+  const creators = rows.filter(row => row.isCreator);
+  const followUps = rows.filter(row => row.isFollowUp);
+  const anyUsesZendesk = rows.some(row => row.usesZendesk);
+
+  const destinationChannels = [...new Set(destinationRows.map(row => row.channel))];
+
   const groups = new Map<string | null, SocialRow[]>();
-  for (const check of checks) {
-    const { item } = check;
-    const source = usesCaseData(item) ? null : input.sources[item.id] || item.content.socialSetup?.[scope]?.sourceCase || "";
+  for (const check of followUps) {
+    const source = check.lockedSource
+      ? null
+      : input.sources[check.item.id] || check.currentSourceCase || "";
     const group = groups.get(source);
     if (group) group.push(check);
     else groups.set(source, [check]);
   }
 
+  const titleLabel = destinationChannels.length === 1
+    ? `Shared ${dynamicChannelLabel(destinationChannels[0]!)} setup`
+    : "Shared channel setup";
+
+  const hasAnySaveTarget = destinationRows.length > 0 || followUps.length > 0;
+
   async function save() {
     setError("");
     setBusy(true);
     try {
-      const updates = buildSocialUpdates(rows.map(row => row.item), input, environmentId);
-      const selected = [...creators.map(row => row.item.id), ...checks.filter(row => input.sources[row.item.id]).map(row => row.item.id)];
+      const { updates, affectedIds } = buildSharedSetupUpdates(rows, input, environmentId);
+      const selected = affectedIds.length > 0
+        ? affectedIds
+        : [...new Set([
+          ...destinationRows.map(row => row.item.id),
+          ...followUps.filter(row => input.sources[row.item.id]).map(row => row.item.id),
+        ])];
       await onSave(updates, selected);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save the setup.");
@@ -103,116 +166,209 @@ export function SocialSetupDialog({ rows, environmentId, environmentName, onClos
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <DialogContent size="lg" className="grid-cols-[minmax(0,1fr)] [overflow-wrap:anywhere]">
         <DialogHeader>
-          <DialogTitle>Shared Facebook setup</DialogTitle>
-          <DialogDescription>{environmentName} · Enter shared destinations once. A case’s Test Data takes priority.</DialogDescription>
+          <DialogTitle>{titleLabel}</DialogTitle>
+          <DialogDescription>
+            {environmentName} · Enter shared destinations once. A case’s Test Data takes priority.
+          </DialogDescription>
         </DialogHeader>
         <fieldset disabled={busy} className="min-w-0 space-y-4 text-sm">
-          <label className="block space-y-1">
-            <span className="font-medium">Zendesk test account</span>
-            <Input name="zendeskUrl" autoComplete="off" spellCheck={false} value={input.zendeskUrl} placeholder="Subdomain or HTTPS account URL" onChange={e => setInput({ ...input, zendeskUrl: e.target.value })} />
-          </label>
-          {(["postUrl", "messengerUrl"] as const).map(key => {
-            const post = key === "postUrl";
-            const targets = creators.filter(row => row.plan.platform === (post ? "Facebook Post" : "Facebook Messenger"));
+          {anyUsesZendesk && (
+            zendeskSite && !editingZendesk ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/30 px-3 py-2">
+                <div className="min-w-0">
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">Zendesk test account</span>
+                  <p className="text-sm font-medium text-[var(--text-primary)]">{zendeskSite}.zendesk.com (connected)</p>
+                </div>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setEditingZendesk(true)}>
+                  Override
+                </Button>
+              </div>
+            ) : (
+              <label className="block space-y-1">
+                <span className="font-medium">Zendesk test account</span>
+                <Input
+                  name="zendeskUrl"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={input.zendeskUrl}
+                  placeholder="Subdomain or HTTPS account URL"
+                  onChange={e => setInput({ ...input, zendeskUrl: e.target.value })}
+                />
+              </label>
+            )
+          )}
+
+          {destinationChannels.map(channel => {
+            const targets = destinationRows.filter(row => row.channel === channel);
             if (!targets.length) return null;
+            const meta = channelDestinationMeta(channel);
+            const isEmail = channel === "email";
+            const value = isEmail ? input.emailRecipient : (input.channelDestinations[channel] ?? "");
             return (
-              <label key={key} className="block space-y-1">
-                <span className="font-medium">{post ? "Facebook post permalink" : "Messenger conversation URL"}</span>
-                <Input name={key} autoComplete="off" spellCheck={false} type="url" value={input[key]} placeholder={post ? "https://www.facebook.com/…/posts/…" : "https://www.facebook.com/messages/t/…"} onChange={e => setInput({ ...input, [key]: e.target.value })} />
-                {post && <span className="block text-xs text-[var(--text-secondary)]">
-                  Open the post’s timestamp and copy the URL from the address bar. Workbench comments on that post.
-                </span>}
-                <span className="block text-xs text-[var(--text-secondary)]">{targets.map(row => row.item.case_key).join(", ")}</span>
+              <label key={channel} className="block space-y-1">
+                <span className="font-medium">{meta.label}</span>
+                <Input
+                  name={`channel-${channel}`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  type={meta.inputType}
+                  value={value}
+                  placeholder={meta.placeholder}
+                  onChange={e => {
+                    const nextVal = e.target.value;
+                    if (isEmail) {
+                      setInput({ ...input, emailRecipient: nextVal });
+                    } else {
+                      setInput({
+                        ...input,
+                        channelDestinations: { ...input.channelDestinations, [channel]: nextVal },
+                      });
+                    }
+                  }}
+                />
+                {meta.hint && (
+                  <span className="block text-xs text-[var(--text-secondary)]">{meta.hint}</span>
+                )}
+                <span className="block text-xs text-[var(--text-secondary)]">
+                  Applies to {targets.length} {targets.length === 1 ? "case" : "cases"}: {summarizeCaseKeys(targets)}
+                </span>
               </label>
             );
           })}
-          {creators.map(({ item, plan }) => {
-            const data = item.content.testData;
-            const savedMessage = /^\s*message text\s*:[ \t]*\S/im.test(data) || input.messages[item.id];
-            const type = plan.platform === "Facebook Post" ? "comment" : "message";
-            const overrides = input.overrides[item.id] ?? {};
-            const sharedUrl = plan.platform === "Facebook Post" ? input.postUrl : input.messengerUrl;
-            return (
-              <div key={item.id} className="space-y-2 rounded-lg border border-[var(--border-subtle)] p-3">
-                <p className="text-sm">
-                  <span className="font-medium">{item.case_key}</span>
-                  {" · "}{savedMessage ? `Uses the saved ${type}.` : `Generates a test ${type} with a unique run reference.`}
+
+          {destinationRows.length > 0 && (
+            <details className="rounded-lg border border-[var(--border-subtle)] p-3">
+              <summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
+                Case-specific overrides ({destinationRows.length} {destinationRows.length === 1 ? "case" : "cases"})
+                {destinationRows.some(row => {
+                  const ov = input.overrides[row.item.id];
+                  return Boolean(ov?.url || ov?.recipient || ov?.zendeskUrl);
+                }) ? " · Override active" : ""}
+              </summary>
+              <div className="mt-3 space-y-2.5">
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Leave blank to use the shared destination entered above.
                 </p>
-                <details>
-                  <summary className="cursor-pointer text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
-                    Case-specific settings (optional){overrides.url || overrides.zendeskUrl ? " · Override active" : ""}
-                  </summary>
-                  <div className="mt-2 space-y-2">
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      Leave these fields blank to use the shared settings.
-                    </p>
-                    {(["url", "zendeskUrl"] as const).map(key => {
-                      const locked = key === "url"
-                        ? /^\s*(?:url|customer url)\s*:/im.test(data) && (plan.platform !== "Facebook Post" || Boolean(facebookPost(plan.data.get("url") ?? "")))
-                        : /^\s*zendesk (?:url|subdomain|search)\s*:/im.test(data);
-                      const current = key === "url" ? plan.data.get("url") : plan.data.get("zendesk url") || plan.data.get("zendesk search");
-                      const shared = key === "url" ? sharedUrl : input.zendeskUrl;
-                      const label = key === "zendeskUrl" ? "Zendesk account" : plan.platform === "Facebook Post" ? "Facebook post permalink" : "Messenger conversation URL";
-                      return (
-                        <label key={key} className="block space-y-1">
-                          <span>{label} {locked ? "(from Test Data)" : shared.trim() ? "(optional)" : "(required if blank above)"}</span>
-                          <Input name={item.id + "-" + key} autoComplete="off" spellCheck={false} disabled={locked} value={locked ? current ?? "" : overrides[key] ?? ""} placeholder={shared.trim() ? "Use shared setting" : "Enter here or above"} onChange={e => setInput({ ...input, overrides: { ...input.overrides, [item.id]: { ...overrides, [key]: e.target.value } } })} />
-                        </label>
-                      );
-                    })}
-                  </div>
-                </details>
+                {destinationRows.map(row => {
+                  const { item, channel, needsDestination } = row;
+                  const meta = channelDestinationMeta(channel);
+                  const overrides = input.overrides[item.id] ?? {};
+                  const isEmail = needsDestination === "recipient";
+                  const sharedDest = isEmail ? input.emailRecipient : (input.channelDestinations[channel] ?? "");
+                  const lockedDest = isEmail ? row.lockedRecipient : row.lockedUrl;
+                  const currentDest = isEmail ? row.currentRecipient : row.currentUrl;
+                  const overrideValue = isEmail ? (overrides.recipient ?? "") : (overrides.url ?? "");
+                  return (
+                    <div key={item.id} className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/20 p-2.5">
+                      <p className="text-xs">
+                        <span className="font-medium text-[var(--text-primary)]">{item.case_key}</span>
+                        {" · "}
+                        <span className="text-[var(--text-secondary)]">{row.channelLabel} · {item.content.title}</span>
+                      </p>
+                      <label className="block space-y-1">
+                        <span className="text-xs text-[var(--text-secondary)]">
+                          {meta.label} {lockedDest ? "(from Test Data)" : sharedDest.trim() ? "(optional)" : "(required if blank above)"}
+                        </span>
+                        <Input
+                          name={`${item.id}-dest`}
+                          autoComplete="off"
+                          spellCheck={false}
+                          type={meta.inputType}
+                          disabled={lockedDest}
+                          value={lockedDest ? (currentDest ?? "") : overrideValue}
+                          placeholder={sharedDest.trim() ? "Use shared setting" : "Enter here or above"}
+                          onChange={e => {
+                            const nextVal = e.target.value;
+                            setInput({
+                              ...input,
+                              overrides: {
+                                ...input.overrides,
+                                [item.id]: {
+                                  ...overrides,
+                                  ...(isEmail ? { recipient: nextVal } : { url: nextVal }),
+                                },
+                              },
+                            });
+                          }}
+                        />
+                      </label>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-          {checks.length > 0 && (
+            </details>
+          )}
+
+          {followUps.length > 0 && (
             <section className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-semibold">Follow-up Checks</h3>
-                {checks.some(({ item }) => !usesCaseData(item)) && (
-                  <Button size="sm" variant="ghost" aria-expanded={editingLinks}
-                    onClick={() => setEditingLinks(!editingLinks)}>
+                {followUps.some(row => !row.lockedSource) && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={editingLinks}
+                    onClick={() => setEditingLinks(!editingLinks)}
+                  >
                     {editingLinks ? "Done" : <><Pencil aria-hidden="true" /> Edit Links</>}
                   </Button>
                 )}
               </div>
               <p className="text-xs text-[var(--text-secondary)]">
-                Run each ticket creation case with its checks. If it fails, those checks are blocked.
+                Run each ticket creation case with its follow-up checks. If the creation case fails, its follow-ups are blocked.
               </p>
               {editingLinks ? (
                 <ul className="divide-y divide-[var(--border-subtle)]">
-                  {checks.map(({ item, plan }) => (
-                    <li key={item.id} className="grid items-center gap-2 py-2 sm:grid-cols-[minmax(0,1fr)_12rem]">
-                      <div className="min-w-0">
-                        <span translate="no" className="font-medium">{item.case_key}</span>
-                        <p className="text-xs text-[var(--text-secondary)]">{item.content.title}</p>
-                      </div>
-                      {usesCaseData(item) ? <span className="text-xs text-[var(--text-secondary)]">Uses Test Data</span> : (
-                        <select name={"source-" + item.id} aria-label={"Ticket creation case for " + item.case_key}
-                          className="h-10 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2 text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-                          value={input.sources[item.id] ?? ""}
-                          onChange={e => setInput({ ...input, sources: { ...input.sources, [item.id]: e.target.value } })}>
-                          <option value="">{item.content.socialSetup?.[scope]?.sourceCase ? "Keep existing link" : "Leave unlinked"}</option>
-                          {creators.filter(row => row.plan.platform === plan.platform).map(row => (
-                            <option key={row.item.id} value={row.item.case_key} translate="no">{row.item.case_key}</option>
-                          ))}
-                        </select>
-                      )}
-                    </li>
-                  ))}
+                  {followUps.map(row => {
+                    const { item } = row;
+                    const sortedCreators = [...creators].sort(
+                      (a, b) => (a.channel === row.channel ? 0 : 1) - (b.channel === row.channel ? 0 : 1),
+                    );
+                    return (
+                      <li key={item.id} className="grid items-center gap-2 py-2 sm:grid-cols-[minmax(0,1fr)_13rem]">
+                        <div className="min-w-0">
+                          <span translate="no" className="font-medium">{item.case_key}</span>
+                          <p className="text-xs text-[var(--text-secondary)]">{item.content.title}</p>
+                        </div>
+                        {row.lockedSource ? (
+                          <span className="text-xs text-[var(--text-secondary)]">Uses Test Data</span>
+                        ) : (
+                          <select
+                            name={"source-" + item.id}
+                            aria-label={"Ticket creation case for " + item.case_key}
+                            className="h-10 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-secondary)] px-2 text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                            value={input.sources[item.id] ?? ""}
+                            onChange={e => setInput({ ...input, sources: { ...input.sources, [item.id]: e.target.value } })}
+                          >
+                            <option value="">
+                              {item.content.socialSetup?.[scope]?.sourceCase ? "Keep existing link" : "Leave unlinked"}
+                            </option>
+                            {sortedCreators.map(creator => (
+                              <option key={creator.item.id} value={creator.item.case_key} translate="no">
+                                {creator.item.case_key} · {creator.channelLabel}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
                 <div className="space-y-2">
                   {Array.from(groups, ([source, group]) => {
                     const creator = creators.find(row => row.item.case_key === source);
-                    const type = creator?.plan.platform === "Facebook Post" ? "Post comment" : "Messenger message";
                     return (
                       <details key={source ?? "test-data"} className="group rounded-lg border border-[var(--border-subtle)]">
                         <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-lg bg-[var(--surface-secondary)] px-3 py-2.5 hover:bg-[var(--nav-active-bg)] focus-visible:ring-2 focus-visible:ring-[var(--ring)] [&::-webkit-details-marker]:hidden">
                           <ChevronRight aria-hidden="true" className="size-4 text-[var(--text-secondary)] group-open:rotate-90" />
                           <span className="min-w-0 font-medium">
                             {source ? <span translate="no">{source}</span> : source === null ? "Uses Test Data" : "Unlinked"}
-                            {creator && <span className="block text-xs font-normal text-[var(--text-secondary)] sm:ml-2 sm:inline">{type}</span>}
+                            {creator && (
+                              <span className="block text-xs font-normal text-[var(--text-secondary)] sm:ml-2 sm:inline">
+                                {creator.channelLabel}
+                              </span>
+                            )}
                           </span>
                           <span className="flex items-center gap-1 text-xs tabular-nums text-[var(--text-secondary)]">
                             {creator && <Link2 aria-hidden="true" className="size-3.5" />}
@@ -239,7 +395,9 @@ export function SocialSetupDialog({ rows, environmentId, environmentName, onClos
         {busy && <Progress indeterminate aria-label="Saving setup" />}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Close</Button>
-          <Button disabled={busy || !creators.length} onClick={() => void save()}>{busy ? "Saving…" : "Save and Prepare"}</Button>
+          <Button disabled={busy || !hasAnySaveTarget} onClick={() => void save()}>
+            {busy ? "Saving…" : "Save and Prepare"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
