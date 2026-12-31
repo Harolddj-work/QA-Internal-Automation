@@ -3,21 +3,23 @@ import type { QaCaseContent } from "./contracts.ts";
 import { facebookMessengerThreadId, facebookMessagesUrl } from "../execution/browser-account-session.js";
 import { facebookPageKey, facebookPost } from "../execution/facebook-page.js";
 import { facebookTestMessage, isRequesterId, zendeskOrigin } from "../conversion/utils/social-authoring.js";
-import { resolveBrowserAuthoring, writeBrowserAuthoringAnswer } from "../conversion/utils/browser-authoring.js";
+import { isBrowserAuthoringUrl, resolveBrowserAuthoring, writeBrowserAuthoringAnswer } from "../conversion/utils/browser-authoring.js";
 import { isTicketCheck, ticketCheckPrecondition } from "../conversion/utils/zendesk-ticket-check.js";
 import { socialSearchReference } from "../conversion/utils/social-ticket.js";
 
 const value = z.string().trim().min(1).max(1500).refine(text => !/[\r\n]/.test(text));
 const setup = z.object({
-  // Older workbooks can still contain page URLs. Preparation requires a permalink before execution.
-  url: value.refine(text => Boolean(facebookPageKey(text) || facebookPost(text) || facebookMessengerThreadId(text))).optional(),
+  // Supports Facebook, Instagram, Web Form, Web Chat, Generic Web, and any future HTTP/HTTPS destination URL.
+  url: value.refine(isBrowserAuthoringUrl, "Enter a full HTTP or HTTPS destination URL.").optional(),
   zendeskUrl: value.refine(text => zendeskOrigin(text) === text).optional(),
+  recipient: value.refine(text => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(text), "Enter a valid recipient email address.").optional(),
   requesterId: value.refine(isRequesterId, "Use the numeric Zendesk requester ID.").optional(),
   message: value.optional(),
   sourceCase: value.optional(),
   search: value.refine(text => Boolean(socialSearchReference(text))).optional(),
-}).strict().refine(s => !s.sourceCase || (s.search && s.message && s.message.includes(socialSearchReference(s.search)!)));
+}).strict().refine(s => !s.search || Boolean(socialSearchReference(s.search)));
 
+export const singleSocialSetupSchema = setup;
 export const socialSetupSchema = z.record(z.string().regex(/^(?:default|[a-f0-9-]{36})$/i), setup);
 export type SocialSetup = z.infer<typeof setup>;
 export type SocialSetupByEnvironment = z.infer<typeof socialSetupSchema>;
@@ -33,10 +35,17 @@ export function applySocialSetup(content: QaCaseContent, environmentId?: string)
   };
   if (!/^\s*customer url\s*:/im.test(data)) add("URL", settings.url);
   if (!/^\s*zendesk (?:subdomain|search)\s*:/im.test(data)) add("Zendesk URL", settings.zendeskUrl);
+  if (!/^\s*to\s*:/im.test(data)) add("Recipient", settings.recipient);
   add("Requester ID", settings.requesterId);
   add("Message text", settings.message);
   add("Zendesk search", settings.search);
-  add("Social source case", settings.sourceCase);
+  if (settings.sourceCase) {
+    if (settings.search) {
+      add("Social source case", settings.sourceCase);
+    } else if (!/^\s*(?:ticket id|ticket source case|social source case|submission case)\s*:/im.test(data)) {
+      add("Ticket source case", settings.sourceCase);
+    }
+  }
   return { ...content, testData: data };
 }
 

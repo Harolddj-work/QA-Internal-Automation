@@ -3,6 +3,7 @@ import type { NormalizedTestCase, PipelineIssue } from "./types.js";
 
 const HEADER_ALIASES: Record<string, string[]> = {
   testCaseId: ["test case id", "testcase id", "test case", "test id", "regression id"],
+  sourceCaseId: ["source test case id", "source case id", "uat id", "uat case id", "reference id"],
   testScenario: ["test scenario", "scenario", "test case scenario", "test case title", "testcase title", "test case name"],
   preCondition: ["pre-condition", "pre condition", "precondition"],
   testData: ["test data", "data"],
@@ -118,7 +119,6 @@ export function extractWorksheetCases(
     const fields: Array<[string, string | null]> = [
       ["Test Case ID", testCaseId],
       ["Test Scenario", testScenario],
-      ["Pre-Condition", getValue(row, columns.preCondition)],
       ["Test Steps", testSteps],
       ["Expected Output", expectedOutput],
     ];
@@ -134,12 +134,14 @@ export function extractWorksheetCases(
     }
 
     const module = getValue(row, headerMap.moduleColumn);
-    const socialChannel = /^(?:Facebook Post|Facebook Message|Facebook Messenger)$/i.test(module ?? "") ? module : null;
+    const inferredModuleChannel = /^(?:Facebook Post|Facebook Message|Facebook Messenger|Instagram|Instagram DM|Instagram Comment|Instagram Post|Email|Web Form|Web Chat|Live Chat|Messaging|Social Media)$/i.test(module ?? "") ? module : null;
+    const sourceCaseId = getValue(row, columns.sourceCaseId);
     cases.push({
       sourceSheet: worksheet.name,
       sourceRow: rowNumber,
       testCaseId,
-      channel: getValue(row, columns.channel) ?? socialChannel,
+      ...(sourceCaseId ? { sourceCaseId } : {}),
+      channel: getValue(row, columns.channel) ?? inferredModuleChannel,
       actorRole: getValue(row, columns.actorRole),
       testScenario,
       preCondition: getValue(row, columns.preCondition),

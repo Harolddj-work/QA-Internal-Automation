@@ -4,6 +4,7 @@ import os from "node:os";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../conversion/schemas/instruction.schema.js";
+import type { DynamicProjectCase } from "../conversion/utils/project-context.js";
 import { parseTestData } from "../conversion/utils/explicit.grammar.js";
 import { processWorkbook } from "../pipeline/processWorkbook.js";
 import { applyResults, embedScreenshots, maskWorkbookEvidence, prepareWorkbook, saveWorkbook, workbookEvidenceSecrets, type PreparedWorkbook } from "../excel-update/update.js";
@@ -79,7 +80,8 @@ async function finish(prepared: PreparedWorkbook, pipeline: Pipeline, plans: Ins
         const instagramSend = testData.find(({ key }) => /^instagram\s+send\s+case$/i.test(key));
         if (instagramSend) instagramSendCases.set(sourceKey(item), instagramSend.value);
     }
-    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, instagramSendCases, ...validation, evidenceSecrets, ...(signal ? { signal } : {}) };
+    const selectedCaseIds = new Set(prepared.cases.map(item => item.testCaseId.trim().toLowerCase()));
+    const runnerOptions = { ...optionsFromEnv(env), screenshotDirectory, ticketSubmissionCases, instagramSendCases, selectedCaseIds, ...validation, evidenceSecrets, ...(signal ? { signal } : {}) };
     await writeWorkflowProgress(runnerOptions.interactionDirectory, {
         phase: "execution",
         phaseLabel: "Browser Execution",
@@ -214,6 +216,8 @@ export interface WorkflowInput {
     evidenceSecrets?: readonly string[];
     signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
+    projectContextCases?: readonly DynamicProjectCase[];
+    connectedZendeskSite?: string | null;
     validation?: {
         caseValidation: ReadonlyMap<string, QaCaseContent>;
         caseSnapshots?: ReadonlyMap<string, EffectiveRunConfigSnapshot> | undefined;
@@ -354,7 +358,12 @@ async function runPreparedWorkflow(
                         currentTestCaseId: redactEvidenceValue(match[3] ?? "", evidenceSecrets),
                     });
                 }
-            }, undefined, undefined, signal ? { signal } : undefined);
+            }, undefined, undefined, {
+                ...(signal ? { signal } : {}),
+                env,
+                ...(input.projectContextCases ? { projectContextCases: input.projectContextCases } : {}),
+                ...(input.connectedZendeskSite !== undefined ? { connectedZendeskSite: input.connectedZendeskSite } : {}),
+            });
             const outputs = await writeConversionOutputs(workDir, base, converted.instructions, converted.report);
             plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;
             report = ReportSchema.parse(await readJson(outputs.reportFile));

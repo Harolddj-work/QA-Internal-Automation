@@ -111,7 +111,6 @@ export function prepareImportedCase(
         ...(fields.actorRole?.trim() ? { actorRole: fields.actorRole.trim() } : {}),
         draft:
           options.draft === true
-          || !fields.precondition.trim()
           || !fields.steps.trim()
           || !fields.expected.trim(),
       }),
@@ -143,7 +142,6 @@ export function prepareImportedCase(
       draft:
         options?.draft === true
         || needsCredentialReview
-        || !fields.precondition.trim()
         || !fields.steps.trim()
         || !fields.expected.trim(),
     }),

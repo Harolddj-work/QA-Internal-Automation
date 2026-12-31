@@ -40,6 +40,10 @@ export function validatePlan(plan: PlannerResult, expectedOutput: string | null,
       adapters.add("playwright");
       adapters.add("zendesk_api");
     }
+    if (action.type === "dynamicWorkflow") {
+      adapters.add("playwright");
+      if (action.usesZendesk) adapters.add("zendesk_api");
+    }
     if (BROWSER_ACTIONS.has(action.type)) adapters.add("playwright");
     if (action.type === "sendMessage" || action.type === "expectResponse") {
       adapters.add("conversation");
@@ -53,6 +57,7 @@ export function validatePlan(plan: PlannerResult, expectedOutput: string | null,
   }
 
   for (const assertion of plan.assertions) {
+    if (assertion.type === "dynamicCheck") adapters.add("playwright");
     if (BROWSER_ASSERTIONS.has(assertion.type)) adapters.add("playwright");
     if (assertion.type === "conversationResponse") adapters.add("conversation");
     if (assertion.type === "conversationBehavior") {

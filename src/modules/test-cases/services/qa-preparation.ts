@@ -3,6 +3,12 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { computeAiCacheKey, readAiPlanCache, writeAiPlanCache } from "../../../../apps/worker/src/conversion/ai/plan-cache.ts";
 import { convertPipelineData } from "../../../../apps/worker/src/conversion/processors/conversion.processor.ts";
+import {
+  dynamicQuestionsFromClarifications,
+  synthesizeDynamicWorkflowDeterministically,
+} from "../../../../apps/worker/src/conversion/utils/dynamic-synthesizer.ts";
+import { formatDynamicStep } from "../../../../apps/worker/src/conversion/utils/dynamic-workflow.ts";
+import { buildProjectDynamicContext, type DynamicProjectCase } from "../../../../apps/worker/src/conversion/utils/project-context.ts";
 import { isTicketCheckAssertion } from "../../../../apps/worker/src/execution/zendesk-ticket-check.js";
 import { resolveBrowserAuthoring, resolvePlainWidgetAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
 import { BROWSER_ACTIONS, BROWSER_ASSERTIONS } from "../../../../apps/worker/src/execution/browser.ts";
@@ -53,6 +59,8 @@ export interface PrepareLibraryCasesOptions {
   environmentId?: string | undefined;
   enableAiAnalysis?: boolean | undefined;
   deterministicOnly?: boolean | undefined;
+  projectContextCases?: readonly LibraryCase[] | undefined;
+  connectedZendeskSite?: string | null | undefined;
 }
 
 interface AiAnalyzerModule {
@@ -146,6 +154,51 @@ export async function prepareLibraryCases(
     conversation: BrowserConversation;
   }> = [];
 
+  const contextSourceCases = options?.projectContextCases?.length ? options.projectContextCases : cases;
+  const projectDynamicCases: DynamicProjectCase[] = contextSourceCases
+    .filter((item) => !item.retired)
+    .map((item) => {
+      const c = applySocialSetup(item.content, environment?.id ?? options?.environmentId);
+      return {
+        testCaseId: item.case_key,
+        channel: c.channel?.trim() || null,
+        testScenario: c.title || null,
+        preCondition: c.precondition || null,
+        testData: c.testData || null,
+        testSteps: c.steps || null,
+        expectedOutput: c.expected || null,
+        ...(c.sourceSheet?.trim() ? { sourceSheet: c.sourceSheet.trim() } : {}),
+        ...(c.sourceFile?.trim() ? { sourceFile: c.sourceFile.trim() } : {}),
+      };
+    });
+  const projectContext = buildProjectDynamicContext(projectDynamicCases, options?.connectedZendeskSite);
+
+  const canHandleDynamically = (item: LibraryCase, content: QaCaseContent): boolean => {
+    const dynInput: DynamicProjectCase = {
+      testCaseId: item.case_key,
+      channel: content.channel?.trim() || null,
+      testScenario: content.title || null,
+      preCondition: content.precondition || null,
+      testData: content.testData || null,
+      testSteps: content.steps || null,
+      expectedOutput: content.expected || null,
+      ...(content.sourceSheet?.trim() ? { sourceSheet: content.sourceSheet.trim() } : {}),
+      ...(content.sourceFile?.trim() ? { sourceFile: content.sourceFile.trim() } : {}),
+    };
+    const draft = synthesizeDynamicWorkflowDeterministically(dynInput, projectContext);
+    if (!draft) return false;
+    if (draft.usesZendesk && !projectContext.zendeskOrigin && !/https?:\/\/[a-z0-9-]+\.zendesk\.com/i.test(`${content.testData}\n${content.steps}`)) {
+      return false;
+    }
+    const needsCustomerSend = draft.steps.some((step) => step.op === "customerSend");
+    if (needsCustomerSend && draft.channel !== "email") {
+      const hasUrl = /https?:\/\//i.test(`${content.testData}\n${content.steps}`)
+        || Boolean(projectContext.channelDestinations[draft.channel]);
+      if (!hasUrl) return false;
+    }
+    return true;
+  };
+
   const candidateCases = cases.flatMap((item, index) => {
     signal?.throwIfAborted();
     const { id, current_version: version } = item;
@@ -177,8 +230,9 @@ export async function prepareLibraryCases(
       results.set(id, { id, version, status: "SKIPPED", reasons: [skipReason] });
       return [];
     }
-    if (/\b(?:after|wait)\s+(?:for\s+)?\d+\s+(?:(?:business|calendar)\s+)?(?:hours?|days?)\b/i.test(steps)
-      || /\bafter (?:the )?\d+[- ]hours?\b/i.test(steps)) {
+    const dynamicCapable = canHandleDynamically(item, content);
+    if (!dynamicCapable && (/\b(?:after|wait)\s+(?:for\s+)?\d+\s+(?:(?:business|calendar)\s+)?(?:hours?|days?)\b/i.test(steps)
+      || /\bafter (?:the )?\d+[- ]hours?\b/i.test(steps))) {
       results.set(id, {
         id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
           "This case depends on elapsed hours or days. Use a sandbox ticket that has already reached the required age and put its URL and the event or status to check in the case.",
@@ -186,8 +240,8 @@ export async function prepareLibraryCases(
       });
       return [];
     }
-    if (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
-      || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`)) {
+    if (!dynamicCapable && (/\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?(?:another|different)\b/i.test(steps)
+      || /\b(?:sign|log)\s+in\s+(?:with|as|using)\s+(?:the )?agent account\b/i.test(steps) && /\b(?:Private filters|Admin)\b/i.test(`${precondition}\n${steps}`))) {
       results.set(id, {
         id, version, status: "UNSUPPORTED", readiness: "unsupported_or_unavailable", reasons: [
           "This case changes Zendesk accounts during the test. Split the roles into separate cases and record the ticket or filter each role should use.",
@@ -195,8 +249,17 @@ export async function prepareLibraryCases(
       });
       return [];
     }
-    const authoring = resolveBrowserAuthoring({ channel: content.channel, testData, testSteps: steps, expectedOutput: expected });
-    if (authoring.questions.length) {
+    const initialAuthoring = resolveBrowserAuthoring({ channel: content.channel, testData, testSteps: steps, expectedOutput: expected });
+    const effectiveTestData =
+      projectContext.zendeskOrigin
+      && initialAuthoring.questions.some(question => question.field === "Zendesk URL")
+      && !/^\s*zendesk\s+(?:url|subdomain|search)\s*:/im.test(testData)
+        ? [testData.trim(), `Zendesk URL: ${projectContext.zendeskOrigin}`].filter(Boolean).join("\n")
+        : testData;
+    const authoring = effectiveTestData !== testData
+      ? resolveBrowserAuthoring({ channel: content.channel, testData: effectiveTestData, testSteps: steps, expectedOutput: expected })
+      : initialAuthoring;
+    if (authoring.questions.length && !dynamicCapable) {
       results.set(id, {
         id, version, status: "NEEDS_CLARIFICATION", readiness: "needs_human_input",
         reasons: authoring.questions.map(question => question.prompt), browserQuestions: authoring.questions,
@@ -261,13 +324,14 @@ export async function prepareLibraryCases(
         sourceSheet: content.sourceSheet?.trim() || "Test Cases",
         sourceRow,
         testCaseId: item.case_key,
+        ...(content.sourceFile?.trim() ? { sourceFile: content.sourceFile.trim() } : {}),
         channel: content.channel?.trim() || null,
         actorRole: content.actorRole?.trim() || null,
         testScenario: title,
         preCondition: precondition || null,
         testSteps: steps,
         expectedOutput: expected,
-        testData: testData || null,
+        testData: effectiveTestData || null,
         classification: "READY_FOR_PLANNING" as const,
       },
     ];
@@ -520,6 +584,8 @@ export async function prepareLibraryCases(
           ...(signal ? { signal } : {}),
           browserMode: process.env.CONVERSION_BROWSER_MODE ?? workerEnv.CONVERSION_BROWSER_MODE,
           ...(options?.deterministicOnly ? { deterministicOnly: true } : {}),
+          projectContextCases: projectDynamicCases,
+          ...(options?.connectedZendeskSite !== undefined ? { connectedZendeskSite: options.connectedZendeskSite } : {}),
         },
       );
       const errors = new Map(report.errors.map((error) => [error.sourceRow, error.error]));
@@ -532,6 +598,8 @@ export async function prepareLibraryCases(
         const error = errors.get(instruction.sourceRow);
         if (error) why.push(error);
         const ticketCheck = instruction.assertions.some(isTicketCheckAssertion);
+        const hasDynamicWorkflow = instruction.actions.some(action => action.type === "dynamicWorkflow");
+        const dynamicUsesZendesk = instruction.actions.some(action => action.type === "dynamicWorkflow" && action.usesZendesk);
         let status: CasePreparation["status"] = instruction.status;
         if (instruction.executionProfile.mode !== "browser" && instruction.executionProfile.conversationTransport !== "webrtc") {
           status = "NEEDS_CLARIFICATION";
@@ -540,13 +608,17 @@ export async function prepareLibraryCases(
           if (
             instruction.executionProfile.mode !== "browser"
             || instruction.requiredAdapters.some((adapter) => adapter !== "playwright"
-              && !(adapter === "zendesk_api" && (ticketCheck || instruction.actions.some(action => action.type === "socialTicket"))))
+              && !(adapter === "zendesk_api" && (ticketCheck || dynamicUsesZendesk || instruction.actions.some(action => action.type === "socialTicket"))))
             || instruction.actions.some((action) => !BROWSER_ACTIONS.has(action.type))
             || instruction.assertions.some((assertion) => !BROWSER_ASSERTIONS.has(assertion.type) && !isTicketCheckAssertion(assertion))
           ) {
             status = "UNSUPPORTED";
             why.push("The instructions require a capability outside browser automation.");
-          } else if (instruction.actions[0]?.type !== "navigate" && instruction.actions[0]?.type !== "sendEmail") {
+          } else if (
+            instruction.actions[0]?.type !== "navigate"
+            && instruction.actions[0]?.type !== "sendEmail"
+            && instruction.actions[0]?.type !== "dynamicWorkflow"
+          ) {
             status = "NEEDS_CLARIFICATION";
             why.push("Start the test with a navigation URL or a Send email step.");
           } else if (item.content.draft) {
@@ -556,9 +628,17 @@ export async function prepareLibraryCases(
         const mappedReadiness = mapPreparationStatusToReadiness(status);
         const source = inputsByRow.get(instruction.sourceRow);
         const authored = source ? resolveBrowserAuthoring(source) : undefined;
-        const browserQuestions = authored?.questions ?? [];
+        const authoredQuestions = authored?.questions ?? [];
+        const dynamicQuestions = dynamicQuestionsFromClarifications(why);
+        const seenQuestionFields = new Set(authoredQuestions.map((question) => question.field));
+        const browserQuestions = status === "READY"
+          ? []
+          : [
+            ...authoredQuestions,
+            ...dynamicQuestions.filter((question) => !seenQuestionFields.has(question.field)),
+          ];
         const rewritten = authored && authored.testSteps !== source?.testSteps
-          && (ticketCheck || instruction.actions.some(action => action.type === "socialTicket"));
+          && (ticketCheck || hasDynamicWorkflow || instruction.actions.some(action => action.type === "socialTicket"));
         const caseMode = modeByRow.get(instruction.sourceRow);
         const verificationSource: CaseVerificationSource =
           caseMode?.verificationSource ?? (caseMode?.planningMode === "AI_ASSISTED" ? "ai" : "deterministic");
@@ -574,19 +654,24 @@ export async function prepareLibraryCases(
             ...(why.length ? why : status === "READY" ? [] : instruction.notes),
           ])],
           ...(rewritten ? { rewritten: true } : {}),
-          actions: instruction.actions.map(action => {
-            if (action.type === "socialTicket") {
-              return action.operation === "Find social ticket" ? action.operation + " using " + action.searchUrl
-                : action.operation + " with message " + JSON.stringify(action.message);
+          actions: instruction.actions.flatMap(action => {
+            if (action.type === "dynamicWorkflow") {
+              return action.steps.map(formatDynamicStep);
             }
-            if (action.type === "navigate" && (ticketCheck || instruction.actions.some(step => step.type === "socialTicket"))) return "Open " + action.url;
-            return action.description;
+            if (action.type === "socialTicket") {
+              return [action.operation === "Find social ticket" ? action.operation + " using " + action.searchUrl
+                : action.operation + " with message " + JSON.stringify(action.message)];
+            }
+            if (action.type === "navigate" && (ticketCheck || hasDynamicWorkflow || instruction.actions.some(step => step.type === "socialTicket"))) return ["Open " + action.url];
+            return [action.description];
           }),
-          assertions: instruction.assertions.map(assertion => assertion.type === "socialCheck"
-            ? assertion.check + " = " + assertion.expected
-            : isTicketCheckAssertion(assertion)
-              ? "Check " + assertion.field?.split(":")[0] + " = " + assertion.expected + " for " + assertion.correlation?.replace(/^ticket:/, "ticket #").replace(/^case:/, "the ticket from case ")
-              : assertion.description),
+          assertions: instruction.assertions.map(assertion => assertion.type === "dynamicCheck"
+            ? `${assertion.kind.replace(/_/g, " ")} = ${assertion.expected}`
+            : assertion.type === "socialCheck"
+              ? assertion.check + " = " + assertion.expected
+              : isTicketCheckAssertion(assertion)
+                ? "Check " + assertion.field?.split(":")[0] + " = " + assertion.expected + " for " + assertion.correlation?.replace(/^ticket:/, "ticket #").replace(/^case:/, "the ticket from case ")
+                : assertion.description),
           ...(browserQuestions.length ? { browserQuestions } : {}),
         });
       }

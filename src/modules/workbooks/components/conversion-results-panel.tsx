@@ -139,8 +139,10 @@ function actionDetails(action: PlannedAction): string {
   switch (action.type) {
     case "navigate":
       return action.url;
-case "socialTicket":
+    case "socialTicket":
       return action.operation + " ? " + action.searchUrl;
+    case "dynamicWorkflow":
+      return `${action.channel}: ${action.description}`;
     case "openInstagramDmInZendesk":
       return `Find the Instagram ticket from ${action.sendCaseId} in the ${action.viewPath?.length ? action.viewPath.join(" > ") : `New (${action.interaction === "comment" ? "Comment" : "DM"})`} view.`;
     case "openZendeskTicketEvents":
