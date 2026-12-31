@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
+import { parseAsyncVerificationConfig } from "../../../../apps/worker/src/qa/async-verification.ts";
 import {
   diffExcelImportAgainstExisting,
   prepareCaseWorkbookFromExcel,
@@ -9,6 +10,40 @@ import { prepareLibraryCases } from "../../test-cases/services/qa-preparation.ts
 import type { LibraryCase } from "../../reviews/services/qa-workflow.ts";
 import { resolveBrowserAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
 import { WorkbookMetadataError } from "../../../../apps/worker/src/pipeline/workbook-metadata.ts";
+
+test("REG-S5-008 prepares the public ticket and only accepts correlation for the recognized plan", async () => {
+  const row: LibraryCase = {
+    id: "topic-ticket", case_key: "REG-S5-008", current_version: 1, retired: false,
+    content: {
+      title: "New Topic is detected on a new ticket", channel: "Web",
+      precondition: "Zendesk Agent account connected. Preceding case REG-S5-007 completed. Intelligent Triage enabled on sandbox.",
+      testData: [
+        "URL: https://bankislamsupport1796967976.zendesk.com/agent/home/tickets",
+        "Subject: Need to replace my debit card",
+        "Description: My debit card chip is damaged and the ATM can't read it. How do I get a new one?",
+      ].join("\n"),
+      steps: [
+        "1. Navigate to the URL in Test Data",
+        "2. Click Add (top left) and choose Ticket.",
+        "3. Fill in a Subject and Description that clearly match the new topic. Set the description as a public reply.",
+        "4. Set the action next to Submit to 'Stay on ticket', then click 'Submit as New'.",
+        "5. Wait a moment and check the Topic shown under the ticket title.",
+      ].join("\n"),
+      expected: "The Topic under the ticket title matches the new topic.",
+      method: "exact", assertionMethods: {}, draft: false,
+      asyncVerification: parseAsyncVerificationConfig({
+        source: "zendesk_classification", target: "assigned_topic", expectedField: "assigned_topic",
+        expectedState: "REG Card Replacement Request",
+      }),
+    },
+  };
+  const prepare = async () => (await prepareLibraryCases([row], undefined, undefined, { deterministicOnly: true }))[0]!;
+  const ready = await prepare();
+  assert.equal(ready.status, "READY", ready.reasons.join("\n"));
+  assert.ok(ready.assertions?.some(a => a.includes("assigned_topic")));
+  row.content.steps += "\n6. Do something else";
+  assert.ok((await prepare()).reasons.some(r => r.includes("numeric ticket target")));
+});
 
 const HEADERS = [
   "Test Case ID",

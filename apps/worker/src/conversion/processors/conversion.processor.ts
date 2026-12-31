@@ -6,6 +6,7 @@ import { resolveEmailTopicCheck } from "../../qa/async-verification.ts";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
 import { scorecardPair } from "../utils/scorecard-pair.ts";
+import { customTopicPlan, topicTicketPlan } from "../utils/custom-topic.ts";
 import { resolveBrowserAuthoring } from "../utils/browser-authoring.js";
 import { PlannerResultSchema } from "../types/conversion.types.js";
 import { mapTestCaseDeterministically } from "../utils/deterministic.mapper.js";
@@ -167,7 +168,9 @@ export async function convertPipelineData(
 
   const pair = scorecardPair(selectedCases, options?.caseValidation?.get("REG-S5-004")?.dependencies?.requires);
   for (const [index, sourceCase] of selectedCases.entries()) {
-    const expanded = pair?.get(sourceCase.testCaseId);
+    const topicCreation = customTopicPlan(sourceCase);
+    const ticket = topicTicketPlan(sourceCase, options?.caseValidation?.get(sourceCase.testCaseId)?.asyncVerification);
+    const expanded = topicCreation ?? ticket ?? pair?.get(sourceCase.testCaseId);
     const inputCase = expanded ? { ...sourceCase, ...expanded } : sourceCase;
     const authored = resolveBrowserAuthoring(inputCase);
     const testCase = { ...inputCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput };
@@ -254,7 +257,9 @@ export async function convertPipelineData(
         verificationRequirements: [],
         unmappableSteps: deterministic.unmappableSteps,
         clarificationQuestions: deterministic.clarificationQuestions,
-        notes: expanded ? [...deterministic.notes, sourceCase.testCaseId === "REG-S5-003"
+        notes: topicCreation ? [...deterministic.notes, "Create under Account > Account activation and verify the new topic after reload."]
+          : ticket ? [...deterministic.notes, "Submit a public sandbox ticket for the topic verified by REG-S5-007 and check its assigned topic by ticket ID."]
+          : expanded ? [...deterministic.notes, sourceCase.testCaseId === "REG-S5-003"
           ? "Create and verify a run-specific tier, sub-tier and root cause for the paired scorecard check."
           : "Verify the root cause after Apply in VOICE - Greetings, then discard the unpublished scorecard edits."] : deterministic.notes,
       };

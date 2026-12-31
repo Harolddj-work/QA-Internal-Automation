@@ -129,6 +129,26 @@ test("G6: immediate success, delayed success, and pending-to-terminal transition
   assert.equal(delayed.evidence.observations.length, 3);
 });
 
+test("REG-S5-008 matches only the exact topic leaf on the submitted ticket", async () => {
+  const expectedState = "QA Regression Custom Topic QA6230EC";
+  for (const [leaf, passed] of [[expectedState, true], [expectedState + "1", false], ["Other topic", false]] as const) {
+    const outcome = await runAsyncVerification({
+      config: parseAsyncVerificationConfig({
+        source: "zendesk_classification", target: "assigned_topic", expectedField: "assigned_topic",
+        expectedState, match: "exact", maxAttempts: 1,
+      }),
+      registry: createAsyncAdapterRegistry([{
+        source: "zendesk_classification", readOnly: true,
+        probe: async ctx => ({
+          kind: "observed", recordId: ctx.correlationId, value: "Account::Account activation::" + leaf, state: "classified",
+        }),
+      }]),
+      matchTopicLeaf: true, projectId: "sandbox", environmentId: null, runId: "run", correlationId: "402",
+    });
+    assert.equal(outcome.passed, passed);
+  }
+});
+
 test("G6: incorrect terminal state, pending timeout, cancellation, rate limiting, auth failure, malformed response, and missing capability", async () => {
   // 1. Incorrect terminal state -> FAIL (not reviewRequired)
   const wrongTerminal = await runAsyncVerification({

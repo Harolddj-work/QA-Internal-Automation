@@ -120,6 +120,7 @@ export async function runAsyncVerification(params: {
   environmentId: string | null;
   runId: string;
   correlationId?: string | null | undefined;
+  matchTopicLeaf?: boolean;
   sensitiveValues?: readonly string[] | undefined;
   signal?: AbortSignal | undefined;
   sleepFn?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
@@ -330,7 +331,9 @@ export async function runAsyncVerification(params: {
         lastFailureKind = "pending";
         lastPendingReason = `Target "${config.expectedField}" remained missing after ${attempts} attempt(s).`;
       } else {
-        const isExpected = matchesExpected(observed, config.expectedState, config.match)
+        const candidate = params.matchTopicLeaf && config.expectedField === "assigned_topic"
+          ? observed.split("::").at(-1)!.trim() : observed;
+        const isExpected = matchesExpected(candidate, config.expectedState, config.match)
           || inStateList(stateLabel, config.terminalSuccessStates);
         if (isExpected) {
           pushObs("Confirmed expected terminal state.", observed, stateLabel);
@@ -357,7 +360,12 @@ export async function runAsyncVerification(params: {
           lastFailureKind = "pending";
           lastPendingReason = `Workflow remained in pending state "${stateLabel}" after ${attempts} attempt(s).`;
           pushObs(`Pending state "${stateLabel}".`, observed, stateLabel);
-        } else if (!config.pendingStates?.length && !config.terminalFailureStates?.length) {
+        } else if (params.matchTopicLeaf && attempts < config.maxAttempts && Date.now() - startedAt < config.maxWaitMs) {
+          // The first classification can change. Recheck this same ticket only.
+          lastFailureKind = "pending";
+          lastPendingReason = `Observed "${observed}" while awaiting "${config.expectedState}".`;
+          pushObs(lastPendingReason, observed, stateLabel);
+        } else if (!params.matchTopicLeaf && !config.pendingStates?.length && !config.terminalFailureStates?.length) {
           // If no pending states are declared, keep polling until timeout in case
           // background processing overwrites an initial default value.
           lastFailureKind = "pending";

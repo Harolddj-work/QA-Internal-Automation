@@ -7,6 +7,8 @@ const tier = "QA Auto Tier {{QA_RUN_ID}}";
 const sub = "QA Auto Sub-tier {{QA_RUN_ID}}";
 const cause = "QA Auto Root Cause {{QA_RUN_ID}}";
 const path = `Root cause: ${tier}/${sub}/${cause}`;
+// Selecting the only leaf can collapse the displayed selection to its parent tier.
+const selected = `Wait for scorecard selection "${path}" or "Tier: ${tier}"`;
 const numbered = (steps: string[]) => steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
 const clean = (text?: string | null) => text?.trim().replace(/\r\n/g, "\n");
 type Row = { testCaseId: string; testSteps?: string | null | undefined; testData?: string | null | undefined; expectedOutput?: string | null | undefined };
@@ -76,12 +78,13 @@ export function scorecardPair(rows: readonly Row[], requires?: readonly { caseKe
         'Click "Select from the list or create a new root cause"',
         `Fill [data-testid="tiered-root-cause-search-input"] with "${cause}"`,
         `Click "${cause}"`,
+        `Wait for checked label "${cause}"`,
         'Click "Weight"',
-        `Wait for "${path}" to be visible`,
+        selected,
         'Click [data-testid="apply-btn"]',
         'Wait for [data-testid="apply-btn"] to be hidden',
         'Click "VOICE - Greetings"',
-        `Wait for "${path}" to be visible`,
+        selected,
         'Click link "Cancel"',
         'Click button "Leave page"',
       ]),

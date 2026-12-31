@@ -196,6 +196,17 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
       pattern: new RegExp(`^Wait for (?:the )?email reply(?: with subject| matching) (${quoted})$`, 'i'),
       parse: m => ({ type: 'waitForEmailReply', subject: literal(m[1]!) }),
     },
+    { syntax: 'Wait for checked label "NAME"', pattern: new RegExp(`^Wait for checked label (${quoted})$`, 'i'),
+      parse: m => locAction('waitFor', { ...named('text', m[1]!), scope: 'label:has(input[type="checkbox"]:checked)' }, { state: 'visible' }) },
+    { syntax: 'Wait for scorecard selection "PATH" or "TIER"', pattern: new RegExp(`^Wait for scorecard selection (${quoted}) or (${quoted})$`, 'i'),
+      parse: m => {
+        const labels = [m[1]!, m[2]!].map(raw => {
+          const text = literal(raw);
+          if (!/^[\w :/-]+$/.test(text.replaceAll('{{QA_RUN_ID}}', 'run'))) fail('Unsupported scorecard selection label.');
+          return `[data-testid="tiered-root-cause-trigger"]:text-is("${text}"):visible, [data-testid="tiered-root-cause-trigger"] :text-is("${text}"):visible`;
+        });
+        return locAction('waitFor', { strategy: 'css', value: labels.join(', ') }, { state: 'visible' });
+      } },
     { syntax: 'Wait for ROLE "NAME" to be visible|hidden', pattern: new RegExp(`^Wait for (heading|dialog|button|alert) (${quoted}) to be (visible|hidden)$`, 'i'), parse: m => locAction('waitFor', role(m[1]!, m[2]!), { state: m[3]!.toLowerCase() }) },
     { syntax: 'Wait for "TEXT" to be visible|hidden', pattern: new RegExp(`^Wait for (${quoted}) to be (visible|hidden)$`, 'i'), parse: m => locAction('waitFor', named('text', m[1]!), { state: m[2]!.toLowerCase() }) },
     { syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) },
@@ -230,6 +241,7 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },
   { syntax: 'URL contains URL', pattern: /^URL contains (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'contains' }) },
   { syntax: 'The text "TEXT" is not displayed|hidden', pattern: new RegExp(`^The text (${quoted}) is (?:not displayed|not visible|hidden)$`, 'i'), parse: m => locAction('hidden', named('text', m[1]!)) },
+  { syntax: 'The text "TEXT" in SELECTOR is displayed', pattern: new RegExp(`^The text (${quoted}) in (.+) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', { ...named('text', m[1]!), scope: css(m[2]!).value }) },
   { syntax: 'The text "TEXT" is displayed', pattern: new RegExp(`^The text (${quoted}) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', named('text', m[1]!)) },
   { syntax: 'The "NAME" ROLE in SELECTOR is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}) (heading|button|link|tab|checkbox|radio|menuitem|option|combobox|treeitem|dialog|banner|alert) in (.+?) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[4]!.toLowerCase(), role(m[2]!, m[1]!, m[3]!)) },
   { syntax: 'The NAME ROLE is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}|[A-Za-z0-9][A-Za-z0-9 _-]*) (heading|button|link|tab|checkbox|radio|menuitem|option|combobox|treeitem|dialog|banner|alert) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[3]!.toLowerCase(), role(m[2]!, m[1]!.startsWith('"') ? m[1]! : JSON.stringify(m[1]!))) },
