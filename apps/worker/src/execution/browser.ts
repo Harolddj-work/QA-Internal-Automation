@@ -165,6 +165,58 @@ export class ProcedureFieldError extends Error {
     }
 }
 
+export class TierCapacityError extends Error {
+    constructor() {
+        super("Zendesk rejected Save because the tier or sub-tier limit of 20 was reached. Free a slot before rerunning the selection.");
+    }
+}
+
+export class TopicSaveError extends Error {
+    constructor(reason: "invalid" | "missing" | "pending" | number) {
+        super("Zendesk did not confirm topic creation. " + (
+            reason === "invalid" ? "A topic field is marked invalid."
+            : reason === "missing" ? "No topic submission request was observed after Create custom topic."
+            : reason === "pending" ? "A submission was observed but the topic list did not return."
+            : `The topic submission returned HTTP ${reason}.`));
+    }
+}
+
+async function submitCustomTopic(page: Page, target: PWLocator, origins: ReadonlySet<string>, timeout: number) {
+    const selector = 'iframe[data-testid="mountpoint-iframe"]';
+    await assertApprovedFrames(page, [selector], origins, timeout);
+    const frame = page.frameLocator(selector);
+    const name = await frame.getByTestId("input_ticket_example_input_name").inputValue({ timeout });
+    const origin = new URL(page.url()).origin;
+    let sent = false;
+    let failure: number | undefined;
+    const matches = (request: import("playwright").Request) => {
+        const url = new URL(request.url());
+        return url.origin === origin && /^(POST|PUT|PATCH)$/.test(request.method())
+            && /intent|topic|graphql/i.test(url.pathname) && !!name && request.postData()?.includes(name);
+    };
+    const onRequest = (request: import("playwright").Request) => { if (matches(request)) sent = true; };
+    const onResponse = (response: import("playwright").Response) => {
+        if (response.status() >= 400 && matches(response.request())) failure = response.status();
+    };
+    page.on("request", onRequest);
+    page.on("response", onResponse);
+    try {
+        await target.click({ timeout });
+        // Never navigate away from a pending save or resubmit on timeout.
+        try {
+            await frame.getByTestId("button-create-topic-menu").waitFor({ state: "visible", timeout });
+        } catch (error) {
+            if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+            if (failure) throw new TopicSaveError(failure);
+            if (await frame.locator('[aria-invalid="true"]:visible').first().isVisible()) throw new TopicSaveError("invalid");
+            throw new TopicSaveError(sent ? "pending" : "missing");
+        }
+    } finally {
+        page.off("request", onRequest);
+        page.off("response", onResponse);
+    }
+}
+
 // The v5 workbook points the When to use sequence at the adjacent rich-text editor.
 const whenToUsePlugin = 'div[class*="WhenToUsePlugin"][class*="whenToUseField"]';
 
@@ -403,7 +455,21 @@ export async function runAction(
                 }
                 break;
             }
+            const submittingTopic = action.locator.name === "Create custom topic" && !action.locator.frames
+                && new URL(page.url()).pathname === "/admin/ai/intelligent-triage/intent/add_custom_topic";
+            if (submittingTopic) {
+                await submitCustomTopic(page, target, origins, timeout);
+                break;
+            }
             await target.click({ timeout });
+            if (action.locator.strategy === "css" && /^\[data-testid="add-(?:sub-)?tier-save-btn"\]$/.test(action.locator.value)) {
+                const limit = page.getByText(/max allowed tiers\/subtiers is 20/i);
+                const input = resolveLocator(page, { ...action.locator, value: action.locator.value.replace("-save-btn", "-input") });
+                await Promise.race([
+                    input.waitFor({ state: "hidden", timeout }),
+                    limit.first().waitFor({ state: "visible", timeout }).then(() => { throw new TierCapacityError(); }),
+                ]);
+            }
             break;
         case "fill": {
             let fillTarget = target;
@@ -484,6 +550,10 @@ export async function runAction(
             await target.uncheck({ timeout });
             break;
         case "press":
+            // Garden can commit the option on click or leave it highlighted.
+            // Do not reopen a category that has already been committed.
+            if (action.key === "Enter" && action.locator.value === '[data-garden-id="dropdowns.combobox.trigger"][aria-expanded="true"]'
+                && !await target.isVisible()) break;
             await target.press(action.key, { timeout });
             break;
         case "hover":

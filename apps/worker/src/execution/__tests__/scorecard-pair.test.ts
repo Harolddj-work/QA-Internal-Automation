@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { readWorkbook } from "../../pipeline/readWorkbook.ts";
 import { convertPipelineData } from "../../conversion/processors/conversion.processor.ts";
-import { preflight } from "../runner.ts";
+import { errorKind, preflight } from "../runner.ts";
 import { substituteRuntimeTokensInCase } from "../ticket-chaining.ts";
 import { extractSafeBrowserValue, runAction, runAssertion } from "../browser.ts";
 
@@ -47,7 +47,7 @@ test("v5 paired root cause is applied, verified after reopening, then discarded 
       let body = "";
       if (url.pathname.endsWith("/root-causes")) body = ++loads === 1 ? `
         <button data-testid="add-tier-btn">Add</button><input data-testid="add-tier-input">
-        <button data-testid="add-tier-save-btn">Save</button>
+        <button data-testid="add-tier-save-btn" onclick="this.previousElementSibling.remove()">Save</button>
         <li data-testid="tier-old">Old<button data-testid="menu-button-trigger">...</button></li>
         <li data-testid="tier-new">${tier}<button data-testid="menu-button-trigger">...</button></li>
         <button>Add sub-tier</button><input data-testid="add-sub-tier-input">
@@ -60,11 +60,12 @@ test("v5 paired root cause is applied, verified after reopening, then discarded 
       else if (url.pathname.endsWith("/scorecards/18733812284047")) body = `
         <div data-testid="scorecard-editor">
           <input data-testid="scorecard-name" value="Default QA Framework">
-          <button onclick="document.querySelector('section').hidden=false">VOICE - Greetings</button>
+          <button onclick="document.querySelector('section').hidden=false; if(document.querySelector('input[type=checkbox]').checked) document.querySelector('#selected').textContent='${full}'">VOICE - Greetings</button>
           <section hidden>
-            <button>Tier: Greetings</button><button>Select from the list or create a new root cause</button>
+            <button data-testid="tiered-root-cause-trigger">Tier: Greetings</button>
+            <button data-testid="tiered-root-cause-trigger"><span id="selected">Select from the list or create a new root cause</span></button>
             <input data-testid="tiered-root-cause-search-input">
-            <button onclick="this.textContent='${full}'">${cause}</button><span>Weight</span>
+            <label><input type="checkbox" onchange="document.querySelector('#selected').textContent='Tier: ${tier}'"><span>${cause}</span></label><span>Weight</span>
             <button data-testid="apply-btn" onclick="this.parentElement.hidden=true">Apply</button>
           </section>
           <button onclick="localStorage.published='true'">Publish</button>
@@ -80,12 +81,24 @@ test("v5 paired root cause is applied, verified after reopening, then discarded 
       assert.equal(preflight(plan, { origins, allowRepeat: true, timeout: 3000, assertionTimeout: 3000, headless: true, captureText: false }), null);
       const item = substituteRuntimeTokensInCase(plan, { runId: "QA-112233" });
       for (const action of item.actions) {
+        if (action.type === "click" && action.locator.value === cause) {
+          const checks = item.actions.filter(a => a.type === "waitFor" &&
+            (a.locator.value === cause || a.locator.value.includes("tiered-root-cause-trigger")));
+          assert.equal(checks.length, 3);
+          for (const check of checks.slice(0, 2)) {
+            await assert.rejects(runAction(page, check, origins, 150), /Timeout/);
+          }
+        }
         if (action.type === "extract") assert.equal(await extractSafeBrowserValue(page, action, 3000), tier);
         else await runAction(page, action, origins, 3000);
       }
       for (const assertion of item.assertions) assert.ok((await runAssertion(page, assertion, 3000)).passed);
     }
     assert.equal(await page.evaluate(() => localStorage.getItem("published")), null);
+    await page.setContent(`<input data-testid="add-tier-input"><button data-testid="add-tier-save-btn"
+      onclick="document.querySelector('p').hidden=false">Save</button><p hidden>max allowed tiers/subtiers is 20</p>`);
+    await assert.rejects(runAction(page, instructions[0]!.actions[6]!, origins, 1500),
+      error => errorKind(error).includes("limit of 20"));
   } finally {
     await browser.close();
   }

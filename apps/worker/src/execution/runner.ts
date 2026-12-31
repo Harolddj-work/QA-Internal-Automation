@@ -23,7 +23,8 @@ import type { Browser, BrowserContext, Page, Request } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
-import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, captureBoundedSemanticText, extractSafeBrowserValue, ProcedureFieldError, ProcedureSaveError, resolveLocator, resolveProcedureAction, restoreProcedureName, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { isTopicExample, isTopicTicket, ticketUrl } from "../conversion/utils/custom-topic.js";
+import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, captureBoundedSemanticText, extractSafeBrowserValue, ProcedureFieldError, ProcedureSaveError, TierCapacityError, TopicSaveError, resolveLocator, resolveProcedureAction, restoreProcedureName, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessengerThreadId, isBrowserAccountSignInUrl,
@@ -164,12 +165,14 @@ function substituteRunTokenInCase(item: InstructionCase, runToken: string): Inst
     };
 }
 
-function isTicketSubjectCandidate(action: InstructionCase["actions"][number]): action is Extract<InstructionCase["actions"][number], { type: "fill" }> {
-    return action.type === "fill" && action.value.includes(TICKET_RUN_ID) &&
-        !(action.locator.strategy === "css" && /^\[data-testid="add-(?:tier|sub-tier|root-cause)-input"\]$/.test(action.locator.value));
+function ticketSubjectCandidates(item: InstructionCase) {
+    const example = item.testCaseId === "REG-S5-007" || isTopicTicket(item);
+    return item.actions.filter((action): action is Extract<InstructionCase["actions"][number], { type: "fill" }> =>
+        action.type === "fill" && action.value.includes(TICKET_RUN_ID) && !(example && isTopicExample(action.value)) &&
+        !(action.locator.strategy === "css" && /^\[data-testid="(?:add-(?:tier|sub-tier|root-cause)-input|input_ticket_example_input_name)"\]$/.test(action.locator.value)));
 }
 function ticketSubjectFill(item: InstructionCase) {
-    return item.actions.find(isTicketSubjectCandidate);
+    return ticketSubjectCandidates(item)[0];
 }
 
 interface TicketSubmission {
@@ -291,7 +294,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         return options.caseValidation && item.executionProfile.conversationTransport !== "webrtc"
             ? browserChatSetupRequired : "Conversation/hybrid adapter is not implemented.";
     const ticketNavigation = submittedTicketNavigation(item);
-    const subjectFills = item.actions.filter(isTicketSubjectCandidate);
+    const subjectFills = ticketSubjectCandidates(item);
     const submissionCase = options.ticketSubmissionCases?.get(sourceKey(item))
         ?? parseSubmissionCaseDependency(options.caseValidation?.get(item.testCaseId), item);
     const verifiesSubmittedTicket = item.assertions.some(assertion =>
@@ -370,6 +373,8 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
 export function errorKind(error: unknown): string {
     if (
         error instanceof ProcedureFieldError
+        || error instanceof TopicSaveError
+        || error instanceof TierCapacityError
         || error instanceof ProcedureSaveError
         || error instanceof TwoFactorTimeoutError
         || error instanceof TwoFactorCancelledError
@@ -435,6 +440,7 @@ export async function executeAttempt(
             sentAtMs?: number;
         }>;
         runToken?: string;
+        verifiedTopic?: string;
     },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
@@ -893,6 +899,12 @@ export async function executeAttempt(
                         ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                     });
                     await restoreProcedureName(page, item.actions[index - 1], action, options.timeout);
+                    if (extra?.verifiedTopic && action === item.actions.at(-1)) {
+                        await page.waitForURL(url => url.origin === new URL(ticketUrl).origin
+                            && /^\/agent\/tickets\/[1-9]\d*\/?$/.test(url.pathname),
+                            { timeout: options.timeout, waitUntil: "domcontentloaded" });
+                        result.runtime.submittedTicketId = Number(new URL(page.url()).pathname.split("/")[3]);
+                    }
                 } catch (navError) {
                     // During login/2FA flows, an in-flight auth redirect can interrupt an immediate
                     // page.goto() with ERR_ABORTED / navigation interrupted. Wait for the redirect
@@ -1282,20 +1294,30 @@ export async function executeAttempt(
             }
         }
         if (!result.assertions.some(a => a.status === "FAIL") && validation?.asyncVerification) {
-            const asyncCfg = item.actions.length === 1 && item.actions[0]?.type === "sendEmail"
+            const baseAsyncCfg = extra?.verifiedTopic
+                ? { ...validation.asyncVerification, expectedState: extra.verifiedTopic, match: "exact" as const,
+                    terminalSuccessStates: [], correlationInput: undefined }
+                : item.actions.length === 1 && item.actions[0]?.type === "sendEmail"
                 ? resolveEmailTopicCheck(validation.expected, validation.asyncVerification) ?? validation.asyncVerification
                 : validation.asyncVerification;
+            const asyncCfg = extra?.runToken
+                ? { ...baseAsyncCfg, expectedState: baseAsyncCfg.expectedState.replaceAll(TICKET_RUN_ID, extra.runToken) }
+                : baseAsyncCfg;
             const extractedMap = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
                 ? result.runtime.extractedValues
                 : {}) as Record<string, string>;
+            const currentPageUrl = page && !page.isClosed() ? page.url() : "";
+            const urlTicketId = currentPageUrl.match(/\/agent\/tickets\/(\d+)(?:[/?#]|$)/i)?.[1] ?? null;
             const correlationId = (asyncCfg.correlationInput && extractedMap[asyncCfg.correlationInput])
                 ?? (typeof result.runtime.submittedTicketId === "number" ? String(result.runtime.submittedTicketId) : null)
                 ?? (typeof result.runtime.emailCorrelationId === "string" ? result.runtime.emailCorrelationId : null)
+                ?? urlTicketId
                 ?? (typeof result.runtime.fixtureId === "string" ? result.runtime.fixtureId : null)
                 ?? asyncCfg.correlationInput
                 ?? null;
             const asyncOutcome = await runAsyncVerification({
                 config: asyncCfg,
+                matchTopicLeaf: Boolean(extra?.verifiedTopic),
                 registry: options.asyncAdapters,
                 projectId: options.dependencyScope?.projectId ?? "default",
                 environmentId: options.dependencyScope?.environmentId ?? null,
@@ -1716,6 +1738,19 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     markCaseCompleted(item.testCaseId);
                     continue;
                 }
+                let verifiedTopic: string | undefined;
+                if (isTopicTicket(item)) {
+                    const creation = results.find(r => r.testCaseId === "REG-S5-007" && (r.status === "PASS" || r.status === "FLAKY"));
+                    const extracted = creation?.attempts.at(-1)?.runtime.extractedValues as Record<string, unknown> | undefined;
+                    const name = extracted?.createdTopicName;
+                    if (typeof name !== "string" || !name.trim() || caseContent?.asyncVerification?.source !== "zendesk_classification"
+                        || caseContent.asyncVerification.expectedField !== "assigned_topic") {
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", "Run REG-S5-007 first in this selection to verify the topic before submitting a ticket for classification.", evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                    verifiedTopic = name;
+                }
                 const reason = preflight(item, options);
                 if (reason) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", reason, evidenceContext), null));
@@ -1831,10 +1866,11 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         semanticCache: caseSemanticCache,
                         intentCache: caseIntentCache,
                         emailSubmissions: caseEmailSubmissions,
+                        ...(verifiedTopic ? { verifiedTopic } : {}),
                         runToken,
                     });
                     attempts.push(result);
-                    if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {
+                    if (verifiedTopic || n >= maxAttempts || !shouldRetryAttempt(result, n)) {
                         break;
                     }
                     const failReason = extractAttemptFailureReason(result);
@@ -1911,6 +1947,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                             || extracted.createdName
                             || extracted.createdRecordName
                             || extracted.createdTierName
+                            || extracted.createdTopicName
                             || `${caseContent?.mutation?.uniqueNamePrefix ?? "QA"}-${runToken}`;
                         if (caseContent?.mutation?.mode === "create" || caseContent?.mutation?.mode === "publish") {
                             mutationLedger.registerCreated({

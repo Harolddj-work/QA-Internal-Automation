@@ -67,7 +67,7 @@ export async function POST(request: Request): Promise<Response> {
     | { subdomain?: unknown; identityKey?: unknown; replace?: unknown }
     | null;
   const subdomain = typeof body?.subdomain === "string" ? body.subdomain : "";
-  const identityKey = typeof body?.identityKey === "string" ? body.identityKey : null;
+  const identityKey = typeof body?.identityKey === "string" ? body.identityKey : "admin";
   const replace = body?.replace === true;
 
   if (!replace) {

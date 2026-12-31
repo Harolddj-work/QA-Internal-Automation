@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { SelectField } from "@/shared/components/ui/select-field";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -105,21 +106,18 @@ function toEntry(session: SignedInZendeskAccount): AccountEntry {
 
 function sortEntries(entries: AccountEntry[]): AccountEntry[] {
   return [...entries].sort((a, b) => {
-    if (a.alias === "default" && b.alias !== "default") return -1;
-    if (b.alias === "default" && a.alias !== "default") return 1;
+    if (a.alias === "admin" && b.alias !== "admin") return -1;
+    if (b.alias === "admin" && a.alias !== "admin") return 1;
     return a.alias.localeCompare(b.alias);
   });
 }
 
-function suggestNextAlias(existingAliases: Set<string>): string {
-  if (!existingAliases.has("default")) return "default";
-  if (!existingAliases.has("primary")) return "primary";
-  if (!existingAliases.has("observer")) return "observer";
-  let n = 2;
-  while (existingAliases.has(`account-${n}`)) n += 1;
-  return `account-${n}`;
-}
-
+const accountRoles = [
+  { value: "admin", label: "Admin" },
+  { value: "team_lead", label: "Team Lead" },
+  { value: "customer", label: "Customer" },
+  { value: "agent", label: "Agent" },
+];
 export function ZendeskAccountConnector({
   idPrefix,
   detectedSubdomain,
@@ -135,7 +133,7 @@ export function ZendeskAccountConnector({
   const [hasLoadedList, setHasLoadedList] = React.useState(false);
   const [isLoadingList, setIsLoadingList] = React.useState(true);
   const [showAddForm, setShowAddForm] = React.useState(false);
-  const [newAliasInput, setNewAliasInput] = React.useState(identityKey?.trim() || "default");
+  const [newAliasInput, setNewAliasInput] = React.useState(accountRoles.find(role => role.value === identityKey)?.value ?? "admin");
   const [subdomainInput, setSubdomainInput] = React.useState(detectedSubdomain ?? "");
   const [hasTypedSubdomain, setHasTypedSubdomain] = React.useState(false);
   const [allowReplace, setAllowReplace] = React.useState(false);
@@ -168,7 +166,7 @@ export function ZendeskAccountConnector({
           const loaded = sortEntries(payload.accounts.map(toEntry));
           setAccounts(loaded);
           setHasLoadedList(true);
-          const defaultAcc = payload.accounts.find((a) => normalizeAlias(a.identityKey) === "default") ?? null;
+          const defaultAcc = payload.accounts.find(a => a.identityKey === "admin") ?? payload.accounts.find((a) => normalizeAlias(a.identityKey) === "default") ?? null;
           if (defaultAcc) {
             onSessionChange(defaultAcc);
           }
@@ -199,7 +197,7 @@ export function ZendeskAccountConnector({
   const openAddForm = () => {
     setError(null);
     setAllowReplace(false);
-    setNewAliasInput(suggestNextAlias(existingAliasSet));
+    setNewAliasInput("admin");
     setShowAddForm(true);
   };
 
@@ -215,7 +213,7 @@ export function ZendeskAccountConnector({
     }
     if (isDuplicateAlias && !allowReplace) {
       setError(
-        `Identity alias "${normalizedNewAlias}" is already connected. Choose a different alias or confirm replacing the existing connection.`,
+        `Role "${normalizedNewAlias}" is already connected. Choose another role or confirm replacing the existing connection.`,
       );
       return;
     }
@@ -248,7 +246,7 @@ export function ZendeskAccountConnector({
 
       const entry = toEntry(payload);
       setAccounts((prev) => sortEntries([...prev.filter((a) => a.alias !== entry.alias), entry]));
-      if (entry.alias === "default") {
+      if (entry.alias === "admin" || (entry.alias === "default" && !existingAliasSet.has("admin"))) {
         onSessionChange(payload);
       }
       setAllowReplace(false);
@@ -266,7 +264,7 @@ export function ZendeskAccountConnector({
     setError(null);
     try {
       const query = new URLSearchParams({ verify: "1", subdomain: entry.subdomain });
-      if (entry.alias !== "default") query.set("identityKey", entry.alias);
+      query.set("identityKey", entry.alias);
       const response = await fetch(`/api/zendesk-session?${query.toString()}`, {
         cache: "no-store",
       });
@@ -290,12 +288,12 @@ export function ZendeskAccountConnector({
         const updated: AccountEntry = {
           ...toEntry({
             ...payload,
-            ...(entry.alias !== "default" ? { identityKey: entry.alias } : {}),
+            identityKey: entry.alias,
           }),
           notice: payload.verificationMessage ?? null,
         };
         setAccounts((prev) => prev.map((a) => (a.alias === entry.alias ? updated : a)));
-        if (entry.alias === "default") {
+        if (entry.alias === "admin" || (entry.alias === "default" && !existingAliasSet.has("admin"))) {
           onSessionChange(payload);
         }
         return;
@@ -315,7 +313,7 @@ export function ZendeskAccountConnector({
             : a,
         ),
       );
-      if (entry.alias === "default") {
+      if (entry.alias === "admin" || (entry.alias === "default" && !existingAliasSet.has("admin"))) {
         onSessionChange(null);
       }
     } catch {
@@ -345,7 +343,7 @@ export function ZendeskAccountConnector({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           subdomain: entry.subdomain,
-          ...(entry.alias !== "default" ? { identityKey: entry.alias } : {}),
+          identityKey: entry.alias,
           replace: true,
         }),
       });
@@ -367,7 +365,7 @@ export function ZendeskAccountConnector({
 
       const updated = toEntry(payload);
       setAccounts((prev) => prev.map((a) => (a.alias === entry.alias ? updated : a)));
-      if (entry.alias === "default") {
+      if (entry.alias === "admin" || (entry.alias === "default" && !existingAliasSet.has("admin"))) {
         onSessionChange(payload);
       }
     } catch {
@@ -392,7 +390,7 @@ export function ZendeskAccountConnector({
     setBusyAlias((prev) => ({ ...prev, [entry.alias]: "signingOut" }));
     setError(null);
     try {
-      const delQuery = entry.alias !== "default" ? `?identityKey=${encodeURIComponent(entry.alias)}` : "";
+      const delQuery = `?identityKey=${encodeURIComponent(entry.alias)}`;
       await fetch(`/api/zendesk-session${delQuery}`, { method: "DELETE" });
       setAccounts((prev) =>
         prev.map((a) =>
@@ -407,7 +405,7 @@ export function ZendeskAccountConnector({
             : a,
         ),
       );
-      if (entry.alias === "default") {
+      if (entry.alias === "admin" || (entry.alias === "default" && !existingAliasSet.has("admin"))) {
         onSessionChange(null);
       }
     } catch {
@@ -426,14 +424,14 @@ export function ZendeskAccountConnector({
     setBusyAlias((prev) => ({ ...prev, [entry.alias]: "removing" }));
     setError(null);
     try {
-      const delQuery = entry.alias !== "default" ? `?identityKey=${encodeURIComponent(entry.alias)}` : "";
+      const delQuery = `?identityKey=${encodeURIComponent(entry.alias)}`;
       await fetch(`/api/zendesk-session${delQuery}`, { method: "DELETE" });
       setAccounts((prev) => {
         const next = prev.filter((a) => a.alias !== entry.alias);
         if (next.length === 0) setShowAddForm(true);
         return next;
       });
-      if (entry.alias === "default") {
+      if (entry.alias === "admin" || (entry.alias === "default" && !existingAliasSet.has("admin"))) {
         onSessionChange(null);
       }
     } catch {
@@ -537,11 +535,12 @@ export function ZendeskAccountConnector({
                         {displayName}
                       </span>
                       <Badge variant="default" className="font-mono text-[10px]">
-                        {entry.alias}
+                        {accountRoles.find(role => role.value === entry.alias)?.label ?? (entry.alias === "default" && existingAliasSet.has("admin") ? "Legacy default" : entry.alias)}
                       </Badge>
+                      {entry.alias === "admin" && <Badge variant="muted">Default</Badge>}
                       {entry.role && (
                         <Badge variant="muted" className="text-[10px] capitalize">
-                          {entry.role}
+                          Zendesk · {entry.role}
                         </Badge>
                       )}
                     </div>
@@ -655,28 +654,29 @@ export function ZendeskAccountConnector({
               Add Zendesk Account
             </span>
             <span className="text-[11px] text-[var(--text-muted)]">
-              Encrypted per-alias session · SSO &amp; MFA supported
+              Encrypted session · SSO &amp; MFA supported
             </span>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor={`${idPrefix}-zd-account-alias`} className="text-xs">
-                Identity alias
+                Role
               </Label>
-              <Input
+              <SelectField
                 id={`${idPrefix}-zd-account-alias`}
+                options={accountRoles}
                 value={newAliasInput}
                 disabled={disabled || isAdding}
-                placeholder="primary"
-                onChange={(e) => {
-                  setNewAliasInput(e.target.value);
+                className="w-full"
+                onValueChange={(value) => {
+                  setNewAliasInput(value);
                   setAllowReplace(false);
                   setError(null);
                 }}
               />
               <p className="text-[11px] text-[var(--text-muted)]">
-                Use <code>default</code>, <code>primary</code>, <code>observer</code>, or another unique alias.
+                Admin is the default account. Selecting a role does not change Zendesk permissions.
               </p>
             </div>
 
@@ -717,7 +717,7 @@ export function ZendeskAccountConnector({
                   className="h-3.5 w-3.5 accent-amber-500"
                 />
                 <span>
-                  Alias <code className="font-mono">{normalizedNewAlias}</code> already exists — explicitly replace it
+                  Role <code className="font-mono">{normalizedNewAlias}</code> already exists — explicitly replace it
                 </span>
               </label>
             </div>

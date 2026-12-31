@@ -243,11 +243,18 @@ async function writeStoredSessionAtomically(
   getCache().set(cacheKeyFor(record.userId, normalizedIdentity), normalizedRecord);
 }
 
+// Omitted identities use Admin. Explicit aliases still address their own
+// records so managing an older "default" card cannot sign out Admin.
+async function preferredIdentity(userId: string, identityKey?: string | null) {
+  if (!identityKey?.trim() && await readStoredSession(userId, "admin")) return "admin";
+  return normalizeIdentityKey(identityKey);
+}
+
 export async function getZendeskAccountSessionStatus(
   userId: string,
   identityKey?: string | null,
 ): Promise<ZendeskAccountSessionStatus> {
-  const stored = await readStoredSession(userId, identityKey);
+  const stored = await readStoredSession(userId, await preferredIdentity(userId, identityKey));
   if (!stored) return { signedIn: false, verificationState: "disconnected" };
   return toSummary(stored);
 }
@@ -312,7 +319,7 @@ export async function clearZendeskAccountSession(
   userId: string,
   identityKey?: string | null,
 ): Promise<void> {
-  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const normalizedIdentity = await preferredIdentity(userId, identityKey);
   const lockKey = cacheKeyFor(userId, normalizedIdentity);
   await withUserSessionLock(lockKey, async () => {
     getCache().delete(lockKey);
@@ -325,7 +332,7 @@ export async function clearZendeskAccountSessionIfMatching(
   expectedRevision: string,
   identityKey?: string | null,
 ): Promise<boolean> {
-  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const normalizedIdentity = await preferredIdentity(userId, identityKey);
   const lockKey = cacheKeyFor(userId, normalizedIdentity);
   return withUserSessionLock(lockKey, async () => {
     const current = await readStoredSession(userId, normalizedIdentity);
@@ -353,7 +360,7 @@ export async function validateZendeskAccountSession(
     identityKey?: string | null;
   },
 ): Promise<ZendeskSessionValidationResponse> {
-  const normalizedIdentity = normalizeIdentityKey(options?.identityKey);
+  const normalizedIdentity = await preferredIdentity(userId, options?.identityKey);
   const stored = await readStoredSession(userId, normalizedIdentity);
   if (!stored) {
     return {
@@ -481,7 +488,7 @@ export async function materializeZendeskStorageStateWithMeta(
   targetDirectory: string,
   identityKey?: string | null,
 ): Promise<MaterializedZendeskStorageState | null> {
-  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const normalizedIdentity = await preferredIdentity(userId, identityKey);
   const stored = await readStoredSession(userId, normalizedIdentity);
   if (!stored) return null;
 
@@ -521,7 +528,7 @@ export async function materializeZendeskIdentityStorageStates(
     uniqueAliases.add(normalizeIdentityKey(raw));
   }
   for (const alias of uniqueAliases) {
-    const meta = await materializeZendeskStorageStateWithMeta(userId, targetDirectory, alias);
+    const meta = await materializeZendeskStorageStateWithMeta(userId, targetDirectory, alias === "default" ? undefined : alias);
     if (meta) {
       materialized[alias] = meta;
     }
@@ -549,7 +556,7 @@ export async function refreshZendeskStorageStateFromFile(
   expectedRevision: string,
   identityKey?: string | null,
 ): Promise<boolean> {
-  const normalizedIdentity = normalizeIdentityKey(identityKey);
+  const normalizedIdentity = await preferredIdentity(userId, identityKey);
   let refreshedJson: string;
   try {
     refreshedJson = await readFile(statePath, "utf8");

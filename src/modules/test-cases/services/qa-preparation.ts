@@ -2,6 +2,7 @@ import { planDependencies, caseKey, checkBindings } from "../../../../apps/worke
 import { parseIdentityConfig } from "../../../../apps/worker/src/qa/identities.ts";
 import { parseMutationConfig } from "../../../../apps/worker/src/qa/mutations.ts";
 import { parseAsyncVerificationConfig } from "../../../../apps/worker/src/qa/async-verification.ts";
+import { isTopicTicket } from "../../../../apps/worker/src/conversion/utils/custom-topic.ts";
 import { parseSemanticEvaluationConfig } from "../../../../apps/worker/src/qa/browser-semantic.ts";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -648,6 +649,7 @@ export async function prepareLibraryCases(
             item.content.identity.observer ? { label: "observer Zendesk identity", alias: item.content.identity.observer.trim().toLowerCase() } : null,
           ].filter((entry): entry is { label: string; alias: string } => Boolean(entry && entry.alias));
           for (const req of requiredAliases) {
+            if (req.alias === "default" && options.connectedZendeskIdentities.has("admin")) continue;
             if (!options.connectedZendeskIdentities.has(req.alias)) {
               if (status === "READY") status = "NEEDS_CLARIFICATION";
               why.push(`Connections: Required ${req.label} "${req.alias}" is not connected. Connect "${req.alias}" in Connections before running.`);
@@ -663,7 +665,12 @@ export async function prepareLibraryCases(
           const hasNumericTarget = /^(?:ticket[:#-])?\d+$/i.test(asyncCfg.target.trim());
           const hasExplicitCorrelation = Boolean(asyncCfg.correlationInput?.trim());
           const hasSendEmailProducer = instruction.actions.some((a) => a.type === "sendEmail");
-          if (!hasNumericTarget && !hasExplicitCorrelation && !hasSendEmailProducer) {
+          const hasAgentTicketSubmission = instruction.actions.some(
+            (a) => a.type === "navigate" && /\/agent\//i.test(a.url),
+          ) && instruction.actions.some(
+            (a) => a.type === "click" && /submit/i.test(`${a.locator.value} ${a.locator.name ?? ""}`),
+          );
+          if (!hasNumericTarget && !hasExplicitCorrelation && !hasSendEmailProducer && !isTopicTicket(instruction) && !hasAgentTicketSubmission) {
             if (status === "READY") status = "NEEDS_CLARIFICATION";
             why.push(
               `Configuration: Async verification (${asyncCfg.source}) requires a numeric ticket target (e.g. ticket:402), a correlationInput, or a Send email step.`,

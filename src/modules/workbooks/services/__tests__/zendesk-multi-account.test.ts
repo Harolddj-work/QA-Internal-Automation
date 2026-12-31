@@ -132,11 +132,19 @@ test("listZendeskAccountSessions returns all user-scoped identities simultaneous
     // Removing observer does NOT affect default or primary
     await clearZendeskAccountSession(userA, "observer");
     const afterRemove = await listZendeskAccountSessions(userA);
+    await seedTestSession({ userId: userA, identityKey: "admin", subdomain: "acme",
+      accountName: "Admin", accountEmail: "admin@acme.example", role: "admin" });
+    const preferred = await getZendeskAccountSessionStatus(userA);
+    const legacy = await getZendeskAccountSessionStatus(userA, "default");
+    assert.ok(preferred.signedIn && legacy.signedIn);
+    assert.equal(preferred.identityKey, "admin");
+    assert.equal(legacy.accountEmail, "default@acme.example");
     assert.deepEqual(
       afterRemove.map((s) => s.identityKey ?? "default"),
       ["default", "primary"],
     );
   } finally {
+    await clearZendeskAccountSession(userA, "admin");
     await clearZendeskAccountSession(userA, "default");
     await clearZendeskAccountSession(userA, "primary");
     await clearZendeskAccountSession(userA, "observer");
