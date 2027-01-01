@@ -546,9 +546,9 @@ export async function prepareLibraryCases(
           ) {
             status = "UNSUPPORTED";
             why.push("The instructions require a capability outside browser automation.");
-          } else if (instruction.actions[0]?.type !== "navigate" && instruction.actions[0]?.type !== "sendEmail") {
+          } else if (instruction.actions[0]?.type !== "navigate" && instruction.actions[0]?.type !== "sendEmail" && instruction.actions[0]?.type !== "replyToEmail" && instruction.actions[0]?.type !== "checkRecentEmail") {
             status = "NEEDS_CLARIFICATION";
-            why.push("Start the test with a navigation URL or a Send email step.");
+            why.push("Start the test with a navigation URL, a Send email step, a Reply to email step, or a Check recent email step.");
           } else if (item.content.draft) {
             why.push("The instructions passed review. Save the case as ready before running it.");
           }

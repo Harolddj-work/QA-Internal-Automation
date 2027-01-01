@@ -118,8 +118,10 @@ function actionDescription(action: JsonRecord): string {
     case "hover": return "Hover over the specified interface element.";
     case "scroll": return "Scroll until the specified interface element or text is visible.";
     case "sendEmail": return "Send email via configured SMTP mailbox.";
+    case "replyToEmail": return "Reply to an existing email thread via configured SMTP/IMAP mailbox.";
     case "openInstagramDmInZendesk": return "Open the matching Instagram DM from Zendesk Views.";
     case "waitForEmailReply": return "Wait for email reply via configured IMAP inbox.";
+    case "checkRecentEmail": return "Check recent emails in the configured IMAP inbox.";
     case "waitFor": return "Wait for the specified element to reach the requested state.";
     case "sendMessage": return "Send the specified message through the selected conversation transport.";
     case "expectResponse": return "Check for the specified conversation response.";
@@ -160,7 +162,7 @@ function normalizeActions(
   if (!Array.isArray(value)) throw new PlannerOutputError("Planner output must include an actions array.");
   const inferredTransport = getTransport(channel);
   const browserActions = new Set(["click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "waitFor"]);
-  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "waitForEmailReply", "openInstagramDmInZendesk", "sendMessage", "expectResponse", "unsupported"]);
+  const knownActions = new Set(["navigate", ...browserActions, "sendEmail", "replyToEmail", "waitForEmailReply", "checkRecentEmail", "openInstagramDmInZendesk", "sendMessage", "expectResponse", "unsupported"]);
 
   return value.flatMap((item, index) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
@@ -186,8 +188,22 @@ function normalizeActions(
       if (typeof action.subject !== "string" || !action.subject.trim()) missing.push("an email subject");
       if (typeof action.body !== "string") action.body = typeof action.subject === "string" ? action.subject : "";
     }
+    if (type === "replyToEmail") {
+      const hasSubject = typeof action.subject === "string" && action.subject.trim().length > 0;
+      const hasTicketId = typeof action.ticketId === "string" && action.ticketId.trim().length > 0;
+      if (!hasSubject && !hasTicketId) missing.push("an email subject or ticket ID to match the previous thread");
+      if (typeof action.body !== "string" || !action.body.trim()) missing.push("a reply body");
+    }
     if (type === "waitForEmailReply" && (typeof action.subject !== "string" || !action.subject.trim())) {
       missing.push("an email subject to match");
+    }
+    if (type === "checkRecentEmail") {
+      const hasSubject = typeof action.subject === "string" && action.subject.trim().length > 0;
+      const hasTicketId = typeof action.ticketId === "string" && action.ticketId.trim().length > 0;
+      const hasContains = typeof action.contains === "string" && action.contains.trim().length > 0;
+      if (!hasSubject && !hasTicketId && !hasContains) {
+        missing.push("a ticket ID, subject, or keyword to match a recent email");
+      }
     }
     if (type === "sendMessage" && (typeof action.message !== "string" || !action.message.trim())) missing.push("the message content");
     if (type === "expectResponse" && (typeof action.expectedText !== "string" || !action.expectedText.trim())) missing.push("the literal expected response");

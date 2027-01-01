@@ -380,6 +380,45 @@ describe("Workbook Auth Requirements & Key Masking", () => {
     assert.equal(detected.gmail.caseCount, 0);
   });
 
+  it("detects SMTP/IMAP connection for Reply to email steps without triggering Gmail", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "REG-CC-007 Customer replies while Pending",
+        testData: [
+          "TICKET_ID: 482",
+          "BODY: Here are my last 4 digits: 4829",
+          "URL: https://bankislamsupport1796967976.zendesk.com/agent/tickets/482",
+        ].join("\n"),
+        steps: [
+          "1. Reply to email using Test Data",
+          "2. Navigate to the URL in Test Data",
+        ].join("\n"),
+        expected: 'The text "Open" is visible',
+      },
+    ]);
+
+    assert.equal(detected.email_smtp.detected, true);
+    assert.equal(detected.email_smtp.caseCount, 1);
+    assert.equal(detected.zendesk_account.detected, true);
+    assert.equal(detected.zendesk_account.caseCount, 1);
+    assert.equal(detected.gmail.detected, false);
+  });
+
+  it("detects SMTP/IMAP connection for Check recent email steps without triggering Gmail", () => {
+    const detected = detectWorkbookConnections([
+      {
+        title: "REG-CC-005 Verify CSAT email",
+        testData: "TICKET_ID: 595",
+        steps: "1. Check recent email using Test Data",
+        expected: 'Recent email contains "How would you rate"',
+      },
+    ]);
+
+    assert.equal(detected.email_smtp.detected, true);
+    assert.equal(detected.email_smtp.caseCount, 1);
+    assert.equal(detected.gmail.detected, false);
+  });
+
   it("accurately distinguishes mixed Zendesk and Gmail workflows", () => {
     const detected = detectWorkbookConnections([
       {

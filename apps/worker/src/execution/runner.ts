@@ -50,9 +50,14 @@ import {
     type CachedApiResponse,
 } from "./zendesk-api.js";
 import {
+    checkRecentEmailViaImap,
+    EmailRecipientBlockedError,
+    EmailThreadNotFoundError,
     evaluateEmailReplyAssertion,
     MissingEmailConnectionError,
     readEmailConfigFromEnv,
+    RecentEmailNotFoundError,
+    replyToEmailViaSmtp,
     sendEmailViaSmtp,
     waitForEmailReplyViaImap,
     type EmailConnectionConfig,
@@ -270,7 +275,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         || (assertion.type === "external" && assertion.target === "zendesk_api");
     if (!item.requiredAdapters.includes("playwright") || item.actions.some(a => !BROWSER_ACTIONS.has(a.type)) || item.assertions.some(a => !isSupportedAssertion(a)))
         return "Plan requires an unavailable or undeclared execution capability.";
-    const usesEmail = item.actions.some(a => a.type === "sendEmail" || a.type === "waitForEmailReply")
+    const usesEmail = item.actions.some(a => a.type === "sendEmail" || a.type === "replyToEmail" || a.type === "waitForEmailReply" || a.type === "checkRecentEmail")
         || item.assertions.some(a => a.type === "emailReply");
     const usesBrowserNavigation = item.actions.some(a => a.type === "navigate");
     const checksInstagramDmView = item.actions.some(action => action.type === "openInstagramDmInZendesk");
@@ -284,8 +289,8 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         return `Set QA_ALLOW_REPEAT=1 only after authorizing up to ${MAX_ATTEMPTS} total attempts in a test environment.`;
     if (usesBrowserNavigation && !origins.size)
         return "No approved browser origins configured (QA_ALLOWED_ORIGINS).";
-    if (item.actions[0]?.type !== "navigate" && item.actions[0]?.type !== "sendEmail")
-        return "A fresh browser context requires an explicit initial Navigate or Send email action; no URL is inferred from preconditions.";
+    if (item.actions[0]?.type !== "navigate" && item.actions[0]?.type !== "sendEmail" && item.actions[0]?.type !== "replyToEmail" && item.actions[0]?.type !== "checkRecentEmail")
+        return "A fresh browser context requires an explicit initial Navigate, Send email, Reply to email, or Check recent email action; no URL is inferred from preconditions.";
     if (!options.environmentLogin && item.actions.some(action => action.type === "fill" && environmentLoginField(action.value)))
         return "Configure a browser login for the selected project environment.";
     if (options.managedEnvironment && item.actions.some(action => action.type === "navigate" && hasOAuthPlaceholder(action.url)))
@@ -326,6 +331,10 @@ export function errorKind(error: unknown): string {
         || error instanceof BrowserAccountSignInRequiredError
         || error instanceof MessengerThreadMismatchError
         || error instanceof ZendeskDmViewError
+        || error instanceof MissingEmailConnectionError
+        || error instanceof EmailRecipientBlockedError
+        || error instanceof EmailThreadNotFoundError
+        || error instanceof RecentEmailNotFoundError
     ) {
         return error.message;
     }
@@ -393,7 +402,7 @@ const capturedTicketByAttempt = new WeakMap<AttemptResult, CapturedTicketContext
 
 function needsBrowserPage(item: InstructionCase, options: RunnerOptions): boolean {
     return Boolean(options.caseValidation?.get(item.testCaseId)?.conversation)
-        || item.actions.some(action => action.type !== "sendEmail" && action.type !== "waitForEmailReply")
+        || item.actions.some(action => action.type !== "sendEmail" && action.type !== "replyToEmail" && action.type !== "waitForEmailReply" && action.type !== "checkRecentEmail")
         || item.assertions.some(assertion => assertion.type !== "emailReply");
 }
 
@@ -673,6 +682,30 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                     });
                     continue;
                 }
+                if (action.type === "replyToEmail") {
+                    if (!options.emailConfig) throw new MissingEmailConnectionError();
+                    const threadLabel = action.ticketId
+                        ? `ticket #${action.ticketId}`
+                        : `subject "${action.subject ?? ""}"`;
+                    progress?.(`Replying via SMTP (${options.emailConfig.email}) to ${threadLabel}...`);
+                    lastSentEmail = await replyToEmailViaSmtp(options.emailConfig, {
+                        ...(action.subject ? { subject: action.subject } : {}),
+                        ...(action.ticketId ? { ticketId: action.ticketId } : {}),
+                        ...(action.to ? { to: action.to } : {}),
+                        body: action.body,
+                        ...(lastEmailReply ? { previousReply: lastEmailReply } : {}),
+                        ...(options.allowedEmailRecipients !== undefined ? { allowedRecipientsCsv: options.allowedEmailRecipients } : {}),
+                        onSendAttempt: () => { result.runtime.emailSendAttempted = true; },
+                        ...(options.signal ? { signal: options.signal } : {}),
+                        ...(progress ? { progress } : {}),
+                    });
+                    result.actions.push({
+                        index,
+                        status: "PASS",
+                        detail: `Action ${index + 1} (replyToEmail) replied to ${lastSentEmail.to} with subject "${lastSentEmail.subject}"${lastSentEmail.inReplyTo ? ` (In-Reply-To ${lastSentEmail.inReplyTo})` : ""}.`,
+                    });
+                    continue;
+                }
                 if (action.type === "waitForEmailReply") {
                     if (!options.emailConfig) throw new MissingEmailConnectionError();
                     const matchSubject = action.subject || lastSentEmail?.subject || "";
@@ -688,6 +721,28 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                         index,
                         status: "PASS",
                         detail: `Action ${index + 1} (waitForEmailReply) received reply from ${lastEmailReply.from} ("${lastEmailReply.subject}").`,
+                    });
+                    continue;
+                }
+                if (action.type === "checkRecentEmail") {
+                    if (!options.emailConfig) throw new MissingEmailConnectionError();
+                    const preferredContains = item.assertions
+                        .filter((assertion): assertion is Extract<InstructionCase["assertions"][number], { type: "emailReply" }> => assertion.type === "emailReply")
+                        .map((assertion) => assertion.expected);
+                    lastEmailReply = await checkRecentEmailViaImap(options.emailConfig, {
+                        ...(action.subject ? { subject: action.subject } : {}),
+                        ...(action.ticketId ? { ticketId: action.ticketId } : {}),
+                        ...(action.contains ? { contains: action.contains } : {}),
+                        ...(preferredContains.length ? { preferredContains } : {}),
+                        ...(action.lookbackMinutes !== undefined ? { lookbackMinutes: action.lookbackMinutes } : {}),
+                        ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}),
+                        ...(options.signal ? { signal: options.signal } : {}),
+                        ...(progress ? { progress } : {}),
+                    });
+                    result.actions.push({
+                        index,
+                        status: "PASS",
+                        detail: `Action ${index + 1} (checkRecentEmail) matched recent email from ${lastEmailReply.from} ("${lastEmailReply.subject}").`,
                     });
                     continue;
                 }

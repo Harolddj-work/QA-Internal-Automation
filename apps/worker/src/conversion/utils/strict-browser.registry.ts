@@ -163,7 +163,68 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
       { syntax: 'Apply macro "NAME"', pattern: /^Apply macro (.+)$/i, parse: (m, d) => locAction('select', { strategy: 'label', value: 'Apply macro', exact: false }, { value: fillValue(m[1]!, d) }) },
     ]
   },
-  check: { method: 'locator.check', rules: [{ syntax: 'Check SELECTOR', pattern: /^Check (.+)$/i, parse: m => locAction('check', css(m[1]!)) }] },
+  check: { method: 'locator.check', rules: [
+    {
+      syntax: 'Check recent email using Test Data',
+      pattern: /^Check (?:the )?recent email(?: using| from| with)?(?: Test Data)?$/i,
+      parse: (_, d) => {
+        const rawSubject = d.get('subject')?.trim() || d.get('email_subject')?.trim() || d.get('email subject')?.trim();
+        const rawTicketId = d.get('ticket_id')?.trim() || d.get('ticket id')?.trim();
+        const rawContains = d.get('contains')?.trim() || d.get('keyword')?.trim() || d.get('email_text')?.trim() || d.get('email text')?.trim();
+        const rawLookback = d.get('lookback_minutes')?.trim() || d.get('lookback minutes')?.trim() || d.get('lookback')?.trim();
+        if (rawSubject && hasUnresolvedPlaceholder(rawSubject)) fail('Provide a concrete SUBJECT in Test Data.');
+        if (rawTicketId && hasUnresolvedPlaceholder(rawTicketId)) fail('Provide a concrete TICKET_ID in Test Data.');
+        if (rawContains && hasUnresolvedPlaceholder(rawContains)) fail('Provide a concrete CONTAINS keyword in Test Data.');
+        if (!rawSubject && !rawTicketId && !rawContains) fail('Provide TICKET_ID, SUBJECT, or CONTAINS in Test Data to match a recent email.');
+        let lookbackMinutes: number | undefined;
+        if (rawLookback) {
+          const parsed = Number(rawLookback);
+          if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 10_080) fail('LOOKBACK_MINUTES must be a whole number between 1 and 10080.');
+          lookbackMinutes = parsed;
+        }
+        const subject = rawSubject ? (rawSubject.startsWith('"') ? literal(rawSubject) : rawSubject) : undefined;
+        const ticketId = rawTicketId ? (rawTicketId.startsWith('"') ? literal(rawTicketId) : rawTicketId) : undefined;
+        const contains = rawContains ? (rawContains.startsWith('"') ? literal(rawContains) : rawContains) : undefined;
+        return {
+          type: 'checkRecentEmail',
+          ...(subject ? { subject } : {}),
+          ...(ticketId ? { ticketId } : {}),
+          ...(contains ? { contains } : {}),
+          ...(lookbackMinutes !== undefined ? { lookbackMinutes } : {}),
+        };
+      },
+    },
+    {
+      syntax: 'Check recent email for ticket "TICKET_ID"',
+      pattern: new RegExp(`^Check (?:the )?recent email for ticket (${quoted})(?: containing (${quoted}))?$`, 'i'),
+      parse: m => {
+        const ticketId = literal(m[1]!);
+        const contains = m[2] ? literal(m[2]) : undefined;
+        if (!ticketId.trim()) fail('Provide a ticket ID.');
+        return { type: 'checkRecentEmail', ticketId, ...(contains ? { contains } : {}) };
+      },
+    },
+    {
+      syntax: 'Check recent email with subject "SUBJECT"',
+      pattern: new RegExp(`^Check (?:the )?recent email(?: with subject| matching) (${quoted})(?: containing (${quoted}))?$`, 'i'),
+      parse: m => {
+        const subject = literal(m[1]!);
+        const contains = m[2] ? literal(m[2]) : undefined;
+        if (!subject.trim()) fail('Provide a subject.');
+        return { type: 'checkRecentEmail', subject, ...(contains ? { contains } : {}) };
+      },
+    },
+    {
+      syntax: 'Check recent email containing "TEXT"',
+      pattern: new RegExp(`^Check (?:the )?recent email containing (${quoted})$`, 'i'),
+      parse: m => {
+        const contains = literal(m[1]!);
+        if (!contains.trim()) fail('Provide text to search for in the recent email.');
+        return { type: 'checkRecentEmail', contains };
+      },
+    },
+    { syntax: 'Check SELECTOR', pattern: /^Check (.+)$/i, parse: m => locAction('check', css(m[1]!)) },
+  ] },
   uncheck: { method: 'locator.uncheck', rules: [{ syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) }] },
   hover: { method: 'locator.hover', rules: [{ syntax: 'Hover over SELECTOR', pattern: /^Hover over (.+)$/i, parse: m => locAction('hover', css(m[1]!)) }] },
   scroll: { method: 'locator.scrollIntoViewIfNeeded', rules: [
@@ -202,6 +263,57 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
       syntax: 'Send email to "TO" with subject "SUBJECT" and body "BODY"',
       pattern: new RegExp(`^Send email to (${quoted}) with subject (${quoted}) and body (${quoted})$`, 'i'),
       parse: m => ({ type: 'sendEmail', to: literal(m[1]!), subject: literal(m[2]!), body: literal(m[3]!) }),
+    },
+  ] },
+  reply: { method: 'smtp.replyToEmail', rules: [
+    {
+      syntax: 'Reply to email using Test Data',
+      pattern: /^Reply to (?:the )?email(?: using| from| with)?(?: Test Data)?$/i,
+      parse: (_, d) => {
+        const rawSubject = d.get('subject')?.trim() || d.get('email_subject')?.trim() || d.get('email subject')?.trim();
+        const rawTicketId = d.get('ticket_id')?.trim() || d.get('ticket id')?.trim();
+        if (rawSubject && hasUnresolvedPlaceholder(rawSubject)) fail('Provide a concrete SUBJECT in Test Data.');
+        if (rawTicketId && hasUnresolvedPlaceholder(rawTicketId)) fail('Provide a concrete TICKET_ID in Test Data.');
+        if (!rawSubject && !rawTicketId) fail('Provide SUBJECT or TICKET_ID in Test Data so the worker can find the previous email thread.');
+        const rawBody = d.get('body')?.trim() || d.get('reply')?.trim() || d.get('reply_body')?.trim() || d.get('reply body')?.trim() || d.get('message')?.trim() || d.get('email_body')?.trim();
+        if (!rawBody || hasUnresolvedPlaceholder(rawBody)) fail('Provide a concrete BODY or REPLY in Test Data.');
+        const rawTo = d.get('to')?.trim() || d.get('recipient')?.trim() || d.get('email_to')?.trim();
+        if (rawTo && hasUnresolvedPlaceholder(rawTo)) fail('Provide a concrete TO or RECIPIENT email address in Test Data.');
+        const subject = rawSubject ? (rawSubject.startsWith('"') ? literal(rawSubject) : rawSubject) : undefined;
+        const ticketId = rawTicketId ? (rawTicketId.startsWith('"') ? literal(rawTicketId) : rawTicketId) : undefined;
+        const body = rawBody.startsWith('"') ? literal(rawBody) : rawBody;
+        const to = rawTo ? (rawTo.startsWith('"') ? literal(rawTo) : rawTo) : undefined;
+        return {
+          type: 'replyToEmail',
+          ...(subject ? { subject } : {}),
+          ...(ticketId ? { ticketId } : {}),
+          ...(to ? { to } : {}),
+          body,
+        };
+      },
+    },
+    {
+      syntax: 'Reply to email with subject "SUBJECT" and body "BODY"',
+      pattern: new RegExp(`^Reply to (?:the )?email with subject (${quoted}) and body (${quoted})(?: to (${quoted}))?$`, 'i'),
+      parse: m => {
+        const subject = literal(m[1]!);
+        const body = literal(m[2]!);
+        const to = m[3] ? literal(m[3]) : undefined;
+        if (!body.trim()) fail('Provide a nonempty reply body.');
+        return { type: 'replyToEmail', subject, body, ...(to ? { to } : {}) };
+      },
+    },
+    {
+      syntax: 'Reply to email for ticket "TICKET_ID" with body "BODY"',
+      pattern: new RegExp(`^Reply to (?:the )?email for ticket (${quoted}) with body (${quoted})(?: to (${quoted}))?$`, 'i'),
+      parse: m => {
+        const ticketId = literal(m[1]!);
+        const body = literal(m[2]!);
+        const to = m[3] ? literal(m[3]) : undefined;
+        if (!ticketId.trim()) fail('Provide a ticket ID.');
+        if (!body.trim()) fail('Provide a nonempty reply body.');
+        return { type: 'replyToEmail', ticketId, body, ...(to ? { to } : {}) };
+      },
     },
   ] },
   wait: { method: 'locator.waitFor', rules: [
@@ -264,8 +376,8 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
     },
   },
   {
-    syntax: 'Email reply contains|equals "TEXT"',
-    pattern: new RegExp(`^(?:The )?Email reply (contains|equals|displays) (${quoted})$`, 'i'),
+    syntax: 'Email reply / Recent email contains|equals "TEXT"',
+    pattern: new RegExp(`^(?:The )?(?:Email reply|Recent email) (contains|equals|displays) (${quoted})$`, 'i'),
     parse: m => ({
       type: 'emailReply',
       expected: literal(m[2]!),
@@ -304,7 +416,7 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
     } catch (e) { recordError(sourceStep, (e as Error).message); }
   }
   if (!sourceSteps.length) clarificationQuestions.push('Provide at least one numbered Test Step.');
-  if (actions[0]?.type !== 'navigate' && actions[0]?.type !== 'sendEmail') clarificationQuestions.push('Strict browser cases must begin with Navigate or Send email.');
+  if (actions[0]?.type !== 'navigate' && actions[0]?.type !== 'sendEmail' && actions[0]?.type !== 'replyToEmail' && actions[0]?.type !== 'checkRecentEmail') clarificationQuestions.push('Strict browser cases must begin with Navigate, Send email, Reply to email, or Check recent email.');
   // Narrow compatibility with the original Golden Input's sorting case. Both
   // named selectors must be explicitly present; no heuristic subject matching.
   const sortPattern = /^The first product displayed is ([A-Za-z0-9][A-Za-z0-9 -]*) and its price is (\$\d+\.\d{2})\.$/;

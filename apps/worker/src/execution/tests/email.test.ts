@@ -5,10 +5,15 @@ import { mapStrictBrowserCase } from "../../conversion/utils/strict-browser.regi
 import { mapTestCaseDeterministically } from "../../conversion/utils/deterministic.mapper.ts";
 import { normalizePlannerOutput } from "../../conversion/ai/planner.ts";
 import {
+  buildReplyReferences,
+  buildReplySubject,
+  EmailRecipientBlockedError,
   evaluateEmailReplyAssertion,
   isEmailRecipientAllowed,
+  matchesRecentEmailCriteria,
   normalizeSubjectForMatch,
   readEmailConfigFromEnv,
+  replyToEmailViaSmtp,
 } from "../email.ts";
 import { preflight, runBrowserCases, type InstructionCase, type RunnerOptions } from "../runner.ts";
 import { substituteRuntimeTokensInCase } from "../ticket-chaining.ts";
@@ -200,4 +205,304 @@ test("email-only execution stops after one SMTP attempt when the check fails or 
   assert.equal(interrupted?.attempts.length, 1);
   assert.equal(interrupted?.attempts[0]?.transientError, true);
   assert.match(interrupted?.remarks ?? "", /Automatic retry stopped/);
+});
+
+test("maps Reply to email syntaxes deterministically and substitutes runtime tokens", () => {
+  const testData = [
+    "TICKET_ID: {{QA_TICKET_ID}}",
+    "SUBJECT: Pending Ticket {{QA_RUN_ID}}",
+    "BODY: Here are my last 4 digits: 4829",
+    "URL: https://bankislamsupport1796967976.zendesk.com/agent/tickets/{{QA_TICKET_ID}}",
+  ].join("\n");
+  const testSteps = [
+    "1. Reply to email using Test Data",
+    "2. Navigate to the URL in Test Data",
+  ].join("\n");
+  const expectedOutput = 'The text "Open" is visible';
+
+  const strict = mapStrictBrowserCase({ testData, testSteps, expectedOutput });
+  assert.equal(strict.clarificationQuestions.length, 0);
+  assert.equal(strict.actions.length, 2);
+  assert.equal(strict.actions[0]?.type, "replyToEmail");
+  assert.equal(strict.actions[0]?.ticketId, "{{QA_TICKET_ID}}");
+  assert.equal(strict.actions[0]?.subject, "Pending Ticket {{QA_RUN_ID}}");
+  assert.equal(strict.actions[0]?.body, "Here are my last 4 digits: 4829");
+
+  const inlineTicket = mapStrictBrowserCase({
+    testData: "",
+    testSteps: '1. Reply to email for ticket "482" with body "Confirming last 4 digits: 4829"',
+    expectedOutput: 'Email reply contains "received"',
+  });
+  assert.equal(inlineTicket.clarificationQuestions.length, 0);
+  assert.equal(inlineTicket.actions[0]?.type, "replyToEmail");
+  assert.equal(inlineTicket.actions[0]?.ticketId, "482");
+
+  const det = mapTestCaseDeterministically({
+    sourceSheet: "Customer Care",
+    sourceRow: 8,
+    testCaseId: "REG-CC-007",
+    channel: "Email",
+    actorRole: "Customer",
+    testScenario: "Customer replies while Pending and agent picks ticket back up",
+    preCondition: "Ticket status is Pending",
+    testData,
+    testSteps,
+    expectedOutput,
+    classification: "READY_FOR_PLANNING",
+  });
+  assert.equal(det.unresolvedSteps.length, 0);
+  assert.equal(det.clarificationQuestions.length, 0);
+
+  const normalized = normalizePlannerOutput(
+    {
+      actions: det.actions,
+      assertions: det.assertions,
+      verificationRequirements: [],
+      unmappableSteps: [],
+      clarificationQuestions: [],
+      notes: [],
+    },
+    "Email",
+  );
+  assert.deepEqual(
+    normalized.actions.map((a) => a.type),
+    ["replyToEmail", "navigate"],
+  );
+
+  const plan: InstructionCase = {
+    testCaseId: "REG-CC-007",
+    sourceSheet: "Customer Care",
+    sourceRow: 8,
+    channel: "Email",
+    actorRole: "Customer",
+    scenario: "Customer replies while Pending",
+    preCondition: "Ticket status is Pending",
+    sourceTestSteps: testSteps,
+    executionProfile: { mode: "browser", conversationTransport: null },
+    status: "READY",
+    actions: normalized.actions,
+    assertions: normalized.assertions,
+    verificationRequirements: [],
+    unmappableSteps: [],
+    clarificationQuestions: [],
+    notes: [],
+    defaultAssertionApplied: false,
+    requiredAdapters: ["playwright"],
+  };
+
+  const substituted = substituteRuntimeTokensInCase(plan, {
+    runId: "QA-112233",
+    ticketId: "482",
+    ticketSubject: "Pending Ticket QA-112233",
+  });
+  assert.equal((substituted.actions[0] as { ticketId?: string }).ticketId, "482");
+  assert.equal((substituted.actions[0] as { subject?: string }).subject, "Pending Ticket QA-112233");
+  assert.equal(
+    (substituted.actions[1] as { url?: string }).url,
+    "https://bankislamsupport1796967976.zendesk.com/agent/tickets/482",
+  );
+});
+
+test("replyToEmailViaSmtp builds Re: subject, In-Reply-To, References, and enforces allowlist", async (t) => {
+  assert.equal(buildReplySubject("Test Subject"), "Re: Test Subject");
+  assert.equal(buildReplySubject("Re: Test Subject"), "Re: Test Subject");
+  assert.deepEqual(
+    buildReplyReferences(["<msg-1@example.test>", "<msg-2@example.test>"], "<msg-2@example.test>"),
+    ["<msg-1@example.test>", "<msg-2@example.test>"],
+  );
+  assert.deepEqual(
+    buildReplyReferences(["<msg-1@example.test>"], "<msg-2@example.test>"),
+    ["<msg-1@example.test>", "<msg-2@example.test>"],
+  );
+
+  const sentPayloads: Array<Record<string, unknown>> = [];
+  t.mock.method(nodemailer, "createTransport", () => ({
+    async sendMail(mail: Record<string, unknown>) {
+      sentPayloads.push(mail);
+      return { messageId: "<reply-3@sender.test>" };
+    },
+    close() {},
+  }));
+
+  const emailConfig = readEmailConfigFromEnv({
+    QA_EMAIL_USER: "customer@example.test",
+    QA_EMAIL_PASS: "fixture-pass",
+  });
+  assert.ok(emailConfig);
+
+  let sendAttempted = false;
+  const record = await replyToEmailViaSmtp(emailConfig, {
+    ticketId: "482",
+    body: "My card last 4 digits are 4829.",
+    previousReply: {
+      from: "BankIslam-SandBox <support@bankislamsupport1796967976.zendesk.com>",
+      replyTo: "support+id482@bankislamsupport1796967976.zendesk.com",
+      subject: "Re: [BankIslam-SandBox] Test Subject #482",
+      text: "Please provide the last 4 digits of your card.",
+      receivedAt: new Date().toISOString(),
+      messageId: "<zd-2@zendesk.com>",
+      references: ["<cust-1@example.test>"],
+    },
+    allowedRecipientsCsv: "@bankislamsupport1796967976.zendesk.com",
+    onSendAttempt: () => { sendAttempted = true; },
+  });
+
+  assert.equal(sendAttempted, true);
+  assert.equal(record.to, "support+id482@bankislamsupport1796967976.zendesk.com");
+  assert.equal(record.subject, "Re: [BankIslam-SandBox] Test Subject #482");
+  assert.equal(record.inReplyTo, "<zd-2@zendesk.com>");
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(sentPayloads[0]?.inReplyTo, "<zd-2@zendesk.com>");
+  assert.deepEqual(sentPayloads[0]?.references, ["<cust-1@example.test>", "<zd-2@zendesk.com>"]);
+  assert.equal(sentPayloads[0]?.to, "support+id482@bankislamsupport1796967976.zendesk.com");
+
+  await assert.rejects(
+    () => replyToEmailViaSmtp(emailConfig, {
+      ticketId: "482",
+      body: "Should be blocked",
+      previousReply: {
+        from: "other@blocked.test",
+        replyTo: "support+id482@blocked.test",
+        subject: "Test #482",
+        text: "Hello",
+        receivedAt: new Date().toISOString(),
+        messageId: "<zd-9@blocked.test>",
+      },
+      allowedRecipientsCsv: "@bankislamsupport1796967976.zendesk.com",
+    }),
+    EmailRecipientBlockedError,
+  );
+});
+
+test("maps Check recent email syntaxes deterministically, substitutes tokens, and matches CSAT emails", () => {
+  const testData = [
+    "TICKET_ID: {{QA_TICKET_ID}}",
+    "LOOKBACK_MINUTES: 45",
+  ].join("\n");
+  const testSteps = "1. Check recent email using Test Data";
+  const expectedOutput = 'Recent email contains "How would you rate"';
+
+  const strict = mapStrictBrowserCase({ testData, testSteps, expectedOutput });
+  assert.equal(strict.clarificationQuestions.length, 0);
+  assert.equal(strict.actions.length, 1);
+  assert.equal(strict.actions[0]?.type, "checkRecentEmail");
+  assert.equal(strict.actions[0]?.ticketId, "{{QA_TICKET_ID}}");
+  assert.equal(strict.actions[0]?.lookbackMinutes, 45);
+  assert.equal(strict.assertions[0]?.type, "emailReply");
+
+  const inlineTicket = mapStrictBrowserCase({
+    testData: "",
+    testSteps: '1. Check recent email for ticket "595" containing "satisfaction"',
+    expectedOutput: 'Recent email contains "How would you rate"',
+  });
+  assert.equal(inlineTicket.clarificationQuestions.length, 0);
+  assert.equal(inlineTicket.actions[0]?.type, "checkRecentEmail");
+  assert.equal(inlineTicket.actions[0]?.ticketId, "595");
+  assert.equal(inlineTicket.actions[0]?.contains, "satisfaction");
+
+  const det = mapTestCaseDeterministically({
+    sourceSheet: "Customer Care",
+    sourceRow: 6,
+    testCaseId: "REG-CC-005",
+    channel: "Email",
+    actorRole: "Customer",
+    testScenario: "Verify CSAT survey email was sent for closed ticket",
+    preCondition: "Ticket #595 was closed",
+    testData,
+    testSteps,
+    expectedOutput,
+    classification: "READY_FOR_PLANNING",
+  });
+  assert.equal(det.unresolvedSteps.length, 0);
+  assert.equal(det.clarificationQuestions.length, 0);
+
+  const normalized = normalizePlannerOutput(
+    {
+      actions: det.actions,
+      assertions: det.assertions,
+      verificationRequirements: [],
+      unmappableSteps: [],
+      clarificationQuestions: [],
+      notes: [],
+    },
+    "Email",
+  );
+  assert.deepEqual(
+    normalized.actions.map((a) => a.type),
+    ["checkRecentEmail"],
+  );
+
+  const plan: InstructionCase = {
+    testCaseId: "REG-CC-005",
+    sourceSheet: "Customer Care",
+    sourceRow: 6,
+    channel: "Email",
+    actorRole: "Customer",
+    scenario: "Verify CSAT survey email",
+    preCondition: "Ticket #595 was closed",
+    sourceTestSteps: testSteps,
+    executionProfile: { mode: "browser", conversationTransport: null },
+    status: "READY",
+    actions: normalized.actions,
+    assertions: normalized.assertions,
+    verificationRequirements: [],
+    unmappableSteps: [],
+    clarificationQuestions: [],
+    notes: [],
+    defaultAssertionApplied: false,
+    requiredAdapters: ["playwright"],
+  };
+
+  const substituted = substituteRuntimeTokensInCase(plan, {
+    runId: "QA-555555",
+    ticketId: "595",
+  });
+  assert.equal((substituted.actions[0] as { ticketId?: string }).ticketId, "595");
+
+  const emailConfig = readEmailConfigFromEnv({
+    QA_EMAIL_USER: "customer@example.test",
+    QA_EMAIL_PASS: "fixture-pass",
+  });
+  assert.ok(emailConfig);
+  assert.equal(
+    preflight(substituted, {
+      origins: new Set(),
+      timeout: 5000,
+      assertionTimeout: 5000,
+      headless: true,
+      captureText: false,
+      allowRepeat: true,
+      emailConfig,
+    }),
+    null,
+  );
+
+  // Verify preferredContains distinguishes a CSAT email from an older auto-ack on the same ticket
+  const autoAck = {
+    from: "BankIslam-SandBox <support@bankislamsupport1796967976.zendesk.com>",
+    replyTo: "support+id595@bankislamsupport1796967976.zendesk.com",
+    subject: "Re: [BankIslam-SandBox] Credit Card Inquiry",
+    text: "Thank you for contacting Bank Islam. Your request #595 has been received.",
+  };
+  const csatSurvey = {
+    from: "BankIslam-SandBox <support@bankislamsupport1796967976.zendesk.com>",
+    replyTo: "support+id595@bankislamsupport1796967976.zendesk.com",
+    subject: "How would you rate the support you received?",
+    text: "We would love your feedback on ticket #595. Good, I'm satisfied / Bad, I'm unsatisfied.",
+  };
+
+  assert.deepEqual(
+    matchesRecentEmailCriteria(autoAck, {
+      ticketId: "595",
+      preferredContains: ["How would you rate"],
+    }),
+    { matched: true, preferredMatched: false },
+  );
+  assert.deepEqual(
+    matchesRecentEmailCriteria(csatSurvey, {
+      ticketId: "595",
+      preferredContains: ["How would you rate"],
+    }),
+    { matched: true, preferredMatched: true },
+  );
 });

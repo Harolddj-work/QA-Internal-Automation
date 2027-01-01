@@ -280,6 +280,56 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
     }];
   }
 
+  // Reply to email using Test Data / Reply to email with subject "SUBJECT" and body "BODY" / Reply to email for ticket "ID" with body "BODY"
+  if (/^reply\s+to\s+(?:the\s+)?email(?:\s+(?:using|from|with)\s+test\s+data)?$/i.test(step)) {
+    const subject = testDataValue(testData, /^(?:subject|email[_ ]subject)$/i);
+    const ticketId = testDataValue(testData, /^(?:ticket[_ ]id)$/i);
+    const body = testDataValue(testData, /^(?:body|reply|reply[_ ]body|message|email[_ ]body|content)$/i);
+    const to = testDataValue(testData, /^(?:to|recipient|email[_ ]to|support[_ ]email)$/i);
+    if (
+      (subject || ticketId)
+      && body
+      && (!subject || !findPlaceholder(subject))
+      && (!ticketId || !findPlaceholder(ticketId))
+      && !findPlaceholder(body)
+      && (!to || !findPlaceholder(to))
+    ) {
+      const targetDesc = ticketId ? `ticket #${ticketId}` : `subject "${subject}"`;
+      return [{
+        type: "replyToEmail",
+        ...(subject ? { subject } : {}),
+        ...(ticketId ? { ticketId } : {}),
+        ...(to ? { to } : {}),
+        body,
+        description: `Reply via SMTP to previous email thread (${targetDesc}).`,
+        sourceStep,
+      }];
+    }
+    return null;
+  }
+  match = step.match(/^reply\s+to\s+(?:the\s+)?email\s+with\s+subject\s+["“]([^"”]+)["”]\s+and\s+body\s+["“]([^"”]+)["”](?:\s+to\s+["“]([^"”]+)["”])?$/i);
+  if (match?.[1] && match[2] && !findPlaceholder(match[1]) && !findPlaceholder(match[2]) && (!match[3] || !findPlaceholder(match[3]))) {
+    return [{
+      type: "replyToEmail",
+      subject: match[1].trim(),
+      body: match[2].trim(),
+      ...(match[3] ? { to: match[3].trim() } : {}),
+      description: `Reply via SMTP to previous email with subject "${match[1].trim()}".`,
+      sourceStep,
+    }];
+  }
+  match = step.match(/^reply\s+to\s+(?:the\s+)?email\s+for\s+ticket\s+["“]([^"”]+)["”]\s+with\s+body\s+["“]([^"”]+)["”](?:\s+to\s+["“]([^"”]+)["”])?$/i);
+  if (match?.[1] && match[2] && !findPlaceholder(match[1]) && !findPlaceholder(match[2]) && (!match[3] || !findPlaceholder(match[3]))) {
+    return [{
+      type: "replyToEmail",
+      ticketId: match[1].trim(),
+      body: match[2].trim(),
+      ...(match[3] ? { to: match[3].trim() } : {}),
+      description: `Reply via SMTP to previous email for ticket #${match[1].trim()}.`,
+      sourceStep,
+    }];
+  }
+
   // Wait for email reply [with subject "SUBJECT"]
   match = step.match(/^wait\s+for\s+(?:the\s+)?email\s+reply(?:\s+(?:with\s+subject|matching)\s+["“]([^"”]+)["”])?$/i);
   if (match) {
@@ -293,6 +343,65 @@ export function mapExplicitStep(sourceStep: string, testCase: PipelineCase): Jso
       }];
     }
     return null;
+  }
+
+  // Check recent email using Test Data / for ticket "ID" / with subject "SUBJECT" / containing "TEXT"
+  if (/^check\s+(?:the\s+)?recent\s+email(?:\s+(?:using|from|with)\s+test\s+data)?$/i.test(step)) {
+    const subject = testDataValue(testData, /^(?:subject|email[_ ]subject)$/i);
+    const ticketId = testDataValue(testData, /^(?:ticket[_ ]id)$/i);
+    const contains = testDataValue(testData, /^(?:contains|keyword|email[_ ]text)$/i);
+    const rawLookback = testDataValue(testData, /^(?:lookback[_ ]minutes|lookback)$/i);
+    const parsedLookback = rawLookback ? Number(rawLookback) : undefined;
+    const validLookback = parsedLookback === undefined
+      || (Number.isInteger(parsedLookback) && parsedLookback > 0 && parsedLookback <= 10_080);
+    if (
+      (subject || ticketId || contains)
+      && validLookback
+      && (!subject || !findPlaceholder(subject))
+      && (!ticketId || !findPlaceholder(ticketId))
+      && (!contains || !findPlaceholder(contains))
+    ) {
+      const desc = ticketId ? `ticket #${ticketId}` : subject ? `subject "${subject}"` : `containing "${contains}"`;
+      return [{
+        type: "checkRecentEmail",
+        ...(subject ? { subject } : {}),
+        ...(ticketId ? { ticketId } : {}),
+        ...(contains ? { contains } : {}),
+        ...(parsedLookback !== undefined ? { lookbackMinutes: parsedLookback } : {}),
+        description: `Check recent IMAP inbox email matching ${desc}.`,
+        sourceStep,
+      }];
+    }
+    return null;
+  }
+  match = step.match(/^check\s+(?:the\s+)?recent\s+email\s+for\s+ticket\s+["“]([^"”]+)["”](?:\s+containing\s+["“]([^"”]+)["”])?$/i);
+  if (match?.[1] && !findPlaceholder(match[1]) && (!match[2] || !findPlaceholder(match[2]))) {
+    return [{
+      type: "checkRecentEmail",
+      ticketId: match[1].trim(),
+      ...(match[2] ? { contains: match[2].trim() } : {}),
+      description: `Check recent IMAP inbox email for ticket #${match[1].trim()}.`,
+      sourceStep,
+    }];
+  }
+  match = step.match(/^check\s+(?:the\s+)?recent\s+email(?:\s+with\s+subject|\s+matching)\s+["“]([^"”]+)["”](?:\s+containing\s+["“]([^"”]+)["”])?$/i);
+  if (match?.[1] && !findPlaceholder(match[1]) && (!match[2] || !findPlaceholder(match[2]))) {
+    return [{
+      type: "checkRecentEmail",
+      subject: match[1].trim(),
+      ...(match[2] ? { contains: match[2].trim() } : {}),
+      description: `Check recent IMAP inbox email matching subject "${match[1].trim()}".`,
+      sourceStep,
+    }];
+  }
+  match = step.match(/^check\s+(?:the\s+)?recent\s+email\s+containing\s+["“]([^"”]+)["”]$/i);
+  if (match?.[1] && !findPlaceholder(match[1])) {
+    return [{
+      type: "checkRecentEmail",
+      contains: match[1].trim(),
+      description: `Check recent IMAP inbox email containing "${match[1].trim()}".`,
+      sourceStep,
+    }];
   }
 
   match = step.match(/^wait for heading "(.+?)" to be visible$/i);
@@ -678,9 +787,9 @@ function classifyClause(
     };
   }
 
-  // 0b) Email reply assertions:
-  //     'Email reply contains "Terima kasih"' / 'The email reply equals "..."'
-  match = text.match(/^(?:the\s+)?email\s+reply\s+(contains|equals|displays)\s+["“]([^"”]+)["”]$/i);
+  // 0b) Email reply / recent email assertions:
+  //     'Email reply contains "Terima kasih"' / 'Recent email contains "How would you rate"'
+  match = text.match(/^(?:the\s+)?(?:email\s+reply|recent\s+email)\s+(contains|equals|displays)\s+["“]([^"”]+)["”]$/i);
   if (match?.[1] && match[2]) {
     const expectedVal = match[2].trim();
     const ph = findPlaceholder(expectedVal);

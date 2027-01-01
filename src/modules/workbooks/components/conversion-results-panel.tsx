@@ -158,8 +158,12 @@ case "socialTicket":
       return `Wait for ${action.state}: ${locatorLabel(action.locator)}`;
     case "sendEmail":
       return `To ${action.to} · Subject: ${action.subject}`;
+    case "replyToEmail":
+      return `Reply to ${action.ticketId ? `ticket #${action.ticketId}` : `subject "${action.subject}"`}${action.to ? ` (${action.to})` : ""}`;
     case "waitForEmailReply":
       return `Wait for IMAP reply matching: ${action.subject}`;
+    case "checkRecentEmail":
+      return `Check recent IMAP email${action.ticketId ? ` for ticket #${action.ticketId}` : action.subject ? ` matching "${action.subject}"` : action.contains ? ` containing "${action.contains}"` : ""}`;
     case "sendMessage":
       return `${action.transport}: ${action.message}`;
     case "expectResponse":

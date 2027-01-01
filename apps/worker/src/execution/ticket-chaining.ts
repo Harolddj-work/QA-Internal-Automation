@@ -175,6 +175,8 @@ export function substituteRuntimeTokensInCase(
     if (typeof next.value === "string") next.value = sub(next.value);
     if (typeof next.to === "string") next.to = sub(next.to);
     if (typeof next.subject === "string") next.subject = sub(next.subject);
+    if (typeof next.ticketId === "string") next.ticketId = sub(next.ticketId);
+    if (typeof next.contains === "string") next.contains = sub(next.contains);
     if (typeof next.body === "string") next.body = sub(next.body);
     if (typeof next.message === "string") next.message = sub(next.message);
     if (typeof next.expectedText === "string") next.expectedText = sub(next.expectedText);
