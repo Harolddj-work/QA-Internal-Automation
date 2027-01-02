@@ -1,0 +1,51 @@
+{
+  "name": "@qa/backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/app.ts",
+    "./app": "./src/app.ts",
+    "./contracts": "./src/contracts/index.ts",
+    "./contracts/*": "./src/contracts/*.ts"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "queue": "tsx src/worker.ts",
+    "pipeline": "tsx src/engine/pipeline/cli.ts",
+    "conversion": "tsx src/engine/conversion/cli.ts",
+    "workflow": "tsx src/engine/workflow/cli.ts",
+    "test": "node ../scripts/run-tests.mjs src"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1184.0",
+    "@aws-sdk/s3-request-presigner": "^3.1184.0",
+    "@hono/node-server": "^1.19.0",
+    "@sparticuz/chromium": "^158.0.1",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.0",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "hono": "^4.12.0",
+    "imapflow": "^2.15.1",
+    "jszip": "^3.10.2",
+    "mailparser": "^3.15.9",
+    "nodemailer": "^11.1.0",
+    "openai": "^7.69.0",
+    "playwright": "^1.65.2",
+    "ws": "^8.23.4",
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/mailparser": "^3.9.0",
+    "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

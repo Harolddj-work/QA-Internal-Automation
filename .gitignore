@@ -24,6 +24,7 @@ blob-report/
 
 # Worker-generated artifacts
 apps/worker/artifacts/
+backend/artifacts/
 .postman
 # Logs
 *.log
@@ -47,3 +48,5 @@ Thumbs.db
 *.p12
 *.pfx
 /postman
+~$*
+
