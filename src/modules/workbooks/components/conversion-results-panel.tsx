@@ -158,6 +158,12 @@ function actionDetails(action: PlannedAction): string {
       return `${locatorLabel(action.locator)} → ${action.key}`;
     case "waitFor":
       return `Wait for ${action.state}: ${locatorLabel(action.locator)}`;
+    case "ensureVisible":
+      return `Ensure visible: ${locatorLabel(action.locator)} using ${locatorLabel(action.trigger)}`;
+    case "reload":
+      return "Reload current page";
+    case "extract":
+      return `Extract "${action.outputName}" (${action.source}) from ${locatorLabel(action.locator)}`;
     case "sendEmail":
       return `To ${action.to} · Subject: ${action.subject}`;
     case "waitForEmailReply":

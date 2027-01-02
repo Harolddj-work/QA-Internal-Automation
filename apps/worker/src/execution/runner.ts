@@ -1,5 +1,14 @@
 import { runSocialTicket, socialPreflight } from "./social-ticket.js";
 import { dynamicWorkflowPreflight, runDynamicWorkflow } from "./dynamic-workflow.js";
+import { bindComparisons, createDependencyRun, type DependencyScope } from "./dependency-run.ts";
+import { normalizeIdentityAlias, resolveAuthorizedIdentityState, type IdentitySessionDescriptor } from "../qa/identities.ts";
+import { isMutatingMode } from "../qa/mutations.ts";
+import { createMutationLedger } from "./mutation-ledger.ts";
+import { executeObserverVisibilityCheck } from "./identity-run.ts";
+import { runAsyncVerification, type AsyncAdapterRegistry } from "./async-verification-runner.ts";
+import { resolveEmailTopicCheck } from "../qa/async-verification.ts";
+import { evaluateBrowserContentHybrid } from "../qa/browser-semantic.ts";
+import { assertUniqueCaseIds } from "../pipeline/workbook-integrity.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { capturePage, captureWithScreenshotRetry, captureZendeskTicketHighlight, captureZendeskUatPage, saveScreenshot, retainScreenshots, ScreenshotWithheld } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
@@ -16,8 +25,9 @@ import type { Browser, BrowserContext, Page, Request } from "playwright";
 import type { z } from "zod";
 import type { InstructionCaseSchema } from "../conversion/schemas/instruction.schema.js";
 import { SUBMITTED_TICKET_ID, SUBMITTED_TICKET_RESOURCE, SUBMITTED_TICKET_SUBJECT, TICKET_RUN_ID } from "../conversion/utils/submitted-ticket.js";
-import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, resolveLocator, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
+import { assertApprovedUrl, BROWSER_ACTIONS, BROWSER_ASSERTIONS, captureBoundedSemanticText, extractSafeBrowserValue, ProcedureFieldError, ProcedureSaveError, TierCapacityError, TopicSaveError, resolveLocator, resolveProcedureAction, restoreProcedureName, runAction, runAssertion, RENDERED_MESSAGE_VERSION } from "./browser.js";
 import { ZendeskDmViewError } from "./zendesk-dm-view.ts";
+import { isTopicExample, isTopicTicket, ticketUrl } from "../conversion/utils/custom-topic.js";
 import {
     browserAccountProviderForCase, browserAccountProviderForUrl, browserAccountProviderIds,
     browserAccountProviders, browserAccountStateVariable, facebookMessagesUrl, facebookMessengerThreadId, isBrowserAccountSignInUrl,
@@ -114,9 +124,64 @@ function submittedTicketNavigation(item: InstructionCase) {
     return item.actions.find((action): action is Extract<InstructionCase["actions"][number], { type: "navigate" }> =>
         action.type === "navigate" && action.url.includes(SUBMITTED_TICKET_ID));
 }
+function substituteRunTokenInLocator<T extends { value: string; name?: string | undefined; rowText?: string | undefined }>(
+    loc: T,
+    runToken: string,
+): T {
+    return {
+        ...loc,
+        value: loc.value.replaceAll(TICKET_RUN_ID, runToken),
+        ...(loc.name !== undefined ? { name: loc.name.replaceAll(TICKET_RUN_ID, runToken) } : {}),
+        ...(loc.rowText !== undefined ? { rowText: loc.rowText.replaceAll(TICKET_RUN_ID, runToken) } : {}),
+    };
+}
+
+function substituteRunTokenInCase(item: InstructionCase, runToken: string): InstructionCase {
+    const hasTicketChaining = Boolean(submittedTicketNavigation(item))
+        || item.assertions.some(a => a.type === "external" && a.resource === SUBMITTED_TICKET_RESOURCE);
+    if (hasTicketChaining) return item;
+    return {
+        ...item,
+        actions: item.actions.map((action) => {
+            if (action.type === "fill") {
+                return {
+                    ...action,
+                    value: action.value.replaceAll(TICKET_RUN_ID, runToken),
+                    locator: substituteRunTokenInLocator(action.locator, runToken),
+                };
+            }
+            if (action.type === "ensureVisible") {
+                return {
+                    ...action,
+                    locator: substituteRunTokenInLocator(action.locator, runToken),
+                    trigger: substituteRunTokenInLocator(action.trigger, runToken),
+                };
+            }
+            if ("locator" in action) {
+                return { ...action, locator: substituteRunTokenInLocator(action.locator, runToken) };
+            }
+            return action;
+        }),
+        assertions: item.assertions.map((assertion) => {
+            const withLoc = "locator" in assertion
+                ? { ...assertion, locator: substituteRunTokenInLocator(assertion.locator, runToken) }
+                : assertion;
+            if ((withLoc.type === "text" || withLoc.type === "value") && typeof withLoc.expected === "string") {
+                return { ...withLoc, expected: withLoc.expected.replaceAll(TICKET_RUN_ID, runToken) };
+            }
+            return withLoc;
+        }),
+    };
+}
+
+function ticketSubjectCandidates(item: InstructionCase) {
+    const example = item.testCaseId === "REG-S5-007" || isTopicTicket(item);
+    return item.actions.filter((action): action is Extract<InstructionCase["actions"][number], { type: "fill" }> =>
+        action.type === "fill" && action.value.includes(TICKET_RUN_ID) && !(example && isTopicExample(action.value)) &&
+        !(action.locator.strategy === "css" && /^\[data-testid="(?:add-(?:tier|sub-tier|root-cause)-input|input_ticket_example_input_name)"\]$/.test(action.locator.value)));
+}
 function ticketSubjectFill(item: InstructionCase) {
-    return item.actions.find((action): action is Extract<InstructionCase["actions"][number], { type: "fill" }> =>
-        action.type === "fill" && action.value.includes(TICKET_RUN_ID));
+    return ticketSubjectCandidates(item)[0];
 }
 
 interface TicketSubmission {
@@ -136,6 +201,7 @@ export interface RunnerOptions {
     headless: boolean;
     storageState?: string;
     transferStorageState?: string;
+    identityStates?: Readonly<Record<string, IdentitySessionDescriptor | string | undefined>>;
     browserAccountStorageStates?: Partial<Record<BrowserAccountProvider, string>>;
     captureText: boolean;
     allowRepeat: boolean;
@@ -152,6 +218,8 @@ export interface RunnerOptions {
     interactionDirectory?: string;
     twoFactorTimeoutMs?: number;
     retryDelayMs?: number;
+    dependencyScope?: DependencyScope;
+    asyncAdapters?: AsyncAdapterRegistry | undefined;
     caseValidation?: ReadonlyMap<string, QaCaseContent>;
     semantic?: SemanticEvaluator;
     intentAlignmentEvaluator?: IntentAlignmentEvaluator | undefined;
@@ -188,6 +256,17 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         ? parseNluCaptureSourcesFromEnv(env.QA_NLU_CAPTURE_SOURCES)
         : undefined;
     const targetMetadata = resolveTargetMetadata(env);
+    let identityStates: Record<string, IdentitySessionDescriptor | string> | undefined;
+    if (env.QA_IDENTITY_STORAGE_STATES?.trim()) {
+        try {
+            const parsed = JSON.parse(env.QA_IDENTITY_STORAGE_STATES) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                identityStates = parsed as Record<string, IdentitySessionDescriptor | string>;
+            }
+        } catch {
+            throw new Error("QA_IDENTITY_STORAGE_STATES must be valid JSON.");
+        }
+    }
     return {
         origins,
         timeout: timeout("QA_ACTION_TIMEOUT_MS", 15000),
@@ -195,6 +274,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
         headless: env.QA_HEADLESS !== "false",
         ...(env.QA_STORAGE_STATE ? { storageState: env.QA_STORAGE_STATE } : {}),
         ...(env.QA_ZENDESK_TRANSFER_STORAGE_STATE ? { transferStorageState: env.QA_ZENDESK_TRANSFER_STORAGE_STATE } : {}),
+        ...(identityStates ? { identityStates } : {}),
         browserAccountStorageStates: Object.fromEntries(browserAccountProviderIds.map(provider => [provider, env[browserAccountStateVariable(provider)]])),
         captureText: env.QA_CAPTURE_OBSERVED_TEXT === "1",
         allowRepeat: env.QA_ALLOW_REPEAT === "1",
@@ -211,11 +291,16 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv = process.env): RunnerOpti
     };
 }
 export function preflight(item: InstructionCase, options: RunnerOptions): string | null {
-    const conversation = options.caseValidation?.get(item.testCaseId)?.conversation;
+    const content = options.caseValidation?.get(item.testCaseId);
+    const conversation = content?.conversation;
+    const topicCheck = item.actions.length === 1 && item.actions[0]?.type === "sendEmail"
+        && resolveEmailTopicCheck(content?.expected, content?.asyncVerification);
     const origins = conversation ? options.conversationOrigins ?? options.origins : options.origins;
     if (item.status !== "READY" || item.defaultAssertionApplied !== false || item.verificationRequirements.length || item.unmappableSteps.length || item.clarificationQuestions.length)
         return "Plan is not an unblocked READY instruction.";
-    if (!item.actions.length || (!item.assertions.length && !conversation?.turns.length) || item.actions.some(a => !a.sourceStep || !a.mappingSource) || item.assertions.some(a => !a.mappingSource))
+    if (topicCheck && !options.asyncAdapters?.has("zendesk_classification"))
+        return "Connect Zendesk for ticket topic verification before sending email.";
+    if (!item.actions.length || (!item.assertions.length && !conversation?.turns.length && !topicCheck) || item.actions.some(a => !a.sourceStep || !a.mappingSource) || item.assertions.some(a => !a.mappingSource))
         return "Missing executable actions, assertions or source provenance.";
     if (item.executionProfile.mode !== "browser" || item.executionProfile.conversationTransport !== null)
         return options.caseValidation && item.executionProfile.conversationTransport !== "webrtc"
@@ -256,7 +341,7 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
         if (problem) return problem;
     }
     const ticketNavigation = submittedTicketNavigation(item);
-    const subjectFills = item.actions.filter(action => action.type === "fill" && action.value.includes(TICKET_RUN_ID));
+    const subjectFills = ticketSubjectCandidates(item);
     const submissionCase = ticketCheck ? null : options.ticketSubmissionCases?.get(sourceKey(item))
         ?? parseSubmissionCaseDependency(options.caseValidation?.get(item.testCaseId), item);
     const verifiesSubmittedTicket = item.assertions.some(assertion =>
@@ -338,7 +423,11 @@ export function preflight(item: InstructionCase, options: RunnerOptions): string
 // Error output is deliberately limited; raw Playwright logs may contain secrets and input values.
 export function errorKind(error: unknown): string {
     if (
-        error instanceof TwoFactorTimeoutError
+        error instanceof ProcedureFieldError
+        || error instanceof TopicSaveError
+        || error instanceof TierCapacityError
+        || error instanceof ProcedureSaveError
+        || error instanceof TwoFactorTimeoutError
         || error instanceof TwoFactorCancelledError
         || error instanceof MissingZendeskOAuthError
         || error instanceof MissingZendeskAccountSessionError
@@ -434,6 +523,14 @@ export async function executeAttempt(
         linkedAgentTicket?: { url: string; subject: string };
         semanticCache?: Map<string, Awaited<ReturnType<SemanticEvaluator>>>;
         intentCache?: Map<string, IntentAlignmentResult>;
+        emailSubmissions?: Map<string, {
+            correlationId: string;
+            status: "not_attempted" | "in_progress" | "confirmed" | "uncertain";
+            subject: string;
+            sentAtMs?: number;
+        }>;
+        runToken?: string;
+        verifiedTopic?: string;
     },
 ): Promise<AttemptResult> {
     const result: AttemptResult = { ...identity(item), attempt, startedAt: new Date().toISOString(), finishedAt: "", status: "ERROR", actions: [], assertions: [], runtime: {}, errors: [] };
@@ -467,10 +564,24 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
     const origins = validation?.conversation ? options.conversationOrigins ?? options.origins : options.origins;
     const isDirectApiCase = isDirectZendeskApiCase(item);
     const usesZendeskAccountSession = requiresZendeskAccountSession(item);
+    const explicitPrimaryIdentity = validation?.identity?.primary;
+    const primaryIdentityAlias = normalizeIdentityAlias(explicitPrimaryIdentity);
+    const primaryIdentityResolution = explicitPrimaryIdentity || usesZendeskAccountSession
+        ? resolveAuthorizedIdentityState({
+            requestedAlias: explicitPrimaryIdentity,
+            expectedDomain: validation?.identity?.domain ?? null,
+            expectedProjectId: options.dependencyScope?.projectId ?? null,
+            expectedEnvironmentId: options.dependencyScope?.environmentId ?? null,
+            identityStates: options.identityStates,
+            defaultStorageState: options.storageState,
+        })
+        : null;
     // Prevent double login: direct API cases prefer an active Zendesk Account browser
     // session when available, or seamlessly fall back to a connected OAuth token without
     // forcing a second login. When both exist, use one cleanly to avoid header conflicts.
-    const effectiveStorageState = usesZendeskAccountSession ? options.storageState : undefined;
+    const effectiveStorageState = primaryIdentityResolution?.ok
+        ? primaryIdentityResolution.storageStatePath
+        : (usesZendeskAccountSession ? options.storageState : undefined);
     const browserAccountProvider = browserAccountProviderForCase(item.actions);
     const browserAccountStorageState = browserAccountProvider ? options.browserAccountStorageStates?.[browserAccountProvider] : undefined;
     const effectiveOAuthToken = isDirectApiCase
@@ -655,6 +766,15 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
         return { context: nextContext, page: nextPage };
     };
     try {
+        if (explicitPrimaryIdentity && primaryIdentityResolution && !primaryIdentityResolution.ok) {
+            result.runtime.authFailure = true;
+            result.runtime.authProvider = "zendesk_account";
+            result.runtime.authIdentity = primaryIdentityResolution.alias;
+            throw new ZendeskAccountSessionExpiredError(primaryIdentityResolution.reason);
+        }
+        if (explicitPrimaryIdentity) {
+            result.runtime.authIdentity = primaryIdentityAlias;
+        }
         if (ticketNavigation && !effectiveStorageState) throw new MissingZendeskAccountSessionError();
         if (isDirectApiCase && !effectiveStorageState && !effectiveOAuthToken) throw new MissingZendeskAccountSessionError();
         if (usesZendeskAccountSession || isDirectApiCase || ticketNavigation) {
@@ -672,24 +792,70 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
         const apiResponseCache = new Map<string, CachedApiResponse>(extra?.initialApiCache ?? []);
         let socialResult: Awaited<ReturnType<typeof runSocialTicket>> | undefined;
         let dynamicResult: Awaited<ReturnType<typeof runDynamicWorkflow>> | undefined;
-        for (const [index, action] of item.actions.entries()) {
+        for (const [index, plannedAction] of item.actions.entries()) {
+            const action = resolveProcedureAction(item.testCaseId, plannedAction);
             activeStepIndex = index;
+            if (isMutatingMode(validation?.mutation?.mode) && action.type !== "navigate" && action.type !== "waitFor") {
+                result.runtime.mutationAttempted = true;
+            }
             try {
                 options.signal?.throwIfAborted();
                 if (action.type === "sendEmail") {
                     if (!options.emailConfig) throw new MissingEmailConnectionError();
-                    progress?.(`Sending email via SMTP (${options.emailConfig.email}) to ${action.to}...`);
-                    lastSentEmail = await sendEmailViaSmtp(options.emailConfig, {
-                        to: action.to,
-                        subject: action.subject,
-                        body: action.body,
-                        ...(options.allowedEmailRecipients !== undefined ? { allowedRecipientsCsv: options.allowedEmailRecipients } : {}),
-                        onSendAttempt: () => { result.runtime.emailSendAttempted = true; },
-                    });
+                    const submissionKey = `${item.testCaseId}::${index}`;
+                    const submissionStore = extra?.emailSubmissions;
+                    let submission = submissionStore?.get(submissionKey);
+                    if (!submission) {
+                        const runPrefix = (options.dependencyScope?.runId ?? randomUUID()).replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase() || "RUN";
+                        const tokenSuffix = randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase();
+                        const correlationId = `QA-${runPrefix}-${tokenSuffix}`;
+                        const correlatedSubject = action.subject.includes(correlationId)
+                            ? action.subject
+                            : `${action.subject} [${correlationId}]`;
+                        submission = {
+                            correlationId,
+                            status: "not_attempted",
+                            subject: correlatedSubject,
+                        };
+                        submissionStore?.set(submissionKey, submission);
+                    }
+                    result.runtime.emailCorrelationId = submission.correlationId;
+                    if (submission.status === "confirmed" || submission.status === "uncertain") {
+                        result.runtime.emailSubmissionState = submission.status;
+                        result.actions.push({
+                            index,
+                            status: "PASS",
+                            detail: `Action ${index + 1} (sendEmail) duplicate-send prevented (${submission.status}); reusing correlation "${submission.correlationId}" for ticket discovery.`,
+                        });
+                        continue;
+                    }
+                    submission.status = "in_progress";
+                    result.runtime.emailSubmissionState = "in_progress";
+                    progress?.(`Sending email via SMTP (${options.emailConfig.email}) to ${action.to} [${submission.correlationId}]...`);
+                    let attemptedSend = false;
+                    try {
+                        lastSentEmail = await sendEmailViaSmtp(options.emailConfig, {
+                            to: action.to,
+                            subject: submission.subject,
+                            body: action.body,
+                            ...(options.allowedEmailRecipients !== undefined ? { allowedRecipientsCsv: options.allowedEmailRecipients } : {}),
+                            onSendAttempt: () => {
+                                attemptedSend = true;
+                                result.runtime.emailSendAttempted = true;
+                            },
+                        });
+                        submission.status = "confirmed";
+                        submission.sentAtMs = lastSentEmail.sentAtMs;
+                        result.runtime.emailSubmissionState = "confirmed";
+                    } catch (sendErr) {
+                        submission.status = attemptedSend ? "uncertain" : "not_attempted";
+                        result.runtime.emailSubmissionState = submission.status;
+                        throw sendErr;
+                    }
                     result.actions.push({
                         index,
                         status: "PASS",
-                        detail: `Action ${index + 1} (sendEmail) sent email to ${action.to} with subject "${action.subject}".`,
+                        detail: `Action ${index + 1} (sendEmail) sent email to ${action.to} with subject "${submission.subject}".`,
                     });
                     continue;
                 }
@@ -773,6 +939,20 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                     result.actions.push({ index, status: "PASS", detail: `Opened the submitted Zendesk ticket #${submittedTicket.id} in Agent Workspace.` });
                     continue;
                 }
+                if (action.type === "extract") {
+                    const extracted = await extractSafeBrowserValue(page, action, options.timeout);
+                    const bucket = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
+                        ? result.runtime.extractedValues
+                        : {}) as Record<string, string>;
+                    bucket[action.outputName] = extracted;
+                    result.runtime.extractedValues = bucket;
+                    result.actions.push({
+                        index,
+                        status: "PASS",
+                        detail: `Action ${index + 1} (extract) captured "${action.outputName}".`,
+                    });
+                    continue;
+                }
                 if (isExplicitTwoFactorAction(action)) {
                     const code = await requestTwoFactorCode({
                         interactionDirectory: options.interactionDirectory,
@@ -850,6 +1030,13 @@ const checksZendeskView = item.assertions.some(a => isTicketCheckAssertion(a) &&
                         zendeskOAuthToken: effectiveOAuthToken,
                         ...(loginField ? { overrideValue: options.environmentLogin?.[loginField] } : {}),
                     });
+                    await restoreProcedureName(page, item.actions[index - 1], action, options.timeout);
+                    if (extra?.verifiedTopic && action === item.actions.at(-1)) {
+                        await page.waitForURL(url => url.origin === new URL(ticketUrl).origin
+                            && /^\/agent\/tickets\/[1-9]\d*\/?$/.test(url.pathname),
+                            { timeout: options.timeout, waitUntil: "domcontentloaded" });
+                        result.runtime.submittedTicketId = Number(new URL(page.url()).pathname.split("/")[3]);
+                    }
                 } catch (navError) {
                     // During login/2FA flows, an in-flight auth redirect can interrupt an immediate
                     // page.goto() with ERR_ABORTED / navigation interrupted. Wait for the redirect
@@ -880,6 +1067,7 @@ if (usesZendeskAccountSession && effectiveStorageState && (
                 )) {
                     result.runtime.authFailure = true;
                     result.runtime.authProvider = "zendesk_account";
+                    result.runtime.authIdentity = primaryIdentityAlias;
                     throw new ZendeskAccountSessionExpiredError();
                 }
                 const requestedThread = action.type === "navigate" ? facebookMessengerThreadId(action.url) : undefined;
@@ -990,6 +1178,7 @@ if (usesZendeskAccountSession && effectiveStorageState && (
                     const authError = new ZendeskAccountSessionExpiredError();
                     result.runtime.authFailure = true;
                     result.runtime.authProvider = "zendesk_account";
+                    result.runtime.authIdentity = primaryIdentityAlias;
                     logCollector.push("error", "runner", `Action ${index + 1} (${action.type}): ${authError.message}`, index);
                     result.actions.push({ index, status: "ERROR", detail: `Action ${index + 1} (${action.type}): ${authError.message}` });
                     throw authError;
@@ -1265,6 +1454,164 @@ if (usesZendeskAccountSession && effectiveStorageState && (
                 throw error;
             }
         }
+        if (!result.assertions.some(a => a.status === "FAIL") && validation?.asyncVerification) {
+            const baseAsyncCfg = extra?.verifiedTopic
+                ? { ...validation.asyncVerification, expectedState: extra.verifiedTopic, match: "exact" as const,
+                    terminalSuccessStates: [], correlationInput: undefined }
+                : item.actions.length === 1 && item.actions[0]?.type === "sendEmail"
+                ? resolveEmailTopicCheck(validation.expected, validation.asyncVerification) ?? validation.asyncVerification
+                : validation.asyncVerification;
+            const asyncCfg = extra?.runToken
+                ? { ...baseAsyncCfg, expectedState: baseAsyncCfg.expectedState.replaceAll(TICKET_RUN_ID, extra.runToken) }
+                : baseAsyncCfg;
+            const extractedMap = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
+                ? result.runtime.extractedValues
+                : {}) as Record<string, string>;
+            const currentPageUrl = page && !page.isClosed() ? page.url() : "";
+            const urlTicketId = currentPageUrl.match(/\/agent\/tickets\/(\d+)(?:[/?#]|$)/i)?.[1] ?? null;
+            const correlationId = (asyncCfg.correlationInput && extractedMap[asyncCfg.correlationInput])
+                ?? (typeof result.runtime.submittedTicketId === "number" ? String(result.runtime.submittedTicketId) : null)
+                ?? (typeof result.runtime.emailCorrelationId === "string" ? result.runtime.emailCorrelationId : null)
+                ?? urlTicketId
+                ?? (typeof result.runtime.fixtureId === "string" ? result.runtime.fixtureId : null)
+                ?? asyncCfg.correlationInput
+                ?? null;
+            const asyncOutcome = await runAsyncVerification({
+                config: asyncCfg,
+                matchTopicLeaf: Boolean(extra?.verifiedTopic),
+                registry: options.asyncAdapters,
+                projectId: options.dependencyScope?.projectId ?? "default",
+                environmentId: options.dependencyScope?.environmentId ?? null,
+                runId: options.dependencyScope?.runId ?? "run",
+                correlationId,
+                sensitiveValues,
+                signal: options.signal,
+            });
+            result.runtime.asyncVerification = asyncOutcome.evidence;
+            if (asyncOutcome.observedValue !== null) {
+                result.runtime.asyncObservedState = asyncOutcome.observedValue;
+                if (asyncCfg.publishOutputAs) {
+                    const bucket = (result.runtime.extractedValues && typeof result.runtime.extractedValues === "object"
+                        ? result.runtime.extractedValues
+                        : {}) as Record<string, string>;
+                    bucket[asyncCfg.publishOutputAs] = asyncOutcome.observedValue;
+                    result.runtime.extractedValues = bucket;
+                }
+            }
+            if (asyncOutcome.authFailure) {
+                result.runtime.authFailure = true;
+                result.runtime.authProvider = "zendesk_account";
+                throw new ZendeskAccountSessionExpiredError(asyncOutcome.evidence.detail);
+            }
+            const asyncIdx = result.assertions.length;
+            result.assertions.push({
+                index: asyncIdx,
+                status: asyncOutcome.reviewRequired ? "ERROR" : asyncOutcome.passed ? "PASS" : "FAIL",
+                detail: `Async verification (${asyncCfg.source}/${asyncCfg.target}): ${asyncOutcome.evidence.detail}`,
+                evidence: asyncOutcome.evidence.detail,
+            });
+            if (asyncOutcome.reviewRequired) {
+                result.runtime.reviewRequired = true;
+                result.errors.push(asyncOutcome.evidence.detail);
+                return result;
+            }
+        }
+        if (!result.assertions.some(a => a.status === "FAIL") && page && validation?.semanticEvaluation?.enabled) {
+            const semCfg = validation.semanticEvaluation;
+            const capturedText = await captureBoundedSemanticText(page, semCfg.locator, semCfg.maxCaptureChars, options.assertionTimeout);
+            const semEvidence = await evaluateBrowserContentHybrid({
+                config: semCfg,
+                capturedText,
+                semanticEvaluator: options.semantic,
+                sensitiveValues,
+            });
+            result.runtime.semanticEvaluation = semEvidence;
+            const semIdx = result.assertions.length;
+            const semStatus = semEvidence.reviewRequired ? "ERROR" : semEvidence.verdict === "PASS" ? "PASS" : "FAIL";
+            result.assertions.push({
+                index: semIdx,
+                status: semStatus,
+                detail: `Semantic evaluation (${semCfg.method}): ${semEvidence.reason}`,
+                evidence: semEvidence.reason,
+                validation: {
+                    method: semCfg.method === "hybrid" ? "semantic" : semCfg.method,
+                    expected: semEvidence.expected,
+                    observed: semEvidence.observed,
+                    explanation: semEvidence.reason,
+                    ...(semEvidence.score !== undefined ? { score: semEvidence.score } : {}),
+                    ...(semEvidence.thresholdBand ? { thresholdBand: semEvidence.thresholdBand } : {}),
+                    ...(semEvidence.appliedThresholds ? { appliedThresholds: semEvidence.appliedThresholds } : {}),
+                    ...(semEvidence.modelVersion ? { modelVersion: semEvidence.modelVersion } : {}),
+                },
+            });
+            if (semEvidence.reviewRequired) {
+                result.runtime.reviewRequired = true;
+                if (semEvidence.needsReview) result.runtime.needsReview = true;
+                result.errors.push(semEvidence.reason);
+                return result;
+            }
+        }
+        if (!result.assertions.some(a => a.status === "FAIL") && validation?.identity?.observerCheck && validation?.identity?.observer) {
+            const observerAlias = normalizeIdentityAlias(validation.identity.observer);
+            const observerResolution = resolveAuthorizedIdentityState({
+                requestedAlias: validation.identity.observer,
+                expectedDomain: validation.identity.domain ?? null,
+                expectedProjectId: options.dependencyScope?.projectId ?? null,
+                expectedEnvironmentId: options.dependencyScope?.environmentId ?? null,
+                identityStates: options.identityStates,
+            });
+            if (!observerResolution.ok) {
+                result.runtime.authFailure = true;
+                result.runtime.authProvider = "zendesk_account";
+                result.runtime.authIdentity = observerResolution.alias;
+                throw new ZendeskAccountSessionExpiredError(observerResolution.reason);
+            }
+            if (!browser) {
+                throw new Error("Chromium is required for observer visibility verification.");
+            }
+            const observerCheckWithToken = extra?.runToken
+                ? {
+                    ...validation.identity.observerCheck,
+                    locator: {
+                        ...validation.identity.observerCheck.locator,
+                        value: validation.identity.observerCheck.locator.value.replaceAll(TICKET_RUN_ID, extra.runToken),
+                        ...(validation.identity.observerCheck.locator.name !== undefined
+                            ? { name: validation.identity.observerCheck.locator.name.replaceAll(TICKET_RUN_ID, extra.runToken) }
+                            : {}),
+                    },
+                }
+                : validation.identity.observerCheck;
+            const observerOutcome = await executeObserverVisibilityCheck({
+                browser,
+                observerAlias,
+                storageStatePath: observerResolution.storageStatePath,
+                check: observerCheckWithToken,
+                origins,
+                timeout: options.assertionTimeout,
+                signal: options.signal,
+            });
+            result.runtime.observerVerification = {
+                observerAlias,
+                classification: observerOutcome.classification,
+                passed: observerOutcome.passed,
+            };
+            if (observerOutcome.authFailure) {
+                result.runtime.authFailure = true;
+                result.runtime.authProvider = "zendesk_account";
+                result.runtime.authIdentity = observerAlias;
+                throw new ZendeskAccountSessionExpiredError(observerOutcome.detail);
+            }
+            const observerIdx = result.assertions.length;
+            result.assertions.push({
+                index: observerIdx,
+                status: observerOutcome.passed ? "PASS" : "FAIL",
+                detail: `Observer (${observerAlias}): ${observerOutcome.detail}`,
+                evidence: observerOutcome.detail,
+            });
+            if (!observerOutcome.passed) {
+                logCollector.push("error", "runner", `Observer (${observerAlias}): ${observerOutcome.detail}`, observerIdx);
+            }
+        }
         result.status = result.assertions.some(a => a.status === "FAIL") ? "FAIL" : "PASS";
         if (result.status === "FAIL") {
             result.failureReason = extractAttemptFailureReason(result);
@@ -1382,9 +1729,26 @@ if (usesZendeskAccountSession && effectiveStorageState && (
     return result;
 }
 export async function runBrowserCases(items: readonly InstructionCase[], options: RunnerOptions, progress: (message: string) => void = () => { }): Promise<CaseResult[]> {
+    assertUniqueCaseIds(items);
+    const runToken = generateQaRunId();
+    const dependencies = options.caseValidation && items.some(item => options.caseValidation?.get(item.testCaseId)?.dependencies !== undefined)
+        ? createDependencyRun(items, options.caseValidation, options.dependencyScope, runToken, options.origins, options.signal)
+        : undefined;
+    const hasMutatingCases = Boolean(
+        options.caseValidation && items.some(item => isMutatingMode(options.caseValidation?.get(item.testCaseId)?.mutation?.mode)),
+    );
+    const mutationLedger = hasMutatingCases
+        ? createMutationLedger({
+            projectId: options.dependencyScope?.projectId ?? "default",
+            environmentId: options.dependencyScope?.environmentId ?? null,
+            runId: options.dependencyScope?.runId ?? runToken,
+            runToken,
+        })
+        : undefined;
     const results: CaseResult[] = [];
     const blockedLoginGroups = new Set<string>();
     let invalidZendeskSession = false;
+    const invalidIdentities = new Set<string>();
     const producers = new Map<string, InstructionCase | null>();
     for (const item of items) {
         if (ticketSubjectFill(item) && !submittedTicketNavigation(item)) {
@@ -1446,8 +1810,7 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
     options.signal?.addEventListener("abort", closeBrowserOnAbort, { once: true });
     try {
         options.signal?.throwIfAborted();
-        const orderedItems = orderCasesBySubmissionDependency(items, options.caseValidation);
-        const runToken = generateQaRunId();
+        const orderedItems = dependencies?.ordered ?? orderCasesBySubmissionDependency(items, options.caseValidation);
         const referencedSubmissionIds = new Set<string>();
         for (const candidate of orderedItems) {
             const dep = parseSubmissionCaseDependency(
@@ -1520,15 +1883,44 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 return target;
             };
             try {
+                const inputs = dependencies?.resolve(item);
+                if (inputs && "error" in inputs) {
+                    results.push(blocked(item, "PREFLIGHT_BLOCKED", inputs.error, evidenceContext));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
                 if (loginGroup && blockedLoginGroups.has(loginGroup)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `This case depends on a login that did not complete (${loginGroup}).`, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
                 }
-                if (invalidZendeskSession && requiresZendeskAccountSession(item)) {
+                const requiredIdentityAliases = [
+                    ...(caseContent?.identity?.primary ? [normalizeIdentityAlias(caseContent.identity.primary)] : []),
+                    ...(caseContent?.identity?.observer ? [normalizeIdentityAlias(caseContent.identity.observer)] : []),
+                ];
+                const blockedIdentity = requiredIdentityAliases.find((alias) => invalidIdentities.has(alias));
+                if (blockedIdentity) {
+                    results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", `Authentication Required: Authorized identity "${blockedIdentity}" failed authentication earlier in this run. Reconnect "${blockedIdentity}" in Connections.`, evidenceContext), null));
+                    markCaseCompleted(item.testCaseId);
+                    continue;
+                }
+                if (invalidZendeskSession && !caseContent?.identity?.primary && requiresZendeskAccountSession(item)) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", new ZendeskAccountSessionExpiredError().message, evidenceContext), null));
                     markCaseCompleted(item.testCaseId);
                     continue;
+                }
+                let verifiedTopic: string | undefined;
+                if (isTopicTicket(item)) {
+                    const creation = results.find(r => r.testCaseId === "REG-S5-007" && (r.status === "PASS" || r.status === "FLAKY"));
+                    const extracted = creation?.attempts.at(-1)?.runtime.extractedValues as Record<string, unknown> | undefined;
+                    const name = extracted?.createdTopicName;
+                    if (typeof name !== "string" || !name.trim() || caseContent?.asyncVerification?.source !== "zendesk_classification"
+                        || caseContent.asyncVerification.expectedField !== "assigned_topic") {
+                        results.push(blocked(item, "PREFLIGHT_BLOCKED", "Run REG-S5-007 first in this selection to verify the topic before submitting a ticket for classification.", evidenceContext));
+                        markCaseCompleted(item.testCaseId);
+                        continue;
+                    }
+                    verifiedTopic = name;
                 }
                 const reason = preflight(item, options);
                 if (reason) {
@@ -1649,6 +2041,8 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     }
                     initialApiCache = new Map([[resolved.cachedResponse.url, resolved.cachedResponse]]);
                 }
+                if (inputs) runnableItem = bindComparisons(runnableItem, inputs.values);
+                runnableItem = substituteRunTokenInCase(runnableItem, runToken);
                 const requiresBrowser = needsBrowserPage(runnableItem, options);
                 if (requiresBrowser && !(await ensureBrowser())) {
                     results.push(await attachApiValidation(blocked(item, "PREFLIGHT_BLOCKED", "Chromium failed to launch. Install Playwright browsers and verify worker environment.", evidenceContext), null));
@@ -1661,6 +2055,12 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 const caseSemanticCache = new Map<string, Awaited<ReturnType<SemanticEvaluator>>>();
                 const caseIntentCache = new Map<string, IntentAlignmentResult>();
                 let lastSocialRequesterName: string | undefined;
+                const caseEmailSubmissions = new Map<string, {
+                    correlationId: string;
+                    status: "not_attempted" | "in_progress" | "confirmed" | "uncertain";
+                    subject: string;
+                    sentAtMs?: number;
+                }>();
                 for (const n of ATTEMPT_NUMBERS) {
                     options.signal?.throwIfAborted();
                     const activeBrowser = requiresBrowser ? await ensureBrowser() : undefined;
@@ -1712,15 +2112,18 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                         reportSocialProgress: detail => writeWorkflowProgress(options.interactionDirectory, {
                             ...attemptProgress, phaseLabel: "Zendesk verification", detail,
                         }),
-                        trackTicket: isReferencedSubmission,
+                        trackTicket: isReferencedSubmission || dependencies?.needsTicket(item) === true,
                         recordSocialRequesterName: (name: string) => { lastSocialRequesterName = name; },
                         ...(initialApiCache ? { initialApiCache } : {}),
                         ...(linkedAgentTicket ? { linkedAgentTicket } : {}),
                         semanticCache: caseSemanticCache,
                         intentCache: caseIntentCache,
+                        emailSubmissions: caseEmailSubmissions,
+                        ...(verifiedTopic ? { verifiedTopic } : {}),
+                        runToken,
                     });
                     attempts.push(result);
-                    if (n >= maxAttempts || !shouldRetryAttempt(result, n)) {
+                    if (verifiedTopic || n >= maxAttempts || !shouldRetryAttempt(result, n)) {
                         break;
                     }
                     const failReason = extractAttemptFailureReason(result);
@@ -1752,8 +2155,14 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                 }
                 const summary = summarize(item, attempts, evidenceContext);
                 if (loginGroup && attempts.some(attempt => attempt.runtime.twoFactorFailed === true)) blockedLoginGroups.add(loginGroup);
-                if (attempts.some(attempt => attempt.runtime.authFailure === true && attempt.runtime.authProvider === "zendesk_account")) {
-                    invalidZendeskSession = true;
+                for (const attempt of attempts) {
+                    if (attempt.runtime.authFailure === true && attempt.runtime.authProvider === "zendesk_account") {
+                        const failedAlias = typeof attempt.runtime.authIdentity === "string" && attempt.runtime.authIdentity.trim()
+                            ? normalizeIdentityAlias(attempt.runtime.authIdentity)
+                            : "default";
+                        invalidIdentities.add(failedAlias);
+                        if (failedAlias === "default") invalidZendeskSession = true;
+                    }
                 }
                 if (options.screenshotDirectory) {
                     await retainScreenshots(options.screenshotDirectory, summary);
@@ -1800,6 +2209,38 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
                     if (origin) verifiedTickets.set(item.testCaseId.trim().toLowerCase(), { id: verifiedId, origin });
                 }
                 await attachApiValidation(summary, capturedTicket);
+                dependencies?.commit(item, summary, capturedTicket);
+                if (mutationLedger) {
+                    const lastAttemptRef = summary.attempts.at(-1);
+                    if (isMutatingMode(caseContent?.mutation?.mode) && (summary.status === "PASS" || summary.status === "FLAKY")) {
+                        const extracted = (lastAttemptRef?.runtime.extractedValues && typeof lastAttemptRef.runtime.extractedValues === "object"
+                            ? lastAttemptRef.runtime.extractedValues
+                            : {}) as Record<string, string>;
+                        const fixtureId = (typeof lastAttemptRef?.runtime.fixtureId === "string" && lastAttemptRef.runtime.fixtureId)
+                            || extracted.createdId
+                            || extracted.fixtureId
+                            || `${item.testCaseId}-${runToken}`;
+                        const fixtureName = (typeof lastAttemptRef?.runtime.fixtureName === "string" && lastAttemptRef.runtime.fixtureName)
+                            || extracted.createdName
+                            || extracted.createdRecordName
+                            || extracted.createdTierName
+                            || extracted.createdTopicName
+                            || `${caseContent?.mutation?.uniqueNamePrefix ?? "QA"}-${runToken}`;
+                        if (caseContent?.mutation?.mode === "create" || caseContent?.mutation?.mode === "publish") {
+                            mutationLedger.registerCreated({
+                                fixtureId,
+                                fixtureName,
+                                resourceType: caseContent.mutation.resourceType ?? "record",
+                                producerCaseKey: item.testCaseId,
+                            });
+                        }
+                    }
+                    const cleaned = await mutationLedger.markCaseCompleted(item.testCaseId);
+                    if (lastAttemptRef) {
+                        lastAttemptRef.runtime.mutationLedgerSummary = mutationLedger.getSummary();
+                        if (cleaned.length > 0) lastAttemptRef.runtime.cleanupRecords = cleaned;
+                    }
+                }
                 results.push(summary);
                 markCaseCompleted(item.testCaseId);
                 const completionStatus = summary.passedAfterRetry
@@ -1863,6 +2304,15 @@ export async function runBrowserCases(items: readonly InstructionCase[], options
         }
     }
     finally {
+        if (mutationLedger) {
+            const flushReason = options.signal?.aborted
+                ? "run_cancelled"
+                : results.some((r) => r.status === "FAIL" || r.status === "CANNOT RUN")
+                    ? "run_failed"
+                    : "run_complete";
+            await mutationLedger.flushPendingCleanups(flushReason).catch(() => undefined);
+        }
+        dependencies?.clear();
         options.signal?.removeEventListener("abort", closeBrowserOnAbort);
         if (closingBrowser) await closingBrowser;
         else if (browser)

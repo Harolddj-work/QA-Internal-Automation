@@ -1,3 +1,4 @@
+import { dependencyScope } from "../execution/dependency-run.ts";
 import { config as loadEnv } from "dotenv";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import fs from "node:fs/promises";
@@ -172,6 +173,7 @@ async function executeJob(db: SupabaseClient, job: Job, secret: string): Promise
             original: source, outputDir: root,
             env: { ...runtime, QA_INTERACTION_DIR: interaction, QA_2FA_TIMEOUT_MS: "120000", QA_CAPTURE_OBSERVED_TEXT: "0" },
             validation: {
+                dependencyScope: dependencyScope(job.projectId, job.environment?.id ?? null, job.runId, job.selection),
                 caseValidation: new Map(selection.map(item => [item.key, item.content])), signal: controller.signal,
                 ...(caseSnapshots.size > 0 ? { caseSnapshots } : {}),
                 ...(job.environment ? { managedEnvironment: true } : {}),

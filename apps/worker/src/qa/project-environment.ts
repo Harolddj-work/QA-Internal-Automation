@@ -169,6 +169,7 @@ export function projectEnvironmentRuntime(
     }
     const runtime: NodeJS.ProcessEnv = { ...env, QA_ALLOWED_ORIGINS: origins.join(","), QA_TARGET_ENVIRONMENT: environment.name };
     delete runtime.QA_STORAGE_STATE;
+    delete runtime.QA_IDENTITY_STORAGE_STATES;
     delete runtime.QA_ZENDESK_OAUTH_TOKEN;
     if (credentials.oauthToken) runtime.QA_ZENDESK_OAUTH_TOKEN = credentials.oauthToken;
     return runtime;

@@ -277,7 +277,7 @@ async function buildSampleWorkbookBuffer(): Promise<Uint8Array> {
     "Expected Output",
   ]);
   sheet2.addRow([
-    "TC-001",
+    "TC-002",
     "Web",
     "Agent",
     "Open agent dashboard",
@@ -367,7 +367,7 @@ describe("Custom Test Case Import & Conflict Separation", () => {
     assert.equal(syncFiltered[0]?.content.sourceSheet, "Agent Views");
   });
 
-  it("separates cases from different Excel files and duplicate IDs across worksheets without overwriting", () => {
+  it("separates existing projects and file versions but rejects repeated incoming IDs", () => {
     const existing: Pick<LibraryCase, "case_key" | "content">[] = [
       {
         case_key: "TC-001",
@@ -402,7 +402,7 @@ describe("Custom Test Case Import & Conflict Separation", () => {
     assert.equal(sameResolved.separatedCount, 0);
     assert.equal(sameResolved.cases[0]?.key, "TC-001");
 
-    // Uploading a DIFFERENT workbook separates colliding TC-001 automatically and handles duplicate sheet IDs.
+    // Uploading a DIFFERENT workbook separates colliding TC-001 automatically after checking batch integrity.
     const otherFileBatch = [
       {
         key: "TC-001",
@@ -429,12 +429,11 @@ describe("Custom Test Case Import & Conflict Separation", () => {
         }),
       },
     ];
-    const otherResolved = resolveExcelImportConflicts(otherFileBatch, existing, "WorkbookB.xlsx");
-    assert.equal(otherResolved.separatedCount, 2);
+    assert.throws(() => resolveExcelImportConflicts(otherFileBatch, existing, "WorkbookB.xlsx"), /Duplicate Test Case ID/);
+    const otherResolved = resolveExcelImportConflicts(otherFileBatch.slice(0, 1), existing, "WorkbookB.xlsx");
+    assert.equal(otherResolved.separatedCount, 1);
     assert.deepEqual(otherResolved.otherFilesDetected, ["WorkbookA.xlsx"]);
     assert.notEqual(otherResolved.cases[0]?.key, "TC-001");
-    assert.notEqual(otherResolved.cases[1]?.key, "TC-001");
-    assert.notEqual(otherResolved.cases[0]?.key, otherResolved.cases[1]?.key);
   });
 });
 

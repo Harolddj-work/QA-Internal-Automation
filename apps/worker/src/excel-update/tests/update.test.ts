@@ -27,6 +27,9 @@ test("updates only mapped result columns, preserves skipped rows and reference s
         b.addRow(row("T-1"));
         ref.getCell("A1").value = "Keep this reference";
         await w.xlsx.writeFile(input);
+        await assert.rejects(prepareWorkbook(input), /Duplicate Test Case ID.*Cases B.*row 2.*Cases A.*row 2/);
+        b.getCell("A2").value = "T-6";
+        await w.xlsx.writeFile(input);
         const before = await fs.readFile(input);
         const prepared = await prepareWorkbook(input);
         assert.equal(prepared.cases.length, 6);

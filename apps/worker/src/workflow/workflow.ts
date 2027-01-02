@@ -6,7 +6,7 @@ import { z } from "zod";
 import { PipelineInputSchema, PlaywrightInstructionFileSchema } from "../conversion/schemas/instruction.schema.js";
 import type { DynamicProjectCase } from "../conversion/utils/project-context.js";
 import { parseTestData } from "../conversion/utils/explicit.grammar.js";
-import { processWorkbook } from "../pipeline/processWorkbook.js";
+import { processWorkbook } from "../pipeline/processWorkbook.ts";
 import { applyResults, embedScreenshots, maskWorkbookEvidence, prepareWorkbook, saveWorkbook, workbookEvidenceSecrets, type PreparedWorkbook } from "../excel-update/update.js";
 import { runBrowserCases, optionsFromEnv, type InstructionCase } from "../execution/runner.js";
 import { MAX_RECORDED_ATTEMPTS, RECORDED_ATTEMPT_NUMBERS } from "../execution/attempt-policy.js";
@@ -215,6 +215,8 @@ export interface WorkflowInput {
     projectContextCases?: readonly DynamicProjectCase[];
     connectedZendeskSite?: string | null;
     validation?: {
+        dependencyScope?: import("../execution/dependency-run.ts").DependencyScope;
+        asyncAdapters?: import("../execution/async-verification-runner.ts").AsyncAdapterRegistry | undefined;
         caseValidation: ReadonlyMap<string, QaCaseContent>;
         caseSnapshots?: ReadonlyMap<string, EffectiveRunConfigSnapshot> | undefined;
         projectPolicy?: ProjectQaPolicy | undefined;
@@ -359,6 +361,7 @@ async function runPreparedWorkflow(
                 env,
                 ...(input.projectContextCases ? { projectContextCases: input.projectContextCases } : {}),
                 ...(input.connectedZendeskSite !== undefined ? { connectedZendeskSite: input.connectedZendeskSite } : {}),
+                caseValidation: validation?.caseValidation,
             });
             const outputs = await writeConversionOutputs(workDir, base, converted.instructions, converted.report);
             plans = PlaywrightInstructionFileSchema.parse(await readJson(outputs.instructionFile)).testCases;

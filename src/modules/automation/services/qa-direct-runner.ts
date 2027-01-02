@@ -1,3 +1,6 @@
+import { dependencyScope } from "../../../../apps/worker/src/execution/dependency-run.ts";
+import { createAsyncAdapterRegistry } from "../../../../apps/worker/src/execution/async-verification-runner.ts";
+import { createZendeskAsyncAdapters } from "../../../../apps/worker/src/execution/zendesk-async-adapter.ts";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
@@ -17,6 +20,7 @@ import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/
 import {
   clearZendeskAccountSessionIfMatching,
   getZendeskAccountSessionStatus,
+  materializeZendeskIdentityStorageStates,
   materializeZendeskStorageStateWithMeta,
   refreshZendeskStorageStateFromFile,
   transferAgentSessionKey,
@@ -408,6 +412,33 @@ export async function executeQaRunDirectly(input: {
     const materializedZendesk = !environment
       ? await materializeZendeskStorageStateWithMeta(input.userId, tempDir)
       : null;
+    const requestedIdentityAliases = new Set<string>();
+    if (!environment) {
+      for (const item of hydratedSelection) {
+        if (item.content.identity?.primary) requestedIdentityAliases.add(item.content.identity.primary);
+        if (item.content.identity?.observer) requestedIdentityAliases.add(item.content.identity.observer);
+      }
+    }
+    const materializedIdentities = !environment && requestedIdentityAliases.size > 0
+      ? await materializeZendeskIdentityStorageStates(input.userId, tempDir, requestedIdentityAliases)
+      : {};
+    const identityStorageStatesPayload = Object.keys(materializedIdentities).length > 0
+      ? JSON.stringify(
+          Object.fromEntries(
+            Object.entries(materializedIdentities).map(([alias, meta]) => [
+              alias,
+              {
+                alias,
+                storageStatePath: meta.statePath,
+                domain: `${meta.subdomain}.zendesk.com`,
+                userId: input.userId,
+                projectId: input.projectId,
+                environmentId: null,
+              },
+            ]),
+          ),
+        )
+      : null;
     const zendeskStorageStatePath = materializedZendesk?.statePath ?? null;
     const materializedTransferZendesk = !environment
       ? await materializeZendeskStorageStateWithMeta(transferAgentSessionKey(input.userId), path.join(tempDir, "transfer"))
@@ -458,6 +489,7 @@ export async function executeQaRunDirectly(input: {
       ...(resolvedZendeskSubdomain ? { QA_ZENDESK_SUBDOMAIN: resolvedZendeskSubdomain } : {}),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
       ...(transferStorageStatePath ? { QA_ZENDESK_TRANSFER_STORAGE_STATE: transferStorageStatePath } : {}),
+      ...(identityStorageStatesPayload ? { QA_IDENTITY_STORAGE_STATES: identityStorageStatesPayload } : {}),
       ...(emailConnection
         ? {
             QA_EMAIL_USER: emailConnection.config.email,
@@ -597,6 +629,17 @@ export async function executeQaRunDirectly(input: {
       }
       const semantic = createSemanticEvaluator(runtimeEnv, thresholds);
       const intentAlignmentEvaluator = createIntentAlignmentEvaluator({ env: runtimeEnv });
+      const asyncAdapters = createAsyncAdapterRegistry(
+        resolvedZendeskSubdomain && (input.zendeskOAuthKey || zendeskStorageStatePath)
+          ? createZendeskAsyncAdapters({
+              subdomain: resolvedZendeskSubdomain,
+              projectId: input.projectId,
+              environmentId: environment?.id ?? null,
+              oauthToken: input.zendeskOAuthKey ?? null,
+              storageStatePath: zendeskStorageStatePath,
+            })
+          : [],
+      );
       stage = "execute the selected test cases";
       output = await runWorkflow({
         original: sourceWorkbookPath,
@@ -608,6 +651,8 @@ export async function executeQaRunDirectly(input: {
         ...(input.projectContextCases ? { projectContextCases: input.projectContextCases } : {}),
         ...(resolvedZendeskSubdomain ? { connectedZendeskSite: resolvedZendeskSubdomain } : {}),
         validation: {
+          dependencyScope: dependencyScope(input.projectId, environment?.id ?? null, input.runId, selection),
+          asyncAdapters,
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
           ...(runtimeCaseSnapshots.size > 0 ? { caseSnapshots: runtimeCaseSnapshots } : {}),
           ...(projectPolicy ? { projectPolicy } : {}),
@@ -639,7 +684,8 @@ export async function executeQaRunDirectly(input: {
         row.attempts.some(
           (attempt) =>
             attempt.runtime?.authFailure === true
-            && attempt.runtime?.authProvider === "zendesk_account",
+            && attempt.runtime?.authProvider === "zendesk_account"
+            && (!attempt.runtime?.authIdentity || attempt.runtime.authIdentity === "default"),
         ),
       );
       if (zendeskAuthFailed) {
@@ -653,6 +699,28 @@ export async function executeQaRunDirectly(input: {
           materializedZendesk.statePath,
           materializedZendesk.subdomain,
           materializedZendesk.sessionRevision,
+        ).catch(() => undefined);
+      }
+    }
+    for (const [alias, meta] of Object.entries(materializedIdentities)) {
+      if (alias === "default") continue;
+      const aliasAuthFailed = rawResults.cases.some((row) =>
+        row.attempts.some(
+          (attempt) =>
+            attempt.runtime?.authFailure === true
+            && attempt.runtime?.authProvider === "zendesk_account"
+            && attempt.runtime?.authIdentity === alias,
+        ),
+      );
+      if (aliasAuthFailed) {
+        await clearZendeskAccountSessionIfMatching(input.userId, meta.sessionRevision, alias).catch(() => undefined);
+      } else if (rawResults.cases.some((row) => qaOutcome(row) === "PASS")) {
+        await refreshZendeskStorageStateFromFile(
+          input.userId,
+          meta.statePath,
+          meta.subdomain,
+          meta.sessionRevision,
+          alias,
         ).catch(() => undefined);
       }
     }
