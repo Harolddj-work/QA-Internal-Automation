@@ -10,7 +10,7 @@ type Input = {
   testData?: string | null | undefined;
 };
 type Item = Record<string, unknown>;
-type Locator = { strategy: "css" | "xpath" | "role" | "label" | "text"; value: string; name?: string; exact?: boolean };
+type Locator = { strategy: "css" | "xpath" | "role" | "label" | "text"; value: string; name?: string; exact?: boolean; scope?: string; rowSelector?: string; rowText?: string; frames?: string[] };
 const quoted = '"(?:[^"\\\\\\r\\n]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*"';
 const runtimeToken = /^\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}$/i;
 const runtimeTokenGlobal = /\{\{\s*(?:ZENDESK_OAUTH_KEY|ZENDESK_OAUTH_TOKEN|OAUTH_API_KEY|OAUTH_KEY|2FA_CODE|OTP_CODE|OTP|MFA_CODE|QA_RUN_ID|QA_TICKET_ID|QA_TICKET_SUBJECT)\s*\}\}/gi;
@@ -58,7 +58,7 @@ function url(raw: string): string {
 // Intentionally limited CSS subset. Browser preflight must still validate syntax,
 // uniqueness, element type and existence. No XPath/regex/selector-engine chains.
 const ident = '[A-Za-z_][A-Za-z0-9_-]*';
-const attr = `\\[${ident}(?:=${quoted})?\\]`;
+const attr = `\\[${ident}(?:[\\^$*~|]?=${quoted})?\\]`;
 const tag = '(?:a|button|input|select|option|textarea|form|div|span|p|label|ul|ol|li|table|thead|tbody|tr|td|th|main|section|article|header|footer|nav|h[1-6]|img|svg|path|fieldset|legend|details|summary|dialog)';
 const simpleAlternative = `(?:${tag}|${attr})`;
 const qualifier = `(?:[#.]${ident}|${attr}|:(?:visible|first-child|last-child|nth-child\\([1-9][0-9]*\\)|is\\(${simpleAlternative}(?:,${simpleAlternative})+\\)))`;
@@ -75,10 +75,22 @@ function named(strategy: "text" | "label", raw: string): Locator {
   if (!value.trim()) fail('Provide a nonempty locator name.');
   return { strategy, value, exact: true };
 }
-function role(value: string, rawName: string): Locator {
+function role(value: string, rawName: string, rawScope?: string): Locator {
   const name = literal(rawName);
   if (!name.trim()) fail('Provide a nonempty accessible name.');
+  if (rawScope !== undefined) {
+    const scope = css(rawScope).value;
+    return { strategy: 'role', value: value.toLowerCase(), name, exact: true, scope };
+  }
   return { strategy: 'role', value: value.toLowerCase(), name, exact: true };
+}
+const extractOutputNamePattern = /^[a-zA-Z][a-zA-Z0-9_]{0,47}$/;
+const forbiddenExtractName = /password|passwd|secret|credential|token|cookie|session|authorization|apikey|api_key|otp|passcode/i;
+function extractName(raw: string): string {
+  const name = literal(raw).trim();
+  if (!extractOutputNamePattern.test(name)) fail('Extract output name must be a valid identifier (letters, digits, underscores, max 48 chars).');
+  if (forbiddenExtractName.test(name)) fail('Extracting credential or authentication fields is not permitted.');
+  return name;
 }
 function fillValue(raw: string, data: Map<string, string>): string {
   const ref = raw.match(/^([A-Za-z][A-Za-z0-9 _-]*) from Test Data$/i);
@@ -134,9 +146,19 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
       { syntax: 'Click the submit button', pattern: /^Click (?:the )?submit(?: ticket)? button$/i, parse: () => locAction('click', SUBMIT_BUTTON_LOCATOR) },
       { syntax: 'Click status "NAME" / Click option "NAME"', pattern: new RegExp(`^Click (?:the )?(?:status|menu option|option) (${quoted})$`, 'i'), parse: m => locAction('click', menuOptionLocator(m[1]!)) },
       { syntax: 'Click the Nth dropdown menu', pattern: /^Click (?:the )?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) dropdown(?: menu)?$/i, parse: m => locAction('click', { strategy: 'xpath', value: `(//*[@role="combobox"])[${ORDINAL_INDEX[m[1]!.toLowerCase()] ?? 1}]` }) },
-      { syntax: 'Click button "NAME"', pattern: new RegExp(`^Click (button|link|tab) (${quoted})$`, 'i'), parse: m => locAction('click', role(m[1]!, m[2]!)) },
+      { syntax: 'Click ROLE "NAME" in row ROW_SELECTOR matching "TEXT" in SCOPE', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted}) in row (.+?) matching (${quoted}) in (.+)$`, 'i'), parse: m => locAction('click', { ...role(m[1]!, m[2]!, m[5]!), rowSelector: css(m[3]!).value, rowText: literal(m[4]!) }) },
+      { syntax: 'Click ROLE "NAME" in row ROW_SELECTOR matching "TEXT"', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted}) in row (.+?) matching (${quoted})$`, 'i'), parse: m => locAction('click', { ...role(m[1]!, m[2]!), rowSelector: css(m[3]!).value, rowText: literal(m[4]!) }) },
+      { syntax: 'Click SELECTOR in row ROW_SELECTOR matching "TEXT" in SCOPE', pattern: new RegExp(`^Click (.+?) in row (.+?) matching (${quoted}) in (.+)$`, 'i'), parse: m => locAction('click', { ...css(m[1]!), scope: css(m[4]!).value, rowSelector: css(m[2]!).value, rowText: literal(m[3]!) }) },
+      { syntax: 'Click SELECTOR in row ROW_SELECTOR matching "TEXT"', pattern: new RegExp(`^Click (.+?) in row (.+?) matching (${quoted})$`, 'i'), parse: m => locAction('click', { ...css(m[1]!), rowSelector: css(m[2]!).value, rowText: literal(m[3]!) }) },
+      { syntax: 'Click ROLE "NAME" in SELECTOR', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted}) in (.+)$`, 'i'), parse: m => locAction('click', role(m[1]!, m[2]!, m[3]!)) },
+      { syntax: 'Click button "NAME"', pattern: new RegExp(`^Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) (${quoted})$`, 'i'), parse: m => locAction('click', role(m[1]!, m[2]!)) },
       { syntax: 'Click "TEXT"', pattern: new RegExp(`^Click (${quoted})$`, 'i'), parse: m => locAction('click', named('text', m[1]!)) },
       { syntax: 'Click SELECTOR', pattern: /^Click (.+)$/i, parse: m => locAction('click', css(m[1]!)) },
+    ]
+  },
+  ensure: {
+    method: 'locator.ensureVisible', rules: [
+      { syntax: 'Ensure SELECTOR is visible using TRIGGER_SELECTOR', pattern: /^Ensure (.+?) is visible using (.+)$/i, parse: m => ({ type: 'ensureVisible', locator: css(m[1]!), trigger: css(m[2]!) }) },
     ]
   },
   fill: {
@@ -154,7 +176,10 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
   },
   select: {
     method: 'locator.selectOption(value)', rules: [
-      { syntax: 'Select the option with value VALUE in SELECTOR', pattern: new RegExp(`^Select the option with value (${quoted}|[A-Za-z0-9_-]+) in (.+)$`, 'i'), parse: m => { const value = m[1]!.startsWith('"') ? literal(m[1]!) : m[1]!; if (placeholder.test(value)) fail('Provide the actual option value.'); return locAction('select', css(m[2]!), { value }); } },
+      { syntax: 'Select the option with value VALUE in SELECTOR', pattern: new RegExp(`^Select the option with value (${quoted}|[A-Za-z0-9_-]+) in (.+)$`, 'i'), parse: m => { const value = m[1]!.startsWith('"') ? literal(m[1]!) : m[1]!; if (placeholder.test(value)) fail('Provide the actual option value.'); return locAction('select', css(m[2]!), { value, mode: 'native' }); } },
+      { syntax: 'Select "OPTION" in combobox "NAME" in SELECTOR', pattern: new RegExp(`^Select (${quoted}) in combobox (${quoted}) in (.+)$`, 'i'), parse: m => locAction('select', role('combobox', m[2]!, m[3]!), { value: literal(m[1]!), mode: 'combobox' }) },
+      { syntax: 'Select "OPTION" in combobox "NAME"', pattern: new RegExp(`^Select (${quoted}) in combobox (${quoted})$`, 'i'), parse: m => locAction('select', role('combobox', m[2]!), { value: literal(m[1]!), mode: 'combobox' }) },
+      { syntax: 'Select "OPTION" in SELECTOR', pattern: new RegExp(`^Select (${quoted}) in (.+)$`, 'i'), parse: m => locAction('select', css(m[2]!), { value: literal(m[1]!), mode: 'combobox' }) },
       { syntax: 'Select "OPTION" in "FIELD"', pattern: new RegExp(`^Select (.+?) (?:in|from) (${quoted})(?: dropdown| field)?$`, 'i'), parse: (m, d) => locAction('select', { strategy: 'label', value: literal(m[2]!), exact: false }, { value: fillValue(m[1]!, d) }) },
     ]
   },
@@ -223,9 +248,23 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
         return { type: 'checkRecentEmail', contains };
       },
     },
+    { syntax: 'Check checkbox|radio "NAME" in SELECTOR', pattern: new RegExp(`^Check (checkbox|radio) (${quoted}) in (.+)$`, 'i'), parse: m => locAction('check', role(m[1]!, m[2]!, m[3]!)) },
+    { syntax: 'Check checkbox|radio "NAME"', pattern: new RegExp(`^Check (checkbox|radio) (${quoted})$`, 'i'), parse: m => locAction('check', role(m[1]!, m[2]!)) },
     { syntax: 'Check SELECTOR', pattern: /^Check (.+)$/i, parse: m => locAction('check', css(m[1]!)) },
   ] },
-  uncheck: { method: 'locator.uncheck', rules: [{ syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) }] },
+  uncheck: { method: 'locator.uncheck', rules: [
+    { syntax: 'Uncheck checkbox "NAME" in SELECTOR', pattern: new RegExp(`^Uncheck checkbox (${quoted}) in (.+)$`, 'i'), parse: m => locAction('uncheck', role('checkbox', m[1]!, m[2]!)) },
+    { syntax: 'Uncheck checkbox "NAME"', pattern: new RegExp(`^Uncheck checkbox (${quoted})$`, 'i'), parse: m => locAction('uncheck', role('checkbox', m[1]!)) },
+    { syntax: 'Uncheck SELECTOR', pattern: /^Uncheck (.+)$/i, parse: m => locAction('uncheck', css(m[1]!)) },
+  ] },
+  reload: { method: 'page.reload', rules: [
+    { syntax: 'Reload the page', pattern: /^Reload(?: the)? page$/i, parse: () => ({ type: 'reload' }) },
+  ] },
+  extract: { method: 'locator.extract', rules: [
+    { syntax: 'Extract "OUTPUT_NAME" from "LABEL" field', pattern: new RegExp(`^Extract (${quoted}) from (${quoted}) field$`, 'i'), parse: m => ({ type: 'extract', outputName: extractName(m[1]!), locator: named('label', m[2]!), source: 'value' }) },
+    { syntax: 'Extract value "OUTPUT_NAME" from SELECTOR', pattern: new RegExp(`^Extract value (${quoted}) from (.+)$`, 'i'), parse: m => ({ type: 'extract', outputName: extractName(m[1]!), locator: css(m[2]!), source: 'value' }) },
+    { syntax: 'Extract "OUTPUT_NAME" from SELECTOR', pattern: new RegExp(`^Extract (${quoted}) from (.+)$`, 'i'), parse: m => ({ type: 'extract', outputName: extractName(m[1]!), locator: css(m[2]!), source: 'text' }) },
+  ] },
   hover: { method: 'locator.hover', rules: [{ syntax: 'Hover over SELECTOR', pattern: /^Hover over (.+)$/i, parse: m => locAction('hover', css(m[1]!)) }] },
   scroll: { method: 'locator.scrollIntoViewIfNeeded', rules: [
     { syntax: 'Scroll until "TEXT" is visible', pattern: new RegExp(`^Scroll(?:\\s+down|\\s+up)?(?:\\s+(?:the\\s+|in\\s+the\\s+|through\\s+the\\s+)?[^"'“”]+?)?\\s+(?:until|till)\\s+(?:the\\s+text\\s+)?(${quoted})(?:\\s+(?:is|becomes)\\s+(?:visible|displayed|shown|found))?$`, 'i'), parse: m => locAction('scroll', { strategy: 'text', value: literal(m[1]!), exact: false }) },
@@ -327,7 +366,19 @@ export const STRICT_BROWSER_ACTIONS: Record<string, { method: string; rules: Rul
       pattern: new RegExp(`^Wait for (?:the )?email reply(?: with subject| matching) (${quoted})$`, 'i'),
       parse: m => ({ type: 'waitForEmailReply', subject: literal(m[1]!) }),
     },
-    { syntax: 'Wait for heading "NAME" to be visible', pattern: new RegExp(`^Wait for heading (${quoted}) to be visible$`, 'i'), parse: m => locAction('waitFor', role('heading', m[1]!), { state: 'visible' }) },
+    { syntax: 'Wait for checked label "NAME"', pattern: new RegExp(`^Wait for checked label (${quoted})$`, 'i'),
+      parse: m => locAction('waitFor', { ...named('text', m[1]!), scope: 'label:has(input[type="checkbox"]:checked)' }, { state: 'visible' }) },
+    { syntax: 'Wait for scorecard selection "PATH" or "TIER"', pattern: new RegExp(`^Wait for scorecard selection (${quoted}) or (${quoted})$`, 'i'),
+      parse: m => {
+        const labels = [m[1]!, m[2]!].map(raw => {
+          const text = literal(raw);
+          if (!/^[\w :/-]+$/.test(text.replaceAll('{{QA_RUN_ID}}', 'run'))) fail('Unsupported scorecard selection label.');
+          return `[data-testid="tiered-root-cause-trigger"]:text-is("${text}"):visible, [data-testid="tiered-root-cause-trigger"] :text-is("${text}"):visible`;
+        });
+        return locAction('waitFor', { strategy: 'css', value: labels.join(', ') }, { state: 'visible' });
+      } },
+    { syntax: 'Wait for ROLE "NAME" to be visible|hidden', pattern: new RegExp(`^Wait for (heading|dialog|button|alert) (${quoted}) to be (visible|hidden)$`, 'i'), parse: m => locAction('waitFor', role(m[1]!, m[2]!), { state: m[3]!.toLowerCase() }) },
+    { syntax: 'Wait for "TEXT" to be visible|hidden', pattern: new RegExp(`^Wait for (${quoted}) to be (visible|hidden)$`, 'i'), parse: m => locAction('waitFor', named('text', m[1]!), { state: m[2]!.toLowerCase() }) },
     { syntax: 'Wait for SELECTOR to be STATE', pattern: /^Wait for (.+?) to be (visible|hidden|attached|detached)$/i, parse: m => locAction('waitFor', css(m[1]!), { state: m[2]!.toLowerCase() }) },
   ] },
 };
@@ -386,19 +437,44 @@ export const STRICT_BROWSER_ASSERTIONS: Rule[] = [
   },
   { syntax: 'URL is URL / URL equals URL', pattern: /^URL (?:is|equals) (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'exact' }) },
   { syntax: 'URL contains URL', pattern: /^URL contains (\S+)$/i, parse: m => ({ type: 'url', expected: url(m[1]!), match: 'contains' }) },
+  { syntax: 'The text "TEXT" is not displayed|hidden', pattern: new RegExp(`^The text (${quoted}) is (?:not displayed|not visible|hidden)$`, 'i'), parse: m => locAction('hidden', named('text', m[1]!)) },
+  { syntax: 'The text "TEXT" in SELECTOR is displayed', pattern: new RegExp(`^The text (${quoted}) in (.+) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', { ...named('text', m[1]!), scope: css(m[2]!).value }) },
   { syntax: 'The text "TEXT" is displayed', pattern: new RegExp(`^The text (${quoted}) is (?:displayed|visible)$`, 'i'), parse: m => locAction('visible', named('text', m[1]!)) },
-  { syntax: 'The NAME ROLE is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}|[A-Za-z0-9][A-Za-z0-9 _-]*) (heading|button|link|tab|checkbox|dialog|banner|alert) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[3]!.toLowerCase(), role(m[2]!, m[1]!.startsWith('"') ? m[1]! : JSON.stringify(m[1]!))) },
+  { syntax: 'The "NAME" ROLE in SELECTOR is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}) (heading|button|link|tab|checkbox|radio|menuitem|option|combobox|treeitem|dialog|banner|alert) in (.+?) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[4]!.toLowerCase(), role(m[2]!, m[1]!, m[3]!)) },
+  { syntax: 'The NAME ROLE is visible|hidden|enabled|disabled', pattern: new RegExp(`^The (${quoted}|[A-Za-z0-9][A-Za-z0-9 _-]*) (heading|button|link|tab|checkbox|radio|menuitem|option|combobox|treeitem|dialog|banner|alert) is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[3]!.toLowerCase(), role(m[2]!, m[1]!.startsWith('"') ? m[1]! : JSON.stringify(m[1]!))) },
   { syntax: '"LABEL" field is visible|hidden|enabled|disabled', pattern: new RegExp(`^(?:The )?(${quoted}) field is (visible|hidden|enabled|disabled)$`, 'i'), parse: m => locAction(m[2]!.toLowerCase(), named('label', m[1]!)) },
   { syntax: '"LABEL" field has value "VALUE"', pattern: new RegExp(`^(?:The )?(${quoted}) field has value (${quoted})$`, 'i'), parse: m => locAction('value', named('label', m[1]!), { expected: literal(m[2]!) }) },
   { syntax: 'SELECTOR is visible|hidden|enabled|disabled', pattern: /^(.+?) is (visible|hidden|enabled|disabled)$/i, parse: m => locAction(m[2]!.toLowerCase(), css(m[1]!)) },
   { syntax: 'SELECTOR displays "TEXT" / SUBJECT displays "TEXT"', pattern: new RegExp(`^(.+?) (displays|contains) (${quoted})$`, 'i'), parse: (m, d) => { let locator: Locator; if (keyName.test(m[1]!)) locator = css(dataValue(d, `${m[1]} selector`)); else locator = css(m[1]!); const expected = literal(m[3]!); if (!expected.length) fail('Text assertion must be nonempty.'); return locAction('text', locator, { expected, match: m[2]!.toLowerCase() === 'contains' ? 'contains' : 'exact' }); } },
   { syntax: 'SELECTOR has value "VALUE"', pattern: new RegExp(`^(.+?) has value (${quoted})$`, 'i'), parse: m => locAction('value', css(m[1]!), { expected: literal(m[2]!) }) },
 ];
+const MAX_NESTED_FRAMES = 4;
+const framePrefixPattern = /^In frame (.+?),\s*(.+)$/i;
+function extractFrameChain(rawLine: string): { frames: string[]; inner: string } {
+  const frames: string[] = [];
+  let remaining = rawLine.trim();
+  while (true) {
+    const match = remaining.match(framePrefixPattern);
+    if (!match) break;
+    if (frames.length >= MAX_NESTED_FRAMES) {
+      fail(`Nested iframe depth cannot exceed ${MAX_NESTED_FRAMES}.`);
+    }
+    frames.push(css(match[1]!).value);
+    remaining = match[2]!.trim();
+  }
+  return { frames, inner: remaining };
+}
+function attachFrames(item: Item, frames: string[]): Item {
+  if (!frames.length) return item;
+  const loc = item.locator as Locator | undefined;
+  if (!loc) fail('Frame scoping ("In frame ...") can only be used with locator-based actions or assertions.');
+  return { ...item, locator: { ...loc, frames } };
+}
 function parseRule(rules: Rule[], line: string, data: Map<string, string>): Item {
   for (const rule of rules) { const match = line.match(rule.pattern); if (match) return rule.parse(match, data); }
   return fail('Instruction does not match a registered syntax.');
 }
-export function mapStrictBrowserCase(input: Input): DeterministicMapping {
+export function mapStrictBrowserCase(input: Input, verifiedEmailTopic = false): DeterministicMapping {
   const sourceSteps = lines(input.testSteps), expectedLines = lines(input.expectedOutput);
   const actions: Item[] = [], assertions: Item[] = [], mappedSteps: string[] = [], clarificationQuestions: string[] = [], unmappableSteps: DeterministicMapping['unmappableSteps'] = [], stepDispositions: DeterministicMapping['stepDispositions'] = [];
   let data = new Map<string, string>();
@@ -408,9 +484,10 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
     try {
       const numbered = sourceStep.match(/^(\d+)\. (.+)$/);
       if (!numbered || Number(numbered[1]) !== index + 1) fail(`Use consecutive numbering; expected ${index + 1}. Verb ...`);
-      const body = numbered[2]!, verb = body.split(/\s+/)[0]!.toLowerCase();
+      const { frames, inner: body } = extractFrameChain(numbered[2]!);
+      const verb = body.split(/\s+/)[0]!.toLowerCase();
       if (!Object.hasOwn(STRICT_BROWSER_ACTIONS, verb)) fail(`Unknown or unsupported verb: ${verb}.`);
-      const action = parseRule(STRICT_BROWSER_ACTIONS[verb]!.rules, body, data);
+      const action = attachFrames(parseRule(STRICT_BROWSER_ACTIONS[verb]!.rules, body, data), frames);
       actions.push({ ...action, description: `Registered ${verb} action from step ${index + 1}.`, sourceStep, mappingSource: 'DETERMINISTIC' });
       mappedSteps.push(sourceStep); stepDispositions.push({ sourceStep, disposition: 'MAPPED' });
     } catch (e) { recordError(sourceStep, (e as Error).message); }
@@ -421,15 +498,18 @@ export function mapStrictBrowserCase(input: Input): DeterministicMapping {
   // named selectors must be explicitly present; no heuristic subject matching.
   const sortPattern = /^The first product displayed is ([A-Za-z0-9][A-Za-z0-9 -]*) and its price is (\$\d+\.\d{2})\.$/;
   for (const [index, line] of expectedLines.entries()) {
+    if (verifiedEmailTopic && expectedLines.length === 1 && actions.length === 1 && actions[0]?.type === 'sendEmail') continue;
     try {
-      const submitted = submittedTicketField(line);
+      const { frames, inner } = extractFrameChain(line);
+      const submitted = submittedTicketField(inner);
       if (submitted) {
+        if (frames.length) fail('Frame scoping ("In frame ...") cannot be used with external Zendesk API assertions.');
         assertions.push({ ...submitted, mappingSource: 'DETERMINISTIC' });
         continue;
       }
-      const sort = line.match(sortPattern);
-      const results = sort ? [locAction('text', css(dataValue(data, 'First product name selector')), { expected: sort[1], match: 'exact' }), locAction('text', css(dataValue(data, 'First product price selector')), { expected: sort[2], match: 'exact' })] : [parseRule(STRICT_BROWSER_ASSERTIONS, line, data)];
-      for (const item of results) assertions.push({ ...item, description: `Registered final assertion from Expected Output line ${index + 1}.`, sourceStep: line, mappingSource: 'DETERMINISTIC' });
+      const sort = inner.match(sortPattern);
+      const results = sort ? [locAction('text', css(dataValue(data, 'First product name selector')), { expected: sort[1], match: 'exact' }), locAction('text', css(dataValue(data, 'First product price selector')), { expected: sort[2], match: 'exact' })] : [parseRule(STRICT_BROWSER_ASSERTIONS, inner, data)];
+      for (const item of results) assertions.push({ ...attachFrames(item, frames), description: `Registered final assertion from Expected Output line ${index + 1}.`, sourceStep: line, mappingSource: 'DETERMINISTIC' });
     } catch (e) { clarificationQuestions.push(`Expected Output line ${index + 1}: ${line} — ${(e as Error).message}`); }
   }
   if (!expectedLines.length) clarificationQuestions.push('Provide at least one measurable final Expected Output.');

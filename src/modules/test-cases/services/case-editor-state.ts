@@ -1,3 +1,4 @@
+import { caseKey, planDependencies } from "../../../../apps/worker/src/qa/dependencies.ts";
 import {
   conversationBranchEndTarget,
   maxConversationTurns,
@@ -17,6 +18,7 @@ import {
 } from "../../../../apps/worker/src/qa/conversation-fields.ts";
 import { hasNluExpectation } from "../../../../apps/worker/src/qa/nlu-validation.ts";
 import {
+  credentialReviewMarker,
   maskFieldForHiddenEditing,
   restoreHiddenMasksToTokens,
 } from "../../../infrastructure/security/qa-credentials.ts";
@@ -845,6 +847,25 @@ function selectPrimaryRequirement(
   );
 }
 
+// The selection UI also lists cases awaiting preparation. Dispatch is stricter.
+export function preparedBulkSelection(cases: readonly LibraryCase[], prepared: Record<string, CasePreparation>, allowedIds: readonly string[]) {
+  const allowed = new Set(allowedIds);
+  const candidates = partitionSelectionForExecution(cases, prepared).runnable.filter(item => allowed.has(item.id) && lookupPreparationForCase(item, prepared)?.status === "READY");
+  const errors = candidates.some(item => item.content.dependencies !== undefined)
+    ? planDependencies(candidates.map(item => ({ key: item.case_key, version: item.current_version, config: item.content.dependencies }))).errors
+    : new Map<string, string>();
+  const selected = candidates.filter(item => !errors.has(caseKey(item.case_key))).map(item => item.id);
+  const included = new Set(selected);
+  return { selected, errors, excluded: cases.filter(item => !included.has(item.id)) };
+}
+
+export function isReadyImportedDraft(item: LibraryCase, preparation: CasePreparation | undefined): boolean {
+  if (!item.content.draft || !item.content.sourceFile?.trim() || preparation?.status !== "READY") return false;
+  if (!item.content.steps.trim() || !item.content.expected.trim()) return false;
+  const fields = [item.content.title, item.content.precondition, item.content.testData, item.content.steps, item.content.expected, item.content.loginGroup ?? "", item.content.skipReason ?? ""];
+  return !fields.some(field => field.includes(credentialReviewMarker));
+}
+
 export function partitionSelectionForExecution(
   cases: readonly LibraryCase[],
   preparedById: ReadonlyMap<string, CasePreparation> | Record<string, CasePreparation>,
@@ -856,11 +877,11 @@ export function partitionSelectionForExecution(
   for (const item of cases) {
     if (item.retired) continue;
 
-    if (item.content.draft) {
+    const preparation = lookupPreparationForCase(item, preparedById);
+
+    if (item.content.draft && !isReadyImportedDraft(item, preparation)) {
       continue;
     }
-
-    const preparation = lookupPreparationForCase(item, preparedById);
 
     if (!preparation) {
       if (item.content.skipReason?.trim()) {

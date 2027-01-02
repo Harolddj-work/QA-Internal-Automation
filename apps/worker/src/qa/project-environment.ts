@@ -153,12 +153,23 @@ export function projectEnvironmentRuntime(
         throw new ProjectEnvironmentError(`The selected environment (${origin}) must be in the server's QA_ALLOWED_ORIGINS.`);
     }
     const origins = [origin];
-    const facebook = "https://www.facebook.com";
-    if (allowed.has(facebook) && selection.some(item => item.content.socialSetup?.[environment.id]?.url)) {
-        origins.push(facebook);
+    const seenOrigins = new Set(origins);
+    for (const item of selection) {
+        const setupUrl = item.content.socialSetup?.[environment.id]?.url;
+        if (!setupUrl) continue;
+        try {
+            const setupOrigin = new URL(setupUrl).origin;
+            if (allowed.has(setupOrigin) && !seenOrigins.has(setupOrigin)) {
+                seenOrigins.add(setupOrigin);
+                origins.push(setupOrigin);
+            }
+        } catch {
+            // ignore malformed URL
+        }
     }
     const runtime: NodeJS.ProcessEnv = { ...env, QA_ALLOWED_ORIGINS: origins.join(","), QA_TARGET_ENVIRONMENT: environment.name };
     delete runtime.QA_STORAGE_STATE;
+    delete runtime.QA_IDENTITY_STORAGE_STATES;
     delete runtime.QA_ZENDESK_OAUTH_TOKEN;
     if (credentials.oauthToken) runtime.QA_ZENDESK_OAUTH_TOKEN = credentials.oauthToken;
     return runtime;

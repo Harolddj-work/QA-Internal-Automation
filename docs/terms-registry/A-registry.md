@@ -104,7 +104,7 @@ Use one numbered line per action. G4–31 and T1–27 show exact fixtures. S88�
 
 ## 20–21 · Evidence and variables
 
-**20** Screenshots are managed by policy. R1127–1163,1452–1453 and `apps/worker/src/execution/screenshots.ts:33–102,215–282` cover retries, masking, withholding, saving and retention. FLAKY retains attempts, otherwise the final attempt is selected. A screenshot can be missing. No Take screenshot, file upload, drag, double click or reload command is registered.
+**20** Screenshots are managed by policy. R1127–1163,1452–1453 and `apps/worker/src/execution/screenshots.ts:33–102,215–282` cover retries, masking, withholding, saving and retention. FLAKY retains attempts, otherwise the final attempt is selected. A screenshot can be missing. No Take screenshot, file upload, drag or double click command is registered (`Reload the page` is registered in G5; see Section 22).
 
 **21** S13–21, X416–429, J57–136 and Q256–261 distinguish allowlisting, substitution and credential handling.
 
@@ -118,3 +118,37 @@ Use one numbered line per action. G4–31 and T1–27 show exact fixtures. S88�
 | `{{QA_RUN_ID}}`, `{{QA_TICKET_ID}}`, `{{QA_TICKET_SUBJECT}}` | Unique subject, linked ticket and subject. Use one subject fill containing the marker. For a separate confirmation use `Submission case: SOURCE_ID` and only final navigation to the approved HTTPS agent path `/agent/tickets/{{QA_TICKET_ID}}`, no query or fragment. Requires prior successful submission and account state. R208–227 and execution/ticket-chaining.ts:39–66,108–166,238–300. Do not assume generic interpolation in every string. |
 
 Avoid TBD, TBA, N/A, ???, unresolved angle brackets, placeholder prose, unknown double braces and literal secrets. Strict and explicit patterns differ. Chat messages cannot contain arbitrary variables or credentials. Readiness is not a connection test.
+
+## 22 · G5–G8 Advanced Execution Extensions (Implemented & Synthetically Verified)
+
+The following extensions are implemented in the strict browser registry, preparation pipeline, and execution runner:
+
+* **G5 Scoped, Extended & Iframe Browser Controls (`strict-browser.registry.ts`, `browser.ts`):**
+  * Scoped & expanded role clicks: `Click (button|link|tab|radio|menuitem|option|checkbox|combobox|treeitem) "NAME" in CSS` and unscoped variants.
+  * Dynamic resource-scoped row clicks: `Click SELECTOR in row ROW_SELECTOR matching "TEXT" [in SCOPE]` and `Click ROLE "NAME" in row ROW_SELECTOR matching "TEXT" [in SCOPE]` (scopes strictly to the unique row matching `"TEXT"` without `first()`/`last()`/`nth()` workarounds).
+  * Idempotent panel/summary expansion: `Ensure SELECTOR is visible using TRIGGER_SELECTOR` (passes immediately if `SELECTOR` is already visible; otherwise clicks `TRIGGER_SELECTOR` and waits for `SELECTOR` to become visible).
+  * Custom combobox selection: `Select "OPTION" in combobox "NAME"`, `Select "OPTION" in combobox "NAME" in CSS`, `Select "OPTION" in CSS`.
+  * Role-based check/uncheck: `Check (checkbox|radio) "NAME" [in CSS]`, `Uncheck checkbox "NAME" [in CSS]`.
+  * Dialog & text waits: `Wait for (heading|dialog|button|alert) "NAME" to be (visible|hidden)`, `Wait for "TEXT" to be (visible|hidden)`.
+  * Reload persistence: `Reload the page` (approved-origin enforced).
+  * Reliable absence & scoped role assertions: `The text "TEXT" is not displayed|hidden`, `The "NAME" ROLE in CSS is visible|hidden|enabled|disabled`.
+  * Generic iframe & nested-iframe scoping: `In frame CSS, <registered locator action or assertion>` and nested `In frame CSS1, in frame CSS2, <registered locator action or assertion>` (up to 4 nested frames). Requires unique frame matching (`count === 1`), enforces approved-origin checks (allowing inherited `about:blank`/`about:srcdoc` only on approved parent origins and rejecting unapproved external or `javascript:`/`data:` frame URLs), handles frame loading/detachment/timeout, and forbids arbitrary JS execution.
+  * Safe dynamic extraction: `Extract "OUTPUT_NAME" from CSS`, `Extract value "OUTPUT_NAME" from CSS`, `Extract "OUTPUT_NAME" from "LABEL" field` (requires unique locator `count === 1`, rejects credential/password fields and forbidden names, bounded 1–256 chars, integrates with G2 `source: "extractedValue"`).
+* **Email-to-Ticket Correlation & Duplicate-Send Safeguards (`runner.ts`, `zendesk-async-adapter.ts`, `qa-preparation.ts`):**
+  * `Send email using Test Data` automatically generates a unique per-case correlation token (`[QA-...]`), appends it to the SMTP subject, preserves the exact token across retries, prevents duplicate email resends once `confirmed` or `uncertain`, and passes `emailCorrelationId` to G6 `runAsyncVerification()`.
+  * `zendesk-async-adapter.ts` refuses ambiguous multi-ticket search matches and validates single-ticket correlation before evaluating `topic` / `status` / approved fields.
+  * Preparation preflight validates required G3 Zendesk identity aliases (`connectedZendeskIdentities`) and verifies every Zendesk `asyncVerification` case has a valid correlation source (numeric `target`, `correlationInput`, or `sendEmail` action). Bulk execution detects unselected prerequisites and offers dependency-ordered inclusion with explicit mutation confirmation.
+* **G6 Asynchronous Verification (Structured Case Editor / Optional `QA Metadata`):**
+  * Configured via `asyncVerification` (`source`, `target`, `expectedField`, `expectedState`, `pollIntervalMs`, `maxWaitMs`, `maxAttempts`, `pendingStates`, `terminalFailureStates`, `correlationInput`).
+  * Uses bounded read-only polling against allowlisted adapters (`zendesk_ticket`, `zendesk_classification`, `event_feed`, `custom_adapter`). Pending timeouts map to `reviewRequired` rather than confirmed product defects.
+* **G7 Browser Semantic Evaluation (Structured Case Editor / Optional `QA Metadata`):**
+  * Configured via `semanticEvaluation` (`locator`, `method: exact|contains|keyword|regex|semantic|hybrid`, `referenceAnswer`, `requiredFacts`, `forbiddenClaims`, `expectedLanguage`, `maxCaptureChars <= 4000`, `thresholds: { passMin, reviewMin, calibrated }`).
+  * Deterministic hard checks always run first and can never be overridden by a high semantic score. Unavailable evaluators map to `UNAVAILABLE` (`reviewRequired`) rather than passing or failing.
+* **G8 Optional `QA Metadata` Worksheet (Schema Version `1.0`):**
+  * Optional non-executable worksheet excluded from case import (`workbook-integrity.ts`, `workbook-metadata.ts`). Supports `Schema Version`, `Test Case ID`, `Case Version`, `Requires (JSON)`, `Outputs (JSON)`, `Primary Identity`, `Observer Identity`, `Observer Domain`, `Observer Check (JSON)`, `Mutation Mode`, `Resource Type`, `Unique Name Prefix`, `Cleanup Policy`, `Async Verification (JSON)`, and `Semantic Evaluation (JSON)`. Legacy workbooks without `QA Metadata` remain 100% compatible.
+  * **ExcelJS & SheetJS Parity + Re-Import Diff (`qa-case-import.ts`):** Both ExcelJS and SheetJS fallback parse and validate `QA Metadata` identically. `diffExcelImportAgainstExisting()` detects metadata-only changes (using canonical JSON comparison) even when `skipUnchanged` is enabled, while preserving existing G2–G7 configurations on same-file re-import when omitted.
+* **Hybrid Email + Web Execution & Connection Preflight (`browser-authoring.ts`, `conversion.processor.ts`, `qa-preparation.ts`, `route.ts`):**
+  * `Channel: Email` cases authored with strict numbered steps starting with `1. Send email ...` or `1. Navigate to ...` route through Strict Browser Registry v1 so SMTP actions (`Send email using Test Data`) can combine with G5 browser steps in the same test case.
+  * Explicit SMTP commands and connected SMTP/IMAP mailboxes never demand a webmail URL during preparation; missing email connections surface a clear `Connections:` requirement.
+  * `check_browser_accounts` validates default Zendesk sessions, named G3 primary/observer aliases (fail-closed, no fallback to `default`), and SMTP/IMAP connection status.
+  * Cases with valid `semanticEvaluation.enabled` or `asyncVerification` satisfy Expected Output validation without requiring a redundant deterministic assertion line.

@@ -3,9 +3,11 @@ import { MAX_ATTEMPTS, MAX_RECORDED_ATTEMPTS } from "../../execution/attempt-pol
 import { PlannerResultSchema } from "../types/conversion.types.ts";
 
 export const PipelineCaseSchema = z.object({
+  sourceFile: z.string().optional(),
   sourceSheet: z.string().trim().min(1),
   sourceRow: z.number().int().positive(),
   testCaseId: z.string().trim().min(1),
+  sourceCaseId: z.string().optional(),
   channel: z.string().nullable().optional(),
   actorRole: z.string().nullable().optional(),
   testScenario: z.string().nullable().optional(),

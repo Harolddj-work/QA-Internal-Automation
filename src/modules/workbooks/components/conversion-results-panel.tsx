@@ -139,8 +139,10 @@ function actionDetails(action: PlannedAction): string {
   switch (action.type) {
     case "navigate":
       return action.url;
-case "socialTicket":
+    case "socialTicket":
       return action.operation + " ? " + action.searchUrl;
+    case "dynamicWorkflow":
+      return `${action.channel}: ${action.description}`;
     case "openInstagramDmInZendesk":
       return `Find the Instagram DM from ${action.sendCaseId} in the New (DM) view.`;
     case "click":
@@ -156,6 +158,12 @@ case "socialTicket":
       return `${locatorLabel(action.locator)} → ${action.key}`;
     case "waitFor":
       return `Wait for ${action.state}: ${locatorLabel(action.locator)}`;
+    case "ensureVisible":
+      return `Ensure visible: ${locatorLabel(action.locator)} using ${locatorLabel(action.trigger)}`;
+    case "reload":
+      return "Reload current page";
+    case "extract":
+      return `Extract "${action.outputName}" (${action.source}) from ${locatorLabel(action.locator)}`;
     case "sendEmail":
       return `To ${action.to} · Subject: ${action.subject}`;
     case "replyToEmail":

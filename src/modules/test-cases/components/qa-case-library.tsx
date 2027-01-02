@@ -81,6 +81,7 @@ import {
   savePreparationEnvironment,
   subscribePreparedCases,
   summarizePreparedVerificationSources,
+  writeStoredPreparedCases,
 } from "@/modules/test-cases/services/prepared-state-storage";
 import { useActiveAutomation } from "@/modules/automation/components/active-automation-provider";
 import {
@@ -88,6 +89,8 @@ import {
   ApiValidationDetailsCard,
 } from "@/modules/automation/components/api-validation-result-view";
 import { ApiValidationFieldsModal } from "@/modules/test-cases/components/api-validation-fields-modal";
+import { AdvancedExecutionPanel } from "@/modules/test-cases/components/advanced-execution-panel";
+import { readyDependencySelection, resolveMissingPrerequisites } from "@/modules/test-cases/services/dependency-selection";
 import {
   detectPredefinedApiFieldHints,
   formatApiValidationSubtext,
@@ -117,7 +120,9 @@ import {
   buildOutgoingCaseContent,
   createDefaultConversationFromContent,
   getProvenanceLabel,
+  isReadyImportedDraft,
   partitionSelectionForExecution,
+  preparedBulkSelection,
   READINESS_DISPLAY_LABELS,
   validateConversationDraft,
   type EditableTextFieldName,
@@ -134,8 +139,10 @@ import { ZendeskOAuthModal } from "@/modules/workbooks/components/zendesk-oauth-
 import type { SignedInZendeskAccount } from "@/modules/workbooks/components/zendesk-account-connector";
 import type { ConnectedEmailAccount } from "@/modules/workbooks/components/email-connector";
 import { ZendeskAccountModal } from "@/modules/workbooks/components/zendesk-account-modal";
-import { BrowserPreparationQuestions } from "./browser-preparation-questions";
+import { BrowserPreparationQuestions, TicketSourceEditor } from "./browser-preparation-questions";
 import { SocialSetupDialog, socialRows } from "./social-setup-dialog";
+import { CaseOutcomeEvidenceDialog } from "./case-outcome-evidence-dialog";
+import { findMissingDynamicDependency } from "../services/dynamic-dependencies";
 import { PreparationProgressPanel, type PreparationActivity } from "./preparation-progress-panel";
 import { BrowserAccountRunDialog } from "@/modules/workbooks/components/browser-account-run-dialog";
 import {
@@ -246,6 +253,7 @@ interface InlineRunResult {
 
 interface WorkbookRunRequest {
   selected: string[];
+  requestedIds?: string[];
   label: string;
   initiator: "all" | "selected" | "single";
 }
@@ -392,6 +400,15 @@ function compactPrepBadge(
   if (item.retired) {
     return { label: "Retired", title: "Case is retired from active runs.", variant: "muted" };
   }
+  if (item.content.draft && !isReadyImportedDraft(item, preparation)) {
+    return needsCredentialReview(item.content)
+      ? {
+        label: "Review",
+        title: "Draft requires credential review before running.",
+        variant: "gold",
+      }
+      : { label: "Draft", title: "Draft test case (incomplete).", variant: "muted" };
+  }
   if (preparation) {
     if (preparation.status === "SKIPPED") {
       return { label: "Skipped", title: preparationLabels.SKIPPED, variant: "muted" };
@@ -529,6 +546,10 @@ export function QaCaseLibrary({
   const [prepDetailTarget, setPrepDetailTarget] = useState<{
     item: LibraryCase;
     preparation: CasePreparation;
+  } | null>(null);
+  const [outcomeModalTarget, setOutcomeModalTarget] = useState<{
+    item: LibraryCase;
+    runId: string;
   } | null>(null);
 
   // Collapsible section dropdowns (divide Upload vs. Test Cases to reduce crowding)
@@ -885,8 +906,20 @@ export function QaCaseLibrary({
 
   const isWorksheetSubsetActive = effectiveIncludedWorksheets !== null;
 
+  const resetViewOnFilterChange = useCallback(() => {
+    setSelected([]);
+    setCasePage(1);
+    setExcludedListOpen(false);
+    setInlineRun(null);
+    setMessage("");
+    setError("");
+    setPreparationActivity(null);
+    setPrepVerificationSummary(null);
+  }, []);
+
   const toggleWorksheetIncluded = useCallback(
     (sheetName: string) => {
+      resetViewOnFilterChange();
       setIncludedWorksheets((current) => {
         const base = current === null ? availableWorksheets : current;
         const exists = base.includes(sheetName);
@@ -902,7 +935,7 @@ export function QaCaseLibrary({
         return next;
       });
     },
-    [availableWorksheets],
+    [availableWorksheets, resetViewOnFilterChange],
   );
 
   const matchesFileAndWorksheetScope = useCallback(
@@ -965,7 +998,8 @@ export function QaCaseLibrary({
     });
     if (!stale.length) return;
     const selected = socialRows(stale, environmentId)
-      .filter(({ item, plan }) => {
+      .filter(({ item, legacySocialPlan: plan }) => {
+        if (!plan) return false;
         const prompts = prepFor(item)?.browserQuestions ?? [];
         if (prompts.some(q => q.field === "Requester ID")) return true;
         if (plan.operation === "Find social ticket") return false;
@@ -1031,21 +1065,34 @@ export function QaCaseLibrary({
     [pagedVisible],
   );
   const selectedActive = useMemo(
-    () => selected.filter((id) => active.some((item) => item.id === id)),
-    [selected, active],
+    () => selected.filter((id) => visibleActive.some((item) => item.id === id)),
+    [selected, visibleActive],
   );
   const scopedActive = useMemo(
     () => active.filter(matchesFileAndWorksheetScope),
     [active, matchesFileAndWorksheetScope],
   );
+  const searchScopedActive = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    if (!query) return scopedActive;
+    return scopedActive.filter((item) =>
+      `${item.case_key} ${item.content.title} ${item.content.steps} ${item.content.expected} ${item.content.channel ?? ""} ${item.content.sourceSheet ?? ""} ${item.content.sourceFile ?? ""}`
+        .toLowerCase()
+        .includes(query),
+    );
+  }, [scopedActive, filter]);
   const activePartition = useMemo(
     () => partitionSelectionForExecution(scopedActive, prepared),
     [scopedActive, prepared],
   );
+  const visiblePartition = useMemo(
+    () => partitionSelectionForExecution(visibleActive, prepared),
+    [visibleActive, prepared],
+  );
   const ready = activePartition.runnable;
   const selectedCases = useMemo(
-    () => active.filter((item) => selectedActive.includes(item.id)),
-    [active, selectedActive],
+    () => visibleActive.filter((item) => selectedActive.includes(item.id)),
+    [visibleActive, selectedActive],
   );
   const selectedPartition = useMemo(
     () => partitionSelectionForExecution(selectedCases, prepared),
@@ -1053,10 +1100,10 @@ export function QaCaseLibrary({
   );
   const failedActiveIds = useMemo(
     () =>
-      active
+      searchScopedActive
         .filter(item => isFailedResult(currentCaseOutcome(item, outcomes)?.status))
         .map((item) => item.id),
-    [active, outcomes],
+    [searchScopedActive, outcomes],
   );
   const selectedReady = useMemo(
     () => selectedPartition.runnable.map((item) => item.id),
@@ -1081,29 +1128,50 @@ export function QaCaseLibrary({
   const nonActionableExcludedCount =
     excludedExecutionCases.length - actionableExcludedCases.length;
 
-  const setupRows = useMemo(() => socialRows(scopedActive, environmentId), [scopedActive, environmentId]);
+  const connectedZendeskSubdomain = environmentId ? undefined : zendeskAccountSession?.subdomain ?? connectedOAuth?.subdomain;
+  const setupRows = useMemo(
+    () => socialRows(scopedActive, environmentId, connectedZendeskSubdomain),
+    [scopedActive, environmentId, connectedZendeskSubdomain],
+  );
+  const hasSharedSetup = useMemo(
+    () => setupRows.some(row => row.needsDestination !== null || row.isFollowUp),
+    [setupRows],
+  );
+  const openResolutionStartingAt = useCallback(
+    (targetCaseId: string) => {
+      const withQuestions: string[] = [];
+      const withoutQuestions: string[] = [];
+      for (const entry of actionableExcludedCases) {
+        if (entry.item.id === targetCaseId) continue;
+        if ((prepFor(entry.item)?.browserQuestions?.length ?? 0) > 0) {
+          withQuestions.push(entry.item.id);
+        } else {
+          withoutQuestions.push(entry.item.id);
+        }
+      }
+      setPreparationReview({ ids: [targetCaseId, ...withQuestions, ...withoutQuestions] });
+    },
+    [actionableExcludedCases, prepFor],
+  );
+
   const openCaseResolution = useCallback(
     (entry: (typeof excludedExecutionCases)[number]) => {
-      const questions = prepFor(entry.item)?.browserQuestions ?? [];
-      if (questions.length > 0) {
-        setPreparationReview({ ids: [entry.item.id] });
-        return;
-      }
-      setInitialFocusRequirement(entry.requirement);
-      setEditor(entry.item);
+      openResolutionStartingAt(entry.item.id);
     },
-    [prepFor],
+    [openResolutionStartingAt],
   );
 
   const openBulkResolution = useCallback(() => {
     if (actionableExcludedCases.length === 0) return;
-    if (setupRows.some(row => row.plan.operation !== "Find social ticket")
-      && actionableExcludedCases.some(entry => setupRows.some(row => row.item.id === entry.item.id))) {
+    if (
+      setupRows.some(row => row.needsDestination !== null)
+      && actionableExcludedCases.some(entry => setupRows.some(row => row.item.id === entry.item.id && row.needsDestination !== null))
+    ) {
       setSharedSetupOpen(true);
       return;
     }
     if (actionableExcludedCases.length === 1) {
-      openCaseResolution(actionableExcludedCases[0]!);
+      openResolutionStartingAt(actionableExcludedCases[0]!.item.id);
       return;
     }
     const withQuestions: string[] = [];
@@ -1116,7 +1184,7 @@ export function QaCaseLibrary({
       }
     }
     setPreparationReview({ ids: [...withQuestions, ...withoutQuestions] });
-  }, [actionableExcludedCases, openCaseResolution, prepFor, setupRows]);
+  }, [actionableExcludedCases, openResolutionStartingAt, prepFor, setupRows]);
   const isBulkRunning = isRunning && (runInitiator === "all" || runInitiator === "selected");
   const allPageSelected =
     pagedVisibleActive.length > 0 && pagedVisibleActive.every((item) => selected.includes(item.id));
@@ -1162,6 +1230,7 @@ export function QaCaseLibrary({
       apiCallSignals: Array.from(
         new Set([...workbookAuth.apiCallSignals, ...casesAuth.apiCallSignals]),
       ),
+      requiresZendeskTransferAgent: Boolean(casesAuth.requiresZendeskTransferAgent),
     };
   }, [parsedWorkbook, active]);
 
@@ -1187,49 +1256,40 @@ export function QaCaseLibrary({
   const requestPreparation = useCallback(async (selected: unknown[], signal?: AbortSignal) => {
     const body = { action: "prepare", selected, checkAccounts: true, ...(environmentId ? { environmentId } : {}) };
     let promptedZendeskSite: string | null = null;
-    for (; ;) {
-      const response = await qaRequest<{
-        preparation?: CasePreparation[];
-        zendeskAccount?: SignedInZendeskAccount | null;
-        signIn?: { providers: BrowserAccountProvider[]; zendeskSite: string | null };
-      }>(path, body, signal);
+    for (;;) {
+      const response = await qaRequest<{ preparation?: CasePreparation[]; zendeskAccount?: SignedInZendeskAccount | null; signIn?: { providers: BrowserAccountProvider[]; zendeskSite: string | null } }>(path, body, signal);
       if (response.preparation) return { preparation: response.preparation };
       const signIn = response.signIn;
-      if (!signIn || (!signIn.providers.length && !signIn.zendeskSite)) {
-        throw new Error("The server did not return preparation results.");
-      }
+      if (!signIn || (!signIn.providers.length && !signIn.zendeskSite)) throw new Error("The server did not return preparation results.");
       signal?.throwIfAborted();
       if (response.zendeskAccount !== undefined) setZendeskAccountSession(response.zendeskAccount);
       const promptingZendesk = signIn.zendeskSite && !signIn.providers.length;
-      const error = promptingZendesk && signIn.zendeskSite === promptedZendeskSite
-        ? "Workbench could not find a saved session for this site. Sign in again to continue preparation."
-        : undefined;
+      const error = promptingZendesk && signIn.zendeskSite === promptedZendeskSite ? "Workbench could not find a saved session for this site. Sign in again to continue preparation." : undefined;
       if (promptingZendesk) promptedZendeskSite = signIn.zendeskSite;
       await new Promise<void>((resolve, reject) => {
-        const finish = (cancelled: boolean) => {
-          signal?.removeEventListener("abort", cancel);
-          setPreparationSignIn(null);
-          if (cancelled) reject(new DOMException("Preparation cancelled.", "AbortError"));
-          else resolve();
-        };
+        const finish = (cancelled: boolean) => { signal?.removeEventListener("abort", cancel); setPreparationSignIn(null); if (cancelled) reject(new DOMException("Preparation cancelled.", "AbortError")); else resolve(); };
         const cancel = () => finish(true);
         signal?.addEventListener("abort", cancel, { once: true });
         setPreparationSignIn({ ...signIn, error, cancel, resume: () => finish(false) });
       });
     }
   }, [path, environmentId]);
+      });
+    }
+  }, [path, environmentId]);
 
-  const prepareReviewCase = useCallback(async (id: string, signal?: AbortSignal) => {
+  const prepareReviewCase = useCallback(async (id: string, signal?: AbortSignal, peerIds?: readonly string[]) => {
     try {
-      const { preparation } = await requestPreparation([id], signal);
+      const selectedIds = peerIds?.length ? [...new Set([id, ...peerIds])] : [id];
+      const { preparation } = await requestPreparation(selectedIds, signal);
       const result = preparation.find(item => item.id === id);
       if (!result) throw new Error("Workbench did not return setup details for this case.");
-      mergeStoredPreparedCases(preparationScope, [result]);
+      mergeStoredPreparedCases(projectId, environmentId, preparation);
       return result;
     } finally {
       router.refresh();
     }
-  }, [requestPreparation, preparationScope, router]);
+  }, [requestPreparation, projectId, environmentId, router]);
 
   const submit = useCallback(
     async (
@@ -1745,7 +1805,12 @@ export function QaCaseLibrary({
           router.refresh();
         }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Test execution failed.");
+        const msg = cause instanceof Error ? cause.message : "Test execution failed.";
+        if (/^Select .+ together with .+ to verify its ticket in the same run\.$/i.test(msg)) {
+          setRunSetupError(msg);
+        } else {
+          setError(msg);
+        }
       } finally {
         setIsRunning(false);
         setBusy(false);
@@ -1875,14 +1940,20 @@ export function QaCaseLibrary({
 
   async function startRun(payload: WorkbookRunRequest, confirmingZendesk = false) {
     if (isBusy || browserAccountCheckInFlight.current || !payload.selected.length) return;
+    if (payload.initiator === "single" && !confirmingZendesk) {
+      const item = active.find(candidate => candidate.id === payload.selected[0]);
+      if (item?.content.dependencies?.requires?.length) return reviewOrRunCases([item], true);
+    }
     const targetCases = effectiveCases.filter((item) => payload.selected.includes(item.id));
-    for (const item of targetCases) {
-      const source = item.content.testData.match(/^\s*ticket source case\s*:\s*([^\r\n]+)/im)?.[1]?.trim()
-        ?? item.content.socialSetup?.[environmentId || "default"]?.sourceCase;
-      if (source && !targetCases.some(entry => entry.case_key === source)) {
-        setRunSetupError("Select " + source + " together with " + item.case_key + " to verify its ticket in the same run.");
-        return;
-      }
+    const missingDep = findMissingDynamicDependency(
+      targetCases,
+      effectiveCases,
+      environmentId || undefined,
+      zendeskAccountSession?.subdomain ?? connectedOAuth?.subdomain ?? null,
+    );
+    if (missingDep) {
+      setRunSetupError(missingDep.message);
+      return;
     }
     const targetUsesEnvironmentVars = targetCases.some(
       (item) => !item.content.skipReason?.trim() && caseUsesEnvironmentVariables(item.content),
@@ -1898,21 +1969,38 @@ export function QaCaseLibrary({
     let authReq: WorkbookAuthRequirements;
     let hasZendeskAccount: boolean;
     try {
-      const { missing, zendesk, zendeskAccount, hasZendeskAccount: signedIn } = await qaRequest<{
+      const { missing, zendesk, zendeskAccount, hasZendeskAccount: signedIn, requiresTransferAgent, hasTransferAgent, missingIdentities } = await qaRequest<{
         missing: BrowserAccountProvider[];
         zendesk: WorkbookAuthRequirements;
         zendeskAccount: SignedInZendeskAccount | null;
         hasZendeskAccount: boolean;
+        requiresTransferAgent?: boolean;
+        hasTransferAgent?: boolean;
+        missingIdentities?: Array<{ alias: string; reason: string }>;
       }>(path, {
         action: "check_browser_accounts",
         selected: payload.selected,
         ...(environmentId ? { environmentId } : {}),
       });
       if (zendesk.requiresZendeskAccountLogin && !environmentId) setZendeskAccountSession(zendeskAccount);
+      if (missingIdentities && missingIdentities.length > 0) {
+        const aliasSummary = missingIdentities.map((m) => `"${m.alias}" (${m.reason})`).join("; ");
+        const msg = `Connect required Zendesk identity alias(es) in Connections before running: ${aliasSummary}`;
+        if (confirmingZendesk) setAccountSetupError(msg);
+        else setRunSetupError(msg);
+        return;
+      }
       if (missing.length) {
         setPendingAccountModalOpen(false);
         setPendingRunPayload(null);
         setPendingBrowserRun({ payload, missing });
+        return;
+      }
+      if (requiresTransferAgent && !hasTransferAgent && !environmentId) {
+        setPendingAccountModalOpen(false);
+        setPendingRunPayload(null);
+        setConnectionsOpen(true);
+        setRunSetupError("Connect Agent B (Transfer Only) in Connections before running 2-agent Omnichannel routing tests.");
         return;
       }
       authReq = zendesk;
@@ -1962,22 +2050,76 @@ export function QaCaseLibrary({
     } : undefined);
   }
 
-  async function reviewOrRunBulk() {
-    const targets = hasRunSelection ? selectedCases : ready.length > 0 ? ready : visibleActive;
-    const missing = targets.filter(item => prepared[item.id]?.version !== item.current_version && !item.content.skipReason?.trim());
+  function runPreparedSubset(
+    request: WorkbookRunRequest,
+    targets: LibraryCase[],
+    checked: Record<string, CasePreparation>,
+    allowedIds = request.selected,
+  ) {
+    const { selected: eligible, excluded, errors } = preparedBulkSelection(targets, checked, allowedIds);
+    const selected = readyDependencySelection(request.requestedIds, eligible, targets);
+    if (request.requestedIds && !selected.length) {
+      setMessage("The requested cases need review. No prerequisites were run on their own.");
+      return;
+    }
+    if (excluded.length) {
+      const details = excluded.map(item => {
+        const result = checked[item.id];
+        const reason = item.content.draft ? "Draft"
+          : result?.version !== item.current_version ? "Preparation required"
+          : result.status === "READY" ? "Not selected for this run" : result.status;
+        return item.case_key + " - " + (errors.get(item.case_key.trim().toLowerCase()) ?? result?.reasons[0] ?? reason);
+      }).join("\n");
+      const notice = excluded.length + " excluded from this run.\n" + details;
+      setMessage(notice);
+      if (!selected.length || !window.confirm(notice + "\n\nRun only the " + selected.length + " ready cases?")) return;
+    }
+    if (selected.length) void startRun({ ...request, selected, label: "Ready cases (" + selected.length + ")" });
+  }
+
+  function reviewOrRunBulk() {
+    return reviewOrRunCases(hasRunSelection ? selectedCases : scopedActive, hasRunSelection);
+  }
+
+  async function reviewOrRunCases(requested: LibraryCase[], explicit: boolean) {
+    let targets = requested;
+    if (explicit) {
+      const prereqCheck = resolveMissingPrerequisites(
+        targets.map((item) => item.id),
+        active,
+      );
+      if (prereqCheck.missingCases.length > 0) {
+        const missingKeys = prereqCheck.missingCases.map((c) => c.case_key).join(", ");
+        const mutationNote = prereqCheck.includesMutatingPrerequisite
+          ? "\n\nNote: One or more included prerequisites perform sandbox mutations or email submissions."
+          : "";
+        const include = window.confirm(
+          `Selected cases depend on unselected prerequisite(s): ${missingKeys}.${mutationNote}\n\nInclude prerequisite(s) and run in dependency order?`,
+        );
+        if (!include) return;
+      }
+      const byId = new Map(active.map((c) => [c.id, c]));
+      targets = prereqCheck.orderedIds
+        .map((id) => byId.get(id))
+        .filter((item): item is LibraryCase => Boolean(item));
+    }
+    // A dependent prepared alone can have a cached INVALID result at the same version.
+    const missing = targets.filter(item => !item.content.draft && !item.content.skipReason?.trim() &&
+      (!prepFor(item) || (item.content.dependencies?.requires?.length && prepFor(item)?.status !== "READY")));
     const runReady: WorkbookRunRequest = {
       selected: targets.map(item => item.id),
-      label: hasRunSelection
+      ...(targets.length > requested.length ? { requestedIds: requested.map(item => item.id) } : {}),
+      label: explicit
         ? `Selected cases (${targets.length})`
         : isWorksheetSubsetActive
           ? `${effectiveIncludedWorksheets.length} selected ${effectiveIncludedWorksheets.length === 1 ? "worksheet" : "worksheets"} (${targets.length})`
           : fileFilter !== "all"
-            ? `Filtered workbook cases (${targets.length})`
-            : `All ready cases (${targets.length})`,
-      initiator: hasRunSelection ? "selected" : "all",
+            ? `Filtered workbook cases (${bulkRunIds.length})`
+            : `All ready cases (${bulkRunIds.length})`,
+      initiator: explicit ? "selected" : "all",
     };
     if (missing.length) {
-      const preparation = await submit({ action: "prepare", selected: runReady.selected }, "", { run: runReady });
+      const preparation = await submit({ action: "prepare", selected: targets.filter(item => !item.content.draft).map(item => item.id) }, "", { run: runReady });
       if (
         preparation?.length
         && preparation.every(
@@ -1988,8 +2130,7 @@ export function QaCaseLibrary({
         )
       ) {
         const checked = Object.fromEntries(preparation.map(item => [item.id, item]));
-        const selected = partitionSelectionForExecution(targets, checked).runnable.map(item => item.id);
-        if (selected.length) void startRun({ ...runReady, selected, label: `Ready cases (${selected.length})` });
+        runPreparedSubset(runReady, targets, checked);
       }
       return;
     }
@@ -2001,7 +2142,7 @@ export function QaCaseLibrary({
       setPreparationReview({ ids: reviewIds, runReady });
       return;
     }
-    if (bulkRunIds.length) void startRun({ ...runReady, selected: bulkRunIds });
+    runPreparedSubset(runReady, targets, prepared);
   }
 
   const handleSubmitTwoFactorCode = useCallback(
@@ -2022,13 +2163,16 @@ export function QaCaseLibrary({
     [activeInteractionId],
   );
 
-  const attentionCount = scopedActive.filter((item) => {
+  const visibleReadyCount = visiblePartition.runnable.length;
+  const attentionCount = visibleActive.filter((item) => {
     const prep = prepFor(item);
-    return (
-      item.content.draft ||
-      (!prep && !item.content.skipReason?.trim()) ||
-      (prep && prep.status !== "READY" && prep.status !== "SKIPPED")
-    );
+    if (prep?.status === "READY" && (!item.content.draft || isReadyImportedDraft(item, prep))) {
+      return false;
+    }
+    if (prep?.status === "SKIPPED" || (!prep && item.content.skipReason?.trim())) {
+      return false;
+    }
+    return true;
   }).length;
 
   const detectedConnections = useMemo(
@@ -2424,8 +2568,20 @@ export function QaCaseLibrary({
               {failedActiveIds.length > 0 && (
                 <Button
                   size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs text-[var(--status-fail-fg)]"
+                  variant="outline"
+                  disabled={isRunning}
+                  title={missingConnCount > 0 ? `${missingConnCount} detected connection${missingConnCount === 1 ? "" : "s"} not connected: ${missingConnectionLabels.join(", ")}` : "Manage account connections for your test cases"}
+                  onClick={() => setConnectionsOpen(true)}
+                  className={missingConnCount > 0 ? "border-[var(--status-flaky-border)] text-[var(--text-primary)]" : undefined}
+                >
+                  <Plug className="h-3.5 w-3.5" aria-hidden="true" />
+                  Connections
+                  {missingConnCount > 0 ? <span aria-label={`${missingConnCount} required`} className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--status-flaky-fg)] px-1 text-[10px] font-bold text-[var(--bg-deep)]">{missingConnCount}</span> : hasAnyConnection ? <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--status-pass-fg)]" /> : null}
+                </Button>
+                <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
+                <Button type="button" size="sm" variant={ready.length === 0 && preparationIds.length > 0 ? "secondary" : "outline"} disabled={isBusy || !preparationIds.length} title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`} onClick={() => void submit({ action: "prepare", selected: resolveMissingPrerequisites(preparationIds, active).orderedIds }, "")}>
+                  <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" /> Prepare
+                </Button>
                   disabled={isBusy}
                   title="Filter and select failed or blocked cases"
                   onClick={() => {
@@ -2479,7 +2635,7 @@ export function QaCaseLibrary({
               {/* Utility: Templates */}
               <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
 
-              {canEdit && setupRows.some(row => row.plan.operation !== "Find social ticket") && (
+              {canEdit && hasSharedSetup && (
                 <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => setSharedSetupOpen(true)}>
                   <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />Shared setup
                 </Button>
@@ -2612,16 +2768,16 @@ export function QaCaseLibrary({
                 : `${cases.length} ${cases.length === 1 ? "case" : "cases"}`}
             </Badge>
             <span className="text-xs tabular-nums text-[var(--status-pass-fg)]">
-              {ready.length} ready
+              {visibleReadyCount} ready
             </span>
             {attentionCount > 0 && (
               <span className="text-xs tabular-nums text-[var(--status-flaky-fg)]">
                 {attentionCount} need attention
               </span>
             )}
-            {selected.length > 0 && (
+            {selectedActive.length > 0 && (
               <Badge variant="muted" className="tabular-nums text-[11px]">
-                {selected.length} selected
+                {selectedActive.length} selected
               </Badge>
             )}
           </div>
@@ -2650,7 +2806,10 @@ export function QaCaseLibrary({
                     aria-label="Search test cases"
                     placeholder="Search cases, files, or sheets…"
                     value={filter}
-                    onChange={(event) => setFilter(event.target.value)}
+                    onChange={(event) => {
+                      setFilter(event.target.value);
+                      resetViewOnFilterChange();
+                    }}
                   />
                 </div>
 
@@ -2662,6 +2821,7 @@ export function QaCaseLibrary({
                     onValueChange={(next) => {
                       setFileFilter(next);
                       setIncludedWorksheets(null);
+                      resetViewOnFilterChange();
                     }}
                     options={[
                       { value: "all", label: `All workbooks (${scopedCasesForCounts.length})` },
@@ -2730,14 +2890,20 @@ export function QaCaseLibrary({
                               <button
                                 type="button"
                                 className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--surface-secondary)]"
-                                onClick={() => setIncludedWorksheets(null)}
+                                onClick={() => {
+                                  setIncludedWorksheets(null);
+                                  resetViewOnFilterChange();
+                                }}
                               >
                                 All
                               </button>
                               <button
                                 type="button"
                                 className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-secondary)]"
-                                onClick={() => setIncludedWorksheets([])}
+                                onClick={() => {
+                                  setIncludedWorksheets([]);
+                                  resetViewOnFilterChange();
+                                }}
                               >
                                 None
                               </button>
@@ -2794,7 +2960,7 @@ export function QaCaseLibrary({
                   value={statusFilter}
                   onValueChange={next => {
                     setStatusFilter(next as StatusFilter);
-                    setCasePage(1);
+                    resetViewOnFilterChange();
                   }}
                   options={statusOptions}
                 />
@@ -2831,7 +2997,10 @@ export function QaCaseLibrary({
                     size="sm"
                     variant="ghost"
                     className="h-9 px-2.5 text-xs text-[var(--text-secondary)]"
-                    onClick={() => setFilter("")}
+                    onClick={() => {
+                      setFilter("");
+                      resetViewOnFilterChange();
+                    }}
                   >
                     Clear
                   </Button>
@@ -2853,6 +3022,7 @@ export function QaCaseLibrary({
                         onClick={() => {
                           setFileFilter("all");
                           setIncludedWorksheets(null);
+                          resetViewOnFilterChange();
                         }}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
@@ -2867,7 +3037,10 @@ export function QaCaseLibrary({
                         type="button"
                         aria-label="Include all worksheets"
                         className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        onClick={() => setIncludedWorksheets(null)}
+                        onClick={() => {
+                          setIncludedWorksheets(null);
+                          resetViewOnFilterChange();
+                        }}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -2903,7 +3076,10 @@ export function QaCaseLibrary({
                         type="button"
                         aria-label="Clear status filter"
                         className="rounded-full p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]"
-                        onClick={() => setStatusFilter("all")}
+                        onClick={() => {
+                          setStatusFilter("all");
+                          resetViewOnFilterChange();
+                        }}
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -2918,6 +3094,7 @@ export function QaCaseLibrary({
                       setFileFilter("all");
                       setIncludedWorksheets(null);
                       setStatusFilter("all");
+                      resetViewOnFilterChange();
                     }}
                   >
                     Clear all
@@ -3028,45 +3205,18 @@ export function QaCaseLibrary({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {actionableExcludedCases.length > 0 && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        className="h-7 px-2.5 text-xs"
-                        disabled={isBusy}
-                        onClick={openBulkResolution}
-                      >
-                        Resolve Setup ({actionableExcludedCases.length})
-                      </Button>
-                    )}
-                    {actionableExcludedCases.length > 0 && statusFilter !== "needs_attention" && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setStatusFilter("needs_attention");
-                          setCasePage(1);
-                        }}
-                      >
-                        Filter table
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs text-[var(--text-secondary)]"
-                      aria-expanded={excludedListOpen}
-                      onClick={() => setExcludedListOpen((prev) => !prev)}
-                    >
-                      {excludedListOpen ? "Hide list" : `Show list (${excludedExecutionCases.length})`}
-                      {excludedListOpen ? (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  {/* Actions */}
+                  <TableCell className="whitespace-nowrap text-right align-middle">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {canRunCase ? (
+                        <Button size="sm" variant="secondary" disabled={isBusy} title={`Run ${item.case_key}`} onClick={() => startRun({ selected: [item.id], label: `${item.case_key} — ${item.content.title}`, initiator: "single" })}>
+                          {isInActiveRun ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
+                          {isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run"}
+                        </Button>
+                      ) : canPrepareCase ? (
+                        <Button size="sm" variant="outline" disabled={isBusy} title={`Prepare ${item.case_key}`} onClick={() => void submit({ action: "prepare", selected: resolveMissingPrerequisites([item.id], active).orderedIds }, "")}><WandSparkles className="h-3 w-3" aria-hidden="true" /> Prepare</Button>
+                      ) : canEdit && item.retired ? (
+                        <Button size="sm" variant="outline" disabled={isBusy} onClick={() => void submit({ action: "restore", id: item.id }, "Case restored.")}>Restore</Button>
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
@@ -3426,17 +3576,35 @@ export function QaCaseLibrary({
                         {/* Status: Case Readiness ONLY */}
                         <TableCell data-label="Status">
                           <div className="flex flex-col items-start gap-0.5">
-                            {prepBadge.label === "Review" && preparation ? (
+                            {preparation && (
+                              prepBadge.label === "Review"
+                              || preparation.status === "NEEDS_CLARIFICATION"
+                              || preparation.status === "CREDENTIAL_REVIEW"
+                              || preparation.status === "INVALID"
+                              || preparation.status === "CONVERSION_ERROR"
+                            ) ? (
                               <button
                                 type="button"
                                 aria-haspopup="dialog"
-                                aria-label={`Review preparation details for ${item.case_key}`}
+                                aria-label={`Resolve setup for ${item.case_key}`}
                                 className="cursor-pointer rounded-full hover:underline focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                                onClick={() => openResolutionStartingAt(item.id)}
+                              >
+                                <Badge variant={prepBadge.variant} title={prepBadge.title}>
+                                  {prepBadge.label}
+                                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                                </Badge>
+                              </button>
+                            ) : preparation && preparation.status === "READY" ? (
+                              <button
+                                type="button"
+                                aria-haspopup="dialog"
+                                aria-label={`View preparation details for ${item.case_key}`}
+                                className="cursor-pointer rounded-full hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                                 onClick={() => setPrepDetailTarget({ item, preparation })}
                               >
                                 <Badge variant={prepBadge.variant} title={prepBadge.title}>
-                                  Review
-                                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                                  {prepBadge.label}
                                 </Badge>
                               </button>
                             ) : (
@@ -3504,13 +3672,16 @@ export function QaCaseLibrary({
                               </Badge>
                             )
                           ) : !item.retired && latest?.runId ? (
-                            <Link
-                              href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
-                              className="inline-flex items-center hover:opacity-85"
-                              title={`Open run ${latest.runId}`}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (latest.runId) setOutcomeModalTarget({ item, runId: latest.runId });
+                              }}
+                              className="inline-flex cursor-pointer items-center hover:opacity-85"
+                              title="View test outcome and evidence"
                             >
                               {renderCaseOutcomeBadge(latest.status)}
-                            </Link>
+                            </button>
                           ) : (
                             <span
                               className="text-xs text-[var(--text-muted)]"
@@ -3526,13 +3697,16 @@ export function QaCaseLibrary({
                           <TableCell data-label="API Result">
                             {!item.retired && item.content.apiValidation?.enabled ? (
                               latest?.apiValidation?.enabled && latest.runId ? (
-                                <Link
-                                  href={`/projects/${projectId}/runs/${latest.runId}#${encodeURIComponent(item.case_key)}`}
-                                  className="inline-flex items-center hover:opacity-85"
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (latest.runId) setOutcomeModalTarget({ item, runId: latest.runId });
+                                  }}
+                                  className="inline-flex cursor-pointer items-center hover:opacity-85"
                                   title={latest.apiValidation.summary}
                                 >
                                   <ApiValidationBadge result={latest.apiValidation} compact />
-                                </Link>
+                                </button>
                               ) : (
                                 <Badge
                                   variant="muted"
@@ -3649,20 +3823,31 @@ export function QaCaseLibrary({
           zendeskSubdomain={projectAuthRequirements.zendeskSubdomain}
           zendeskApiSubdomain={projectAuthRequirements.zendeskApiSubdomain}
           zendeskAccountSession={zendeskAccountSession}
-          onZendeskAccountChange={setZendeskAccountSession}
+          onZendeskAccountChange={(nextSession) => {
+            setZendeskAccountSession(nextSession);
+            writeStoredPreparedCases(projectId, environmentId, {});
+          }}
+          requiresTransferAgent={Boolean(projectAuthRequirements.requiresZendeskTransferAgent)}
           connectedOAuth={connectedOAuth}
           manualOAuthKey={manualOAuthKey}
           onOAuthConnected={(session) => {
             setConnectedOAuth(session);
             setManualOAuthKey("");
+            writeStoredPreparedCases(projectId, environmentId, {});
           }}
-          onOAuthDisconnected={() => setConnectedOAuth(null)}
+          onOAuthDisconnected={() => {
+            setConnectedOAuth(null);
+            writeStoredPreparedCases(projectId, environmentId, {});
+          }}
           onChangeManualOAuthKey={(next) => {
             setManualOAuthKey(next);
             if (next.trim()) setConnectedOAuth(null);
           }}
           emailAccount={emailAccount}
-          onEmailAccountChange={setEmailAccount}
+          onEmailAccountChange={(nextEmail) => {
+            setEmailAccount(nextEmail);
+            writeStoredPreparedCases(projectId, environmentId, {});
+          }}
           browserAccountSignedIn={browserAccountSignedIn}
           onBrowserAccountStatusChange={handleBrowserAccountStatusChange}
         />
@@ -3678,6 +3863,29 @@ export function QaCaseLibrary({
           onSave={saveSharedSetup}
         />
       )}
+
+      <CaseOutcomeEvidenceDialog
+        open={outcomeModalTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setOutcomeModalTarget(null);
+        }}
+        projectId={projectId}
+        item={outcomeModalTarget?.item ?? null}
+        runId={outcomeModalTarget?.runId ?? null}
+        initialResultCase={
+          outcomeModalTarget && inlineRun && inlineRun.runId === outcomeModalTarget.runId
+            ? inlineRun.cases.find(
+              (c) => c.caseId === outcomeModalTarget.item.id || c.key === outcomeModalTarget.item.case_key,
+            ) ?? null
+            : null
+        }
+        initialGeneratedAt={
+          outcomeModalTarget && inlineRun && inlineRun.runId === outcomeModalTarget.runId
+            ? inlineRun.generatedAt
+            : null
+        }
+        renderOutcomeBadge={renderCaseOutcomeBadge}
+      />
 
       {preparationActivity && !preparing && !preparationReview && !prepDetailTarget && !editor && !isRunning && createPortal(
         <PreparationProgressPanel
@@ -3708,6 +3916,7 @@ export function QaCaseLibrary({
           reviewIds={preparationReview.ids}
           environmentId={environmentId}
           zendeskSite={environmentId ? undefined : zendeskAccountSession?.subdomain ?? connectedOAuth?.subdomain}
+          requestedIds={preparationReview.runReady?.requestedIds}
           preparation={prepared}
           endpoint={path}
           onClose={() => setPreparationReview(null)}
@@ -3719,14 +3928,13 @@ export function QaCaseLibrary({
           ).runnable.map(item => item.id) : []}
           onRunReady={preparationReview.runReady ? ids => {
             const payload = preparationReview.runReady;
-            const targets = active.filter(item => ids.includes(item.id) && prepFor(item)?.status === "READY");
-            const selected = partitionSelectionForExecution(targets, prepared).runnable.map(item => item.id);
             setPreparationReview(null);
-            if (payload && selected.length) {
-              void startRun({ ...payload, selected, label: `Reviewed cases (${selected.length})` });
+            if (payload) {
+              const targets = active.filter(item => payload.selected.includes(item.id));
+              runPreparedSubset(payload, targets, prepared, ids);
             }
           } : undefined}
-          onSharedSetup={canEdit && setupRows.some(row => row.plan.operation !== "Find social ticket")
+          onSharedSetup={canEdit && hasSharedSetup
             && preparationReview.ids.some(id => setupRows.some(row => row.item.id === id)) ? () => {
               setPreparationReview(null);
               setSharedSetupOpen(true);
@@ -3757,6 +3965,7 @@ export function QaCaseLibrary({
               key={editor === "new" ? "new" : `${editor.id}:${editor.current_version}`}
               projectId={projectId}
               environmentVariables={environmentVariables}
+              availableCases={active}
               item={editor === "new" ? null : editor}
               busy={isBusy}
               error={error}
@@ -4111,6 +4320,29 @@ export function QaCaseLibrary({
               </DialogHeader>
 
               <div className="space-y-4 text-sm">
+                <TicketSourceEditor
+                  item={active.find(c => c.id === prepDetailTarget.item.id) ?? prepDetailTarget.item}
+                  cases={active}
+                  endpoint={path}
+                  environmentId={environmentId}
+                  canEdit={canEdit && !prepDetailTarget.item.retired}
+                  disabled={isBusy}
+                  onPrepare={prepareReviewCase}
+                  onUpdated={(nextPrep, nextContent) => {
+                    setPrepDetailTarget(current =>
+                      current
+                        ? {
+                          item: {
+                            ...current.item,
+                            current_version: current.item.current_version + 1,
+                            content: nextContent,
+                          },
+                          preparation: nextPrep,
+                        }
+                        : null,
+                    );
+                  }}
+                />
                 <PreparationDetails preparation={prepDetailTarget.preparation} />
               </div>
 
@@ -4747,6 +4979,7 @@ function PreparationDetails({ preparation }: { preparation: CasePreparation }) {
 function CaseEditor({
   projectId,
   environmentVariables,
+  availableCases,
   item,
   busy,
   error,
@@ -4760,6 +4993,7 @@ function CaseEditor({
 }: {
   projectId: string;
   environmentVariables: readonly CaseEnvironmentVariable[];
+  availableCases: readonly LibraryCase[];
   item: LibraryCase | null;
   busy: boolean;
   error?: string;
@@ -4803,7 +5037,12 @@ function CaseEditor({
     (content.method !== "exact" ? 1 : 0)
     + (content.loginGroup?.trim() ? 1 : 0)
     + (content.skipReason?.trim() ? 1 : 0)
-    + (overrides.length > 0 ? 1 : 0);
+    + (overrides.length > 0 ? 1 : 0)
+    + (content.dependencies?.requires?.length || content.dependencies?.outputs?.length ? 1 : 0)
+    + (content.identity?.primary || content.identity?.observer ? 1 : 0)
+    + (content.mutation && content.mutation.mode !== "read_only" ? 1 : 0)
+    + (content.asyncVerification ? 1 : 0)
+    + (content.semanticEvaluation?.enabled ? 1 : 0);
 
   const hasPreparationInfo = Boolean(
     preparation
@@ -5346,6 +5585,23 @@ function CaseEditor({
                     Add Override
                   </Button>
                 </fieldset>
+
+                <AdvancedExecutionPanel
+                  content={content}
+                  currentCaseKey={key}
+                  availableCases={availableCases}
+                  onChange={(patch) =>
+                    setContent((current) => {
+                      const next = { ...current, ...patch };
+                      if (patch.dependencies === undefined && "dependencies" in patch) delete next.dependencies;
+                      if (patch.identity === undefined && "identity" in patch) delete next.identity;
+                      if (patch.mutation === undefined && "mutation" in patch) delete next.mutation;
+                      if (patch.asyncVerification === undefined && "asyncVerification" in patch) delete next.asyncVerification;
+                      if (patch.semanticEvaluation === undefined && "semanticEvaluation" in patch) delete next.semanticEvaluation;
+                      return next;
+                    })
+                  }
+                />
               </div>
             )}
           </section>

@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { isTopicExample } from "../conversion/utils/custom-topic.js";
 import type { QaCaseContent } from "../qa/contracts.ts";
+import { isDynamicWorkflowDependent } from "../conversion/utils/dynamic-workflow.js";
 import type { InstructionCase } from "./runner.js";
 import { isTicketCheckAssertion } from "./zendesk-ticket-check.js";
 import {
@@ -66,6 +68,35 @@ export function ticketCheckSource(item: InstructionCase) {
   return item.assertions.find(isTicketCheckAssertion)?.correlation?.match(/^case:(.+)$/)?.[1]?.trim();
 }
 
+export function dynamicLink(item: InstructionCase): string | undefined {
+  const dyn = item.actions.find(action => action.type === "dynamicWorkflow");
+  if (!dyn || dyn.ticketId) return undefined;
+  if (!isDynamicWorkflowDependent(dyn.steps, dyn.sourceCaseKey)) return undefined;
+  return dyn.sourceCaseKey?.trim() || undefined;
+}
+
+export function bindDynamicTicket(item: InstructionCase, id: number, requesterName?: string): InstructionCase | undefined {
+  const dyn = item.actions.find(action => action.type === "dynamicWorkflow");
+  if (!dyn || dyn.ticketId || !Number.isSafeInteger(id) || id < 1) return undefined;
+  return {
+    ...item,
+    actions: item.actions.map(action =>
+      action === dyn
+        ? {
+          ...dyn,
+          ticketId: String(id),
+          params: {
+            ...dyn.params,
+            ...(!dyn.params["requester name"] && requesterName?.trim()
+              ? { "requester name": requesterName.trim() }
+              : {}),
+          },
+        }
+        : action,
+    ),
+  };
+}
+
 type SocialAction = Extract<InstructionCase["actions"][number], { type: "socialTicket" }>;
 
 export function socialLink(item: InstructionCase, items: readonly InstructionCase[]): string | undefined {
@@ -123,7 +154,7 @@ export function orderCasesBySubmissionDependency(
     visiting.add(key);
 
 const dmCheck = item.actions.find(action => action.type === "openInstagramDmInZendesk");
-    const depId = ticketCheckSource(item) ?? socialLink(item, items) ?? dmCheck?.sendCaseId ?? parseSubmissionCaseDependency(
+    const depId = ticketCheckSource(item) ?? dynamicLink(item) ?? socialLink(item, items) ?? dmCheck?.sendCaseId ?? parseSubmissionCaseDependency(
       caseValidation?.get(item.testCaseId),
       item,
     );
@@ -163,13 +194,35 @@ export function substituteRuntimeTokensInCase(
   item: InstructionCase,
   vars: RuntimeChainingVars,
 ): InstructionCase {
-  const sub = (s: string) => replaceRuntimeChainingTokens(s, vars);
+  // Zendesk topic names reject punctuation. Keep the original run ID for
+  // unrelated fields and cases that rely on it for correlation.
+  const sub = (s: string) => replaceRuntimeChainingTokens(s,
+    (item.testCaseId === "REG-S5-007" || item.testCaseId === "REG-S5-008") && isTopicExample(s)
+      ? { ...vars, runId: vars.runId.replace(/[^a-z0-9]/gi, "") }
+      : vars);
 
   const actions = item.actions.map((action) => {
     const next = { ...action } as Record<string, unknown>;
     if (action.type === "socialTicket") {
       next.searchUrl = sub(action.searchUrl);
       next.data = Object.fromEntries(Object.entries(action.data).map(([key, value]) => [key, sub(value)]));
+    }
+    if (action.type === "dynamicWorkflow") {
+      if (action.reference) next.reference = sub(action.reference);
+      if (action.message) next.message = sub(action.message);
+      if (action.customerUrl) next.customerUrl = sub(action.customerUrl);
+      next.params = Object.fromEntries(Object.entries(action.params).map(([key, value]) => [key, sub(value)]));
+      next.steps = action.steps.map(step => {
+        const s = { ...step } as Record<string, unknown>;
+        if (typeof s.text === "string") s.text = sub(s.text);
+        if (typeof s.destinationUrl === "string") s.destinationUrl = sub(s.destinationUrl);
+        if (typeof s.subject === "string") s.subject = sub(s.subject);
+        if (typeof s.value === "string") s.value = sub(s.value);
+        if (typeof s.url === "string") s.url = sub(s.url);
+        if (typeof s.expectedText === "string") s.expectedText = sub(s.expectedText);
+        if (typeof s.comment === "string") s.comment = sub(s.comment);
+        return s;
+      });
     }
     if (typeof next.url === "string") next.url = sub(next.url);
     if (typeof next.value === "string") next.value = sub(next.value);
@@ -184,6 +237,7 @@ export function substituteRuntimeTokensInCase(
       const loc = { ...(next.locator as Record<string, unknown>) };
       if (typeof loc.value === "string") loc.value = sub(loc.value);
       if (typeof loc.name === "string") loc.name = sub(loc.name);
+      if (typeof loc.rowText === "string") loc.rowText = sub(loc.rowText);
       next.locator = loc;
     }
     return next as InstructionCase["actions"][number];
@@ -199,6 +253,7 @@ export function substituteRuntimeTokensInCase(
       const loc = { ...(next.locator as Record<string, unknown>) };
       if (typeof loc.value === "string") loc.value = sub(loc.value);
       if (typeof loc.name === "string") loc.name = sub(loc.name);
+      if (typeof loc.rowText === "string") loc.rowText = sub(loc.rowText);
       next.locator = loc;
     }
     return next as InstructionCase["assertions"][number];

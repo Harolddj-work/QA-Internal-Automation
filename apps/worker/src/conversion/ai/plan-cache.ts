@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-export type AiPlanCacheKind = "planner" | "case_analysis" | "workbook_conversion";
+export type AiPlanCacheKind = "planner" | "case_analysis" | "workbook_conversion" | "dynamic_workflow_compiler";
 
 const MEMORY_CACHE_LIMIT = 500;
 const memoryCache = new Map<string, unknown>();

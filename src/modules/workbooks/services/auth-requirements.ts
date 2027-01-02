@@ -2,6 +2,7 @@ import type { ParsedWorkbookResult } from "@/shared/types";
 import { resolveBrowserAuthoring } from "../../../../apps/worker/src/conversion/utils/browser-authoring.js";
 import { isTicketCheck } from "../../../../apps/worker/src/conversion/utils/zendesk-ticket-check.js";
 import { isSocialWorkflow } from "../../../../apps/worker/src/conversion/utils/social-ticket.js";
+import { inferDynamicChannel } from "../../../../apps/worker/src/conversion/utils/dynamic-workflow.js";
 
 export const TWO_FACTOR_TIMEOUT_MS = 120_000;
 export const PROTECTED_KEY_VISIBLE_PREFIX = 5;
@@ -63,6 +64,7 @@ export interface WorkbookAuthRequirements {
   zendeskStaffSubdomain?: string | null;
   requiresStrictBrowserSession?: boolean;
   requiresStrictOAuthToken?: boolean;
+  requiresZendeskTransferAgent?: boolean;
 }
 
 export interface CaseAuthInput {
@@ -90,6 +92,7 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
   hasOAuthLink: boolean;
   hasApiLink: boolean;
   hasStrictOAuthTokenRequirement: boolean;
+  requiresTransferAgent: boolean;
   usesOAuth: boolean;
   oauthSignals: string[];
   apiSignals: string[];
@@ -152,10 +155,21 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
     || (Boolean(apiMatch) && !hasHelpCenterForm && !hasOAuthLink);
 
   const isDirectApiCall = targetsApiDirectly && !hasStrictOAuthTokenRequirement;
+  const requiresTransferAgent =
+    /\btransfer(?:s)?\s+only\b/i.test(combined)
+    && (/\bagent\s*b\b/i.test(combined) || /\bonline\b/i.test(combined));
+  const looksLikeZendeskAgentWorkflow =
+    !isDirectApiCall
+    && !hasHelpCenterForm
+    && !hasOAuthLink
+    && (
+      requiresTransferAgent
+      || /\b(?:omnichannel|escalation\s+form|interaction\s+code|apply\s+macro|public\s+reply|on\s*hold|auto[- ]?close|end\s+session|csat|sla\s+policy)\b/i.test(combined)
+    );
   // Agent UI cases that perform their own login step (/access/normal + password)
   // must NOT also ask for a pre-run Zendesk Account Sign-In (prevents double login).
-  const isAgentUiCase = Boolean(agentMatch) && !performsOwnUiLogin;
-  const zendeskStaffSubdomain = isAgentUiCase ? agentMatch?.[1]?.toLowerCase() ?? null : null;
+  const isAgentUiCase = (Boolean(agentMatch) || looksLikeZendeskAgentWorkflow) && !performsOwnUiLogin;
+  const zendeskStaffSubdomain = isAgentUiCase ? agentMatch?.[1]?.toLowerCase() ?? (looksLikeZendeskAgentWorkflow ? zendeskSubdomain : null) ?? null : null;
   const apiSignals: string[] = [];
 
   const zendeskApiSubdomain =
@@ -186,6 +200,7 @@ export function classifySingleCaseAuth(item: CaseAuthInput): {
     hasOAuthLink,
     hasApiLink,
     hasStrictOAuthTokenRequirement,
+    requiresTransferAgent,
     usesOAuth: oauthSignals.length > 0 && !isDirectApiCall,
     oauthSignals,
     apiSignals,
@@ -212,6 +227,7 @@ export function detectCaseListAuthRequirements(
   let requiresAccountLogin = false;
   let requiresStrictBrowserSession = false;
   let requiresStrictOAuthToken = false;
+  let requiresZendeskTransferAgent = false;
 
   for (const item of cases) {
     const classified = classifySingleCaseAuth(item);
@@ -236,6 +252,9 @@ export function detectCaseListAuthRequirements(
     if (classified.isAgentUiCase) {
       requiresStrictBrowserSession = true;
     }
+    if (classified.requiresTransferAgent) {
+      requiresZendeskTransferAgent = true;
+    }
   }
 
   return {
@@ -248,6 +267,7 @@ export function detectCaseListAuthRequirements(
     zendeskStaffSubdomain,
     requiresStrictBrowserSession,
     requiresStrictOAuthToken,
+    requiresZendeskTransferAgent,
   };
 }
 
@@ -488,16 +508,25 @@ export function detectWorkbookConnections(
       item.expected ?? "",
     ].join("\n");
 
-    if (EMAIL_SMTP_STEP_PATTERN.test(combined)) {
+    const inferred = inferDynamicChannel({
+      channel: item.channel,
+      testScenario: item.title,
+      preCondition: item.precondition,
+      testSteps: item.steps,
+      expectedOutput: item.expected,
+      testData: item.testData,
+    });
+
+    if (EMAIL_SMTP_STEP_PATTERN.test(combined) || inferred === "email") {
       counts.email_smtp += 1;
     } else if (requiresGmailBrowserConnection(item)) {
       counts.gmail += 1;
     }
 
-    if (FACEBOOK_URL_PATTERN.test(combined)) {
+    if (FACEBOOK_URL_PATTERN.test(combined) || inferred === "facebook_post" || inferred === "facebook_messenger") {
       counts.facebook += 1;
     }
-    if (INSTAGRAM_URL_PATTERN.test(combined)) {
+    if (INSTAGRAM_URL_PATTERN.test(combined) || inferred === "instagram_dm" || inferred === "instagram_comment") {
       counts.instagram += 1;
     }
     if (TIKTOK_URL_PATTERN.test(combined)) {

@@ -1,3 +1,4 @@
+import { assertUniqueCaseIds, eligibleSheets, WorkbookIntegrityError } from "../../../../apps/worker/src/pipeline/workbook-integrity.ts";
 import * as XLSX from "xlsx";
 import {
   ACCEPTED_IMPORT_EXTENSIONS,
@@ -236,7 +237,7 @@ export function parseWorkbookBuffer(
     );
   }
 
-  const worksheets: Record<string, ParsedWorksheetData> = {};
+  const worksheets: Record<string, ParsedWorksheetData> = Object.create(null);
   const isCsv = format === "csv";
   const rawSheetNames = isCsv ? [workbook.SheetNames[0]!] : workbook.SheetNames;
 
@@ -274,7 +275,13 @@ export function parseWorkbookBuffer(
     };
   }
 
-  const sheetNames = Object.keys(worksheets);
+  const sheetNames = isCsv ? Object.keys(worksheets)
+    : eligibleSheets(rawSheetNames, name => Array.from({ length: 11 }, (_, index) =>
+        normalizeCellValue(workbook.Sheets[name]?.[XLSX.utils.encode_cell({ r: 0, c: index })]?.v),
+      )).filter(name => Object.hasOwn(worksheets, name));
+  for (const name of Object.keys(worksheets)) {
+    if (!sheetNames.includes(name)) delete worksheets[name];
+  }
   if (sheetNames.length === 0) {
     throw new WorkbookImportError(
       "EMPTY_WORKBOOK",
@@ -357,16 +364,12 @@ export function processParsedWorksheet(
     caseRowsOnly?: boolean;
   },
 ): ImportProcessingResult {
-  const sheetName =
-    options?.sheetName && parsed.worksheets[options.sheetName]
-      ? options.sheetName
-      : parsed.selectedSheetName;
-
+  const sheetName = options?.sheetName || parsed.selectedSheetName;
   const worksheet = parsed.worksheets[sheetName];
-  if (!worksheet) {
+  if (!Object.hasOwn(parsed.worksheets, sheetName) || !worksheet) {
     throw new WorkbookImportError(
       "SHEET_NOT_FOUND",
-      `Worksheet "${sheetName}" could not be found.`,
+      `Worksheet "${sheetName}" is missing or ineligible for import.`,
       "Select another worksheet or upload the workbook again.",
     );
   }
@@ -424,6 +427,7 @@ export function processParsedWorksheet(
 
   const combinedFileIssues = [...parsed.fileIssues, ...structureIssues];
   const validated = validateImportedRecords({
+    sheetName,
     records: normalization.records,
     mapping: activeMapping,
     fileIssues: combinedFileIssues,
@@ -507,5 +511,27 @@ export async function parseBrowserWorkbookFile(
     options?.onReadProgress,
   );
   options?.onStageChange?.("parsing");
-  return parseWorkbookBuffer(buffer, file.name, file.size);
+  try {
+    const parsed = parseWorkbookBuffer(buffer, file.name, file.size);
+    if (parsed.format === "xlsx") validateWorkbookSelection(parsed);
+    return parsed;
+  } catch (error) {
+    if (error instanceof WorkbookIntegrityError) {
+      throw new WorkbookImportError("WORKBOOK_INTEGRITY", error.message, "Correct the workbook before importing.");
+    }
+    throw error;
+  }
+}
+
+/** Validate the same import scope as the server, retaining physical row numbers. */
+export function validateWorkbookSelection(parsed: ParsedWorkbookResult, names = parsed.sheetNames) {
+  const locations = names.flatMap(sheetName => {
+    const sheet = processParsedWorksheet(parsed, { sheetName, caseRowsOnly: true });
+    return sheet.records.map(record => ({
+      testCaseId: record.testCaseId ?? "",
+      sourceSheet: sheetName,
+      sourceRow: record.sourceRowNumber,
+    }));
+  });
+  assertUniqueCaseIds(locations);
 }

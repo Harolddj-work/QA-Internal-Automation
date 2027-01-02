@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Camera,
   CheckCircle2,
@@ -142,6 +142,7 @@ export interface WorkbookConnectionsDialogProps {
   zendeskApiSubdomain: string | null;
   zendeskAccountSession: SignedInZendeskAccount | null;
   onZendeskAccountChange: (next: SignedInZendeskAccount | null) => void;
+  requiresTransferAgent?: boolean;
   connectedOAuth: ConnectedZendeskOAuth | null;
   manualOAuthKey: string;
   onOAuthConnected: (session: ConnectedZendeskOAuth) => void;
@@ -164,6 +165,7 @@ export function WorkbookConnectionsDialog({
   zendeskApiSubdomain,
   zendeskAccountSession,
   onZendeskAccountChange,
+  requiresTransferAgent = false,
   connectedOAuth,
   manualOAuthKey,
   onOAuthConnected,
@@ -177,6 +179,30 @@ export function WorkbookConnectionsDialog({
   const [prefs, setPrefs] = useState<StoredConnectionPrefs>(() => readPrefs(projectId));
   const [pendingAdd, setPendingAdd] = useState<string>("");
   const [removingId, setRemovingId] = useState<WorkbookConnectionId | null>(null);
+  const [transferAgentSession, setTransferAgentSession] = useState<SignedInZendeskAccount | null>(null);
+  const [showTransferAgent, setShowTransferAgent] = useState<boolean>(requiresTransferAgent);
+
+  useEffect(() => {
+    if (requiresTransferAgent) setShowTransferAgent(true);
+  }, [requiresTransferAgent]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    fetch("/api/zendesk-session?agent=transfer", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.signedIn) {
+          setTransferAgentSession(data as SignedInZendeskAccount);
+          setShowTransferAgent(true);
+        } else {
+          setTransferAgentSession(null);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [open]);
 
   const updatePrefs = useCallback(
     (updater: (prev: StoredConnectionPrefs) => StoredConnectionPrefs) => {
@@ -460,13 +486,51 @@ export function WorkbookConnectionsDialog({
                   </div>
 
                   {id === "zendesk_account" && (
-                    <ZendeskAccountConnector
-                      idPrefix="zendesk-account-inline"
-                      detectedSubdomain={zendeskApiSubdomain}
-                      accountSession={zendeskAccountSession}
-                      disabled={disabled}
-                      onSessionChange={onZendeskAccountChange}
-                    />
+                    <div className="space-y-3">
+                      <ZendeskAccountConnector
+                        idPrefix="zendesk-account-inline"
+                        detectedSubdomain={zendeskApiSubdomain}
+                        accountSession={zendeskAccountSession}
+                        disabled={disabled}
+                        onSessionChange={onZendeskAccountChange}
+                      />
+                      {showTransferAgent || transferAgentSession ? (
+                        <div className="space-y-2 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                Agent B — Transfer Only (2-Agent Routing)
+                              </span>
+                              {requiresTransferAgent && !transferAgentSession ? (
+                                <Badge variant="gold" className="text-[10.5px]">
+                                  Required for 2-agent routing tests
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                          <ZendeskAccountConnector
+                            idPrefix="zendesk-transfer-agent-inline"
+                            detectedSubdomain={zendeskAccountSession?.subdomain ?? zendeskApiSubdomain}
+                            accountSession={transferAgentSession}
+                            disabled={disabled}
+                            lockSite={Boolean(zendeskAccountSession?.subdomain)}
+                            transferAgent
+                            onSessionChange={setTransferAgentSession}
+                          />
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs text-[var(--text-secondary)]"
+                          onClick={() => setShowTransferAgent(true)}
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          Add Agent B (Transfer Only) for 2-agent Omnichannel tests
+                        </Button>
+                      )}
+                    </div>
                   )}
 
                   {id === "zendesk_oauth" && (

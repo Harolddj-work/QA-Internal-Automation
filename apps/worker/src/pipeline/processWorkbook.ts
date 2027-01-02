@@ -1,11 +1,10 @@
+import { assertUniqueCaseIds, executableWorksheets } from "./workbook-integrity.ts";
 import ExcelJS from "exceljs";
 import path from "node:path";
 import fs from "node:fs/promises";
-import { readWorkbook } from "./readWorkbook.js";
-import { findHeaderMap, extractWorksheetCases, flagWorksheetDuplicates } from "./normalize.js";
+import { readWorkbook } from "./readWorkbook.ts";
+import { findHeaderMap, extractWorksheetCases } from "./normalize.ts";
 import type { NormalizedTestCase, PipelineSummary } from "./types.js";
-
-const EXCLUDED_SHEET_NAMES = new Set(["faqs", "terms registry"]);
 
 function addTitle(sheet: ExcelJS.Worksheet, title: string): void {
   sheet.mergeCells("A1:H1");
@@ -107,8 +106,9 @@ export async function processWorkbook(inputPath: string, outputPath: string): Pr
   const eligibleSheets: string[] = [];
   let worksheetsWithTestCases = 0;
 
+  const eligible = new Set(executableWorksheets(sourceWorkbook));
   for (const worksheet of sourceWorkbook.worksheets) {
-    if (EXCLUDED_SHEET_NAMES.has(worksheet.name.trim().toLocaleLowerCase())) {
+    if (!eligible.has(worksheet)) {
       excludedSheets.push(worksheet.name);
       continue;
     }
@@ -119,10 +119,10 @@ export async function processWorkbook(inputPath: string, outputPath: string): Pr
     eligibleSheets.push(worksheet.name);
     const cases = extractWorksheetCases(worksheet, headerMap);
     if (cases.length > 0) worksheetsWithTestCases += 1;
-    flagWorksheetDuplicates(cases);
     allCases.push(...cases);
   }
 
+  assertUniqueCaseIds(allCases);
   const summary: PipelineSummary = {
     inputFile: path.resolve(inputPath),
     processedAt: new Date().toISOString(),

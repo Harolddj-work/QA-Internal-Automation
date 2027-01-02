@@ -58,7 +58,7 @@ function requireValue(value: unknown, message: string): asserts value {
   if (!value) throw new SubmittedTicketLookupError(message);
 }
 
-export async function zendeskClient(page: Page, origin: string, options: RunnerOptions, useAgent = false) {
+export async function zendeskClient(page: Page, origin: string, options: RunnerOptions, useAgent = false, isolateSession = false) {
   assertApprovedUrl(origin, options.origins);
   const headers: Record<string, string> = { Accept: "application/json" };
   if (!useAgent && options.zendeskOAuthToken) {
@@ -68,19 +68,82 @@ export async function zendeskClient(page: Page, origin: string, options: RunnerO
     requireValue(cookieHeader, "The saved Zendesk session has no valid cookies for this account.");
     headers.Cookie = cookieHeader;
   }
-  return async (path: string) => {
-    options.signal?.throwIfAborted();
-    const target = new URL(path, origin);
-    requireValue(target.origin === origin && !target.username && !target.password && target.pathname.startsWith("/api/v2/"), "Invalid Zendesk request.");
-    const response = await page.request.get(target.href, { headers, maxRedirects: 0, timeout: options.timeout });
+  // When running 2 agents simultaneously in a real browser, use Node fetch so Agent A and Agent B
+  // never collide in Playwright's shared page.request cookie jar (while keeping mocked page.request in unit tests).
+  const useIsolatedFetch = isolateSession && Boolean(typeof page.context === "function" && page.context()?.browser?.());
+  const doRequest = async (method: "GET" | "PUT", url: string, reqHeaders: Record<string, string>, body?: unknown): Promise<{ ok: boolean; status: number; data: unknown }> => {
+    if (useIsolatedFetch) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), options.timeout);
+      const onOuterAbort = () => controller.abort();
+      options.signal?.addEventListener("abort", onOuterAbort, { once: true });
+      try {
+        const res = await fetch(url, {
+          method,
+          headers: reqHeaders,
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        return { ok: res.ok, status: res.status, data };
+      } finally {
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onOuterAbort);
+      }
+    }
+    const request = { headers: reqHeaders, maxRedirects: 0, timeout: options.timeout };
+    const response = method === "GET"
+      ? await page.request.get(url, request)
+      : await page.request.put(url, { ...request, data: body });
     try {
-      if (!response.ok()) throw new SubmittedTicketLookupError("Zendesk returned HTTP " + response.status() + " during ticket verification.");
-      const data = await response.json();
-      requireValue(data && typeof data === "object", "Zendesk returned an invalid response.");
-      return data as RecordData;
+      let data: unknown = null;
+      if (response.ok()) {
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
+        }
+      }
+      return {
+        ok: response.ok(),
+        status: typeof response.status === "function" ? response.status() : (response.ok() ? 200 : 500),
+        data,
+      };
     } finally {
       await response.dispose();
     }
+  };
+  let csrfToken: string | undefined;
+  return async (path: string, statusId?: number) => {
+    options.signal?.throwIfAborted();
+    const target = new URL(path, origin);
+    requireValue(target.origin === origin && !target.username && !target.password && target.pathname.startsWith("/api/v2/"), "Invalid Zendesk request.");
+    const availability = target.pathname.startsWith("/api/v2/agent_availabilities/");
+    if (statusId !== undefined) {
+      requireValue(useAgent && target.pathname === "/api/v2/agent_availabilities/agent_statuses/agents/me"
+        && Number.isSafeInteger(statusId) && statusId > 0, "Only the signed-in agent's availability can be changed.");
+      if (!csrfToken && headers.Cookie) {
+        const meRes = await doRequest("GET", new URL("/api/v2/users/me.json", origin).href, headers);
+        if (meRes.ok) {
+          const meData = meRes.data as { user?: { authenticity_token?: unknown } } | null;
+          if (typeof meData?.user?.authenticity_token === "string" && meData.user.authenticity_token.trim()) {
+            csrfToken = meData.user.authenticity_token.trim();
+          }
+        }
+      }
+    }
+    const reqHeaders: Record<string, string> = {
+      ...headers,
+      ...(availability ? { "Zendesk-Api-Version": "2023-02-01" } : {}),
+      ...(statusId !== undefined ? { "Content-Type": "application/json", ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}) } : {}),
+    };
+    const res = statusId === undefined
+      ? await doRequest("GET", target.href, reqHeaders)
+      : await doRequest("PUT", target.href, reqHeaders, { id: statusId });
+    if (!res.ok) throw new SubmittedTicketLookupError("Zendesk returned HTTP " + res.status + " during ticket verification.");
+    requireValue(res.data && typeof res.data === "object", "Zendesk returned an invalid response.");
+    return res.data as RecordData;
   };
 }
 
@@ -445,6 +508,63 @@ export async function openTicketInZendeskUi(page: Page, origin: string, ticketId
   const settle = Math.min(500, remaining());
   if (settle > 0) await delay(settle, undefined, { signal });
   signal?.throwIfAborted();
+}
+
+export async function openTicketEventsInZendeskUi(page: Page, timeout: number, signal?: AbortSignal): Promise<boolean> {
+  if (typeof page.locator !== "function" || typeof page.getByRole !== "function") return false;
+  const deadline = Date.now() + Math.min(timeout, 8000);
+  const remaining = () => Math.max(1, deadline - Date.now());
+  try {
+    const direct = page.locator([
+      '[data-test-id="omni-log-events-toggle"]',
+      '[data-test-id="ticket-events-button"]',
+      'button[aria-label="Events" i]',
+      'button[aria-label*="Show all events" i]',
+      'button[data-garden-id="buttons.icon_button"][aria-label*="event" i]',
+    ].join(", "))
+      .or(page.getByRole("button", { name: /^(?:events|show all events|all events|event log)$/i }))
+      .or(page.getByRole("tab", { name: /^(?:events|all events)$/i }))
+      .filter({ visible: true })
+      .first();
+
+    let opened = false;
+    if (await direct.isVisible({ timeout: Math.min(3000, remaining()) }).catch(() => false)) {
+      const pressed = await direct.getAttribute("aria-pressed").catch(() => null);
+      const selected = await direct.getAttribute("aria-selected").catch(() => null);
+      if (pressed !== "true" && selected !== "true") {
+        await direct.click({ timeout: remaining() });
+      }
+      opened = true;
+    } else {
+      const filterBtn = page.getByRole("button", { name: /^(?:conversation|all|filter conversation|view events)$/i })
+        .filter({ visible: true })
+        .first();
+      if (await filterBtn.isVisible({ timeout: Math.min(2000, remaining()) }).catch(() => false)) {
+        await filterBtn.click({ timeout: remaining() });
+        const eventsItem = page.getByRole("menuitem", { name: /^(?:events|show all events|all events)$/i })
+          .or(page.getByRole("option", { name: /^(?:events|show all events|all events)$/i }))
+          .filter({ visible: true })
+          .first();
+        if (await eventsItem.isVisible({ timeout: Math.min(2000, remaining()) }).catch(() => false)) {
+          await eventsItem.click({ timeout: remaining() });
+          opened = true;
+        }
+      }
+    }
+
+    if (opened) {
+      await page.getByText(/\b(?:Trigger|Schedule|Status Category|Ticket status)\b/i)
+        .filter({ visible: true })
+        .first()
+        .waitFor({ state: "visible", timeout: Math.min(3000, remaining()) })
+        .catch(() => undefined);
+      const settle = Math.min(400, remaining());
+      if (settle > 0) await delay(settle, undefined, { signal });
+    }
+    return opened;
+  } catch {
+    return false;
+  }
 }
 
 export async function runTicketCheck(page: Page, check: TicketCheck, options: RunnerOptions, actions: PlannedAction[]): Promise<Observation> {

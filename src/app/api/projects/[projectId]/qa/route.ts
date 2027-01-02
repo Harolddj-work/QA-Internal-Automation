@@ -12,6 +12,7 @@ import {
 } from "@/modules/test-cases/services/qa-case-import";
 import {
   collectVaultTokenIdsFromFields,
+  credentialReviewMarker,
   redactSecretValuesInText,
   type ExtractedCredential,
 } from "@/infrastructure/security/qa-credentials";
@@ -28,12 +29,18 @@ import { isExecutionRunCancelled } from "@/modules/automation/services/run-cance
 import { getProjectQaPolicy } from "@/modules/projects/services/project-qa-policy";
 import { applySocialSetup } from "../../../../../../apps/worker/src/qa/social-setup.js";
 import { prepareLibraryCases } from "@/modules/test-cases/services/qa-preparation";
-import { detectCaseListAuthRequirements } from "@/modules/workbooks/services/auth-requirements";
+import { findMissingDynamicDependency, toDynamicProjectCase } from "@/modules/test-cases/services/dynamic-dependencies";
+import { detectCaseListAuthRequirements, detectWorkbookConnections } from "@/modules/workbooks/services/auth-requirements";
 import { getBrowserAccountSessionStatus } from "@/modules/workbooks/services/browser-account-session";
+import { getUserEmailConnection } from "@/modules/workbooks/services/email-connection-store";
 import {
   getZendeskAccountSessionStatus,
+  listZendeskAccountSessions,
+  transferAgentSessionKey,
   validateZendeskAccountSession,
 } from "@/modules/workbooks/services/zendesk-account-session";
+import { browserAccountForDynamicChannel, inferDynamicChannel } from "../../../../../../apps/worker/src/conversion/utils/dynamic-workflow.ts";
+import type { DynamicProjectCase } from "../../../../../../apps/worker/src/conversion/utils/project-context.ts";
 import { getZendeskOAuthSession, getZendeskOAuthSessionToken } from "@/modules/workbooks/services/zendesk-oauth-store";
 import { applyProjectEnvironment, caseUsesEnvironmentVariables, type RunEnvironment } from "../../../../../../apps/worker/src/qa/project-environment.ts";
 import { browserAccountForAuthoringSource, resolveBrowserAuthoring } from "../../../../../../apps/worker/src/conversion/utils/browser-authoring.ts";
@@ -44,6 +51,37 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const privateHeaders = { "Cache-Control": "private, no-store" };
+
+function isPromotableImportedDraft(item: LibraryCase): boolean {
+  if (!item.content.draft) return false;
+  if (!item.content.sourceFile?.trim()) return false;
+  if (!item.content.steps.trim() || !item.content.expected.trim()) return false;
+  const fields = [
+    item.content.title,
+    item.content.precondition,
+    item.content.testData,
+    item.content.steps,
+    item.content.expected,
+    item.content.loginGroup ?? "",
+    item.content.skipReason ?? "",
+  ];
+  return !fields.some((field) => field.includes(credentialReviewMarker));
+}
+
+async function promoteReadyImportedDrafts(cases: readonly LibraryCase[]): Promise<void> {
+  const candidates = cases.filter(isPromotableImportedDraft);
+  if (candidates.length === 0) return;
+  const admin = createSupabaseAdminClient();
+  await Promise.all(
+    candidates.map(async (item) => {
+      await admin
+        .from("qa_case_versions")
+        .update({ content: { ...item.content, draft: false } })
+        .eq("case_id", item.id)
+        .eq("version", item.current_version);
+    }),
+  );
+}
 const MAX_CASES_PER_IMPORT = 500;
 const problem = (error: string, status = 400) => Response.json({ error }, { status, headers: privateHeaders });
 
@@ -135,6 +173,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       zendeskOAuthKey: string | null;
       zendeskSubdomain: string | null;
       previousRunId: string | null;
+      projectContextCases?: DynamicProjectCase[] | undefined;
     } | null = null;
 
     if (request.headers.get("content-type")?.includes("multipart/form-data")) {
@@ -276,6 +315,20 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         if (ordered.length !== selected.length) {
           return problem("Some cases are unavailable. Refresh the case library and select them again.", 409);
         }
+        // Load all active cases in the project as read-only context for dynamic workflow resolution
+        // (never executes or returns unselected cases).
+        const { data: allLibraryRows } = await auth.supabase
+          .from("qa_case_library")
+          .select("id,case_key,current_version,retired,content")
+          .eq("project_id", projectId)
+          .eq("retired", false);
+        const allProjectCases = ((allLibraryRows ?? []) as LibraryCase[]).length
+          ? (allLibraryRows as LibraryCase[])
+          : ordered;
+        const savedZendeskStatus = !environmentId
+          ? await getZendeskAccountSessionStatus(auth.user.id)
+          : null;
+        const connectedZendeskSite = savedZendeskStatus?.signedIn ? savedZendeskStatus.subdomain : null;
         let environment: RunEnvironment | null = null;
         if (environmentId) {
           const { data: envData, error: environmentError } = await auth.supabase.rpc("qa_project_run_environment", {
@@ -305,6 +358,21 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             const login = preparing ? resolveBrowserAuthoring(source).sessionProvider : undefined;
             const provider = !preparing || body.checkAccounts === true ? browserAccountForAuthoringSource(source) : login;
             if (provider && provider !== "zendesk") required.add(provider);
+            if (!preparing) {
+              const dynChan = inferDynamicChannel({
+                channel: content.channel,
+                testScenario: content.title,
+                preCondition: content.precondition,
+                testSteps: content.steps,
+                expectedOutput: content.expected,
+                testData: content.testData,
+                sourceSheet: content.sourceSheet,
+              });
+              const dynProvider = browserAccountForDynamicChannel(dynChan);
+              if (dynProvider && /\b(?:customer\s+sends?|send|post|comment|trigger|reply|csat)\b/i.test(`${content.steps}\n${content.expected}`)) {
+                required.add(dynProvider);
+              }
+            }
             if (login) loginCases.set(candidates[index]!.id, login);
             const requirements = detectCaseListAuthRequirements([content]);
             if (requirements.requiresStrictBrowserSession) {
@@ -321,8 +389,13 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           if (environment && (!preparing || (body.checkAccounts === true && needsStaffSession)) && (zendesk.requiresStrictBrowserSession || ((zendesk.requiresZendeskOAuth || zendesk.requiresZendeskAccountLogin) && environment.auth_mode !== "zendesk_oauth"))) {
             return problem("The selected environment does not reuse a saved Zendesk browser session. For Zendesk staff pages, clear the environment selection to use Zendesk Account Sign-In, or configure Browser login with explicit login steps. For API checks, configure Zendesk OAuth in the environment.");
           }
-          const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain;
-          const [statuses, savedAccount, accountValidation] = await Promise.all([
+          const accountSite = zendesk.zendeskStaffSubdomain ?? zendesk.zendeskApiSubdomain ?? connectedZendeskSite;
+          const namedAliases = new Set<string>();
+          for (const content of contents) {
+            if (content.identity?.primary && content.identity.primary.trim().toLowerCase() !== "default") namedAliases.add(content.identity.primary.trim().toLowerCase());
+            if (content.identity?.observer && content.identity.observer.trim().toLowerCase() !== "default") namedAliases.add(content.identity.observer.trim().toLowerCase());
+          }
+          const [statuses, savedAccount, accountValidation, transferAccount, namedIdentityChecks] = await Promise.all([
             Promise.all(Array.from(required, async provider => ({
               provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
             }))),
@@ -333,7 +406,26 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             !preparing && !environment && zendesk.requiresZendeskAccountLogin
               ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
               : null,
+            !preparing && !environment && zendesk.requiresZendeskAccountLogin
+              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
+              : null,
+            !preparing && !environment && zendesk.requiresZendeskTransferAgent
+              ? validateZendeskAccountSession(transferAgentSessionKey(auth.user.id), { expectedSubdomain: accountSite })
+              : null,
+            !environment && namedAliases.size > 0
+              ? Promise.all(Array.from(namedAliases, async alias => {
+                  const res = await validateZendeskAccountSession(auth.user.id, { identityKey: alias, expectedSubdomain: accountSite });
+                  const ok = (res.outcome === "valid" || res.outcome === "unavailable" || res.outcome === "permission_denied")
+                    && Boolean(res.session) && (!accountSite || res.session?.subdomain === accountSite);
+                  return { alias, ok, outcome: res.outcome, reason: res.reason ?? null };
+                }))
+              : Promise.resolve([]),
           ]);
+          const emailConnection = getUserEmailConnection(auth.user.id);
+          const hasEmailConnection = Boolean(emailConnection);
+          const workbookConnections = detectWorkbookConnections(contents);
+          const requiresEmailConnection = workbookConnections.email_smtp.detected;
+          const missingIdentities = namedIdentityChecks.filter(c => !c.ok);
           const account = savedAccount?.signedIn ? savedAccount : accountValidation?.session ?? null;
           const hasZendeskAccount = Boolean(
             account
@@ -343,12 +435,18 @@ export async function POST(request: Request, context: { params: Promise<{ projec
               || accountValidation?.outcome === "unavailable"
               || accountValidation?.outcome === "permission_denied"),
           );
+          const hasTransferAgent = Boolean(
+            transferAccount?.session
+            && (!accountSite || transferAccount.session.subdomain === accountSite)
+            && (transferAccount.outcome === "valid" || transferAccount.outcome === "unavailable" || transferAccount.outcome === "permission_denied"),
+          );
           const missing = statuses.filter(status => !status.signedIn).map(status => status.provider);
           if (!preparing) {
             return Response.json({
               missing, zendesk, zendeskAccount: account, hasZendeskAccount,
-              ...(accountValidation
-                ? {
+              requiresTransferAgent: Boolean(zendesk.requiresZendeskTransferAgent), hasTransferAgent,
+              hasEmailConnection, requiresEmailConnection, missingIdentities,
+              ...(accountValidation ? {
                   zendeskValidationOutcome: accountValidation.outcome,
                   ...(accountValidation.reason ? { zendeskValidationReason: accountValidation.reason } : {}),
                 }
@@ -373,6 +471,10 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           : await hydrateCaseContentsWithVault(projectId, ordered);
         const policyState = await getProjectQaPolicy(auth.supabase, projectId);
         const hasPolicy = Object.keys(policyState.policy).length > 0;
+        const hasEmailConnection = Boolean(getUserEmailConnection(auth.user.id));
+        const savedZendeskIdentities = !environment
+          ? new Set((await listZendeskAccountSessions(auth.user.id)).map(s => s.identityKey?.trim().toLowerCase() || "default"))
+          : undefined;
         request.signal.throwIfAborted();
         const rawPreparation = await prepareLibraryCases(
           hydratedCases,
@@ -385,9 +487,21 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             ...(typeof environmentId === "string" ? { environmentId } : {}),
             signal: request.signal,
             ...(body.deterministicOnly === true ? { deterministicOnly: true } : {}),
+            projectContextCases: allProjectCases,
+            connectedZendeskSite,
+            hasEmailConnection,
+            ...(savedZendeskIdentities ? { connectedZendeskIdentities: savedZendeskIdentities } : {}),
           },
         );
         request.signal.throwIfAborted();
+        const readyPreparedIds = new Set(
+          rawPreparation
+            .filter((entry) => entry.status === "READY" && !missingLogins.has(entry.id))
+            .map((entry) => entry.id),
+        );
+        if (readyPreparedIds.size > 0) {
+          await promoteReadyImportedDrafts(ordered.filter((item) => readyPreparedIds.has(item.id))).catch(() => undefined);
+        }
         const preparation = secretValues.length
           ? rawPreparation.map((entry) => ({
             ...entry,
@@ -696,6 +810,40 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             ? body.allowedOrigins.trim()
             : null;
 
+        // Enforce strict dependency guard (never silently auto-run unselected upstream cases)
+        // and build read-only project context for dynamic workflows.
+        let projectContextCases: DynamicProjectCase[] | undefined;
+        const { data: activeRows } = await auth.supabase
+          .from("qa_case_library")
+          .select("id,case_key,current_version,retired,content")
+          .eq("project_id", projectId)
+          .eq("retired", false);
+        const allActiveCases = (activeRows ?? []) as LibraryCase[];
+        if (allActiveCases.length > 0) {
+          const envIdStr = typeof environmentId === "string" ? environmentId : undefined;
+          projectContextCases = allActiveCases.map((item) => toDynamicProjectCase(item, envIdStr));
+          if (Array.isArray(body.selected) && body.selected.length > 0) {
+            const selectedSet = new Set(body.selected as string[]);
+            const selectedLibraryCases = allActiveCases.filter((item) => selectedSet.has(item.id));
+            const savedStatus = !envIdStr ? await getZendeskAccountSessionStatus(auth.user.id) : null;
+            const connectedSite = zendeskSubdomain || (savedStatus?.signedIn ? savedStatus.subdomain : null);
+            const missingDep = findMissingDynamicDependency(
+              selectedLibraryCases,
+              allActiveCases,
+              envIdStr,
+              connectedSite,
+            );
+            if (missingDep) {
+              return problem(missingDep.message, 400);
+            }
+            // Promote imported rows that were only marked draft because Pre-Condition was blank
+            // before calling qa_enqueue (which rejects content @> '{"draft":true}').
+            await promoteReadyImportedDrafts(selectedLibraryCases);
+          } else {
+            await promoteReadyImportedDrafts(allActiveCases);
+          }
+        }
+
         rpc = "qa_enqueue";
         args = {
           ...args,
@@ -709,6 +857,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
           zendeskOAuthKey,
           zendeskSubdomain,
           previousRunId: typeof body.previous === "string" ? body.previous : null,
+          projectContextCases,
         };
       } else {
         return problem("Unsupported project action.");
@@ -812,6 +961,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
         allowedOrigins: runOptions.allowedOrigins,
         zendeskOAuthKey: runOptions.zendeskOAuthKey,
         zendeskSubdomain: runOptions.zendeskSubdomain,
+        projectContextCases: runOptions.projectContextCases,
       });
       const cancelled = !run && await isExecutionRunCancelled(auth.supabase, data);
       return Response.json({ data, ...(run ? { run } : {}), ...(cancelled ? { status: "CANCELLED" } : {}) }, { headers: privateHeaders });

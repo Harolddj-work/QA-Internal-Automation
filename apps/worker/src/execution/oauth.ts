@@ -115,7 +115,7 @@ export function resolveOAuthPlaceholders(value: string, token?: string): string 
 }
 
 export interface ApiCaseClassificationInput {
-  actions: ReadonlyArray<{ type: string; url?: string; value?: string; description?: string; sourceStep?: string | undefined }>;
+  actions: ReadonlyArray<{ type: string; url?: string; value?: string; description?: string; sourceStep?: string | undefined; usesZendesk?: boolean }>;
   preCondition?: string | null;
   sourceTestSteps?: string;
 }
@@ -205,7 +205,9 @@ export function requiresZendeskAccountSession(item: ApiCaseClassificationInput):
     return false;
   }
   return item.actions.some(
-    (action) => action.type === "navigate" && typeof action.url === "string" && isZendeskStaffUrl(action.url),
+    (action) =>
+      (action.type === "navigate" && typeof action.url === "string" && isZendeskStaffUrl(action.url))
+      || (action.type === "dynamicWorkflow" && action.usesZendesk === true),
   );
 }
 

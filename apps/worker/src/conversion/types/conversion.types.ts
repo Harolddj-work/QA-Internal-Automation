@@ -1,11 +1,16 @@
 import { z } from "zod";
 import { socialActionFields, socialCheckFields } from "../utils/social-ticket.js";
+import { dynamicWorkflowActionFields, dynamicCheckAssertionFields } from "../utils/dynamic-workflow.js";
 
 export const LocatorSchema = z.object({
   strategy: z.enum(["role", "label", "placeholder", "text", "testId", "css", "xpath"]),
   value: z.string().min(1),
   name: z.string().optional(),
   exact: z.boolean().optional(),
+  scope: z.string().min(1).optional(),
+  rowSelector: z.string().min(1).optional(),
+  rowText: z.string().min(1).optional(),
+  frames: z.array(z.string().min(1)).min(1).max(4).optional(),
 }).strict();
 
 export const MappingSourceSchema = z.enum(["DETERMINISTIC", "AI"]);
@@ -27,10 +32,11 @@ const BaseAssertion = z.object({
 
 export const ActionSchema = z.discriminatedUnion("type", [
   BaseAction.extend(socialActionFields).strict(),
+  BaseAction.extend(dynamicWorkflowActionFields).strict(),
   BaseAction.extend({ type: z.literal("navigate"), url: z.string().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("click"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("fill"), locator: LocatorSchema, value: z.string() }).strict(),
-  BaseAction.extend({ type: z.literal("select"), locator: LocatorSchema, value: z.string() }).strict(),
+  BaseAction.extend({ type: z.literal("select"), locator: LocatorSchema, value: z.string(), mode: z.enum(["native", "combobox"]).optional() }).strict(),
   BaseAction.extend({ type: z.literal("check"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("uncheck"), locator: LocatorSchema }).strict(),
   BaseAction.extend({ type: z.literal("press"), locator: LocatorSchema, key: z.string().min(1) }).strict(),
@@ -55,6 +61,14 @@ export const ActionSchema = z.discriminatedUnion("type", [
   }).strict(),
   BaseAction.extend({ type: z.literal("openInstagramDmInZendesk"), message: z.string().min(1), sendCaseId: z.string().trim().min(1) }).strict(),
   BaseAction.extend({ type: z.literal("waitFor"), locator: LocatorSchema, state: z.enum(["visible", "hidden", "attached", "detached"]) }).strict(),
+  BaseAction.extend({ type: z.literal("ensureVisible"), locator: LocatorSchema, trigger: LocatorSchema }).strict(),
+  BaseAction.extend({ type: z.literal("reload") }).strict(),
+  BaseAction.extend({
+    type: z.literal("extract"),
+    outputName: z.string().min(1),
+    locator: LocatorSchema,
+    source: z.enum(["text", "value"]).default("text"),
+  }).strict(),
   BaseAction.extend({
     type: z.literal("sendMessage"),
     message: z.string().min(1),
@@ -67,6 +81,7 @@ export const ActionSchema = z.discriminatedUnion("type", [
 
 export const AssertionSchema = z.discriminatedUnion("type", [
   BaseAssertion.extend(socialCheckFields).strict(),
+  BaseAssertion.extend(dynamicCheckAssertionFields).strict(),
   BaseAssertion.extend({ type: z.literal("visible"), locator: LocatorSchema, anyMatch: z.literal(true).optional() }).strict(),
   BaseAssertion.extend({ type: z.literal("hidden"), locator: LocatorSchema }).strict(),
   BaseAssertion.extend({ type: z.literal("text"), locator: LocatorSchema, expected: z.string().min(1), match: z.enum(["contains", "exact"]).default("contains") }).strict(),

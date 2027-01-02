@@ -736,13 +736,14 @@ export interface PlanTestCaseWithMetaResult {
 export async function planTestCaseWithMeta(
   input: PlannerInput,
   signal?: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<PlanTestCaseWithMetaResult> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  const model = process.env.OPENAI_MODEL;
+  const apiKey = env.OPENAI_API_KEY;
+  const model = env.OPENAI_MODEL;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not configured in apps/worker/.env");
   if (!model) throw new Error("OPENAI_MODEL is not configured in apps/worker/.env");
 
-  const projectId = process.env.QA_USAGE_PROJECT_ID?.trim() || null;
+  const projectId = env.QA_USAGE_PROJECT_ID?.trim() || null;
   const cacheKey = computeAiCacheKey({
     kind: "planner",
     promptVersion: PLANNER_PROMPT_VERSION,
@@ -761,7 +762,7 @@ export async function planTestCaseWithMeta(
   const cachedPlan = await readAiPlanCache<unknown>({
     cacheKey,
     kind: "planner",
-    env: process.env,
+    env,
   });
   if (cachedPlan !== null) {
     const validatedCached = PlannerResultSchema.safeParse(cachedPlan);
@@ -771,14 +772,14 @@ export async function planTestCaseWithMeta(
   }
 
   const client = new OpenAI({ apiKey });
-  const recordUsage = createUsageRecorder({ env: process.env });
+  const recordUsage = createUsageRecorder({ env });
   const response = await createJsonChatCompletion(
     client,
     {
       model,
       maxCompletionTokens: 4000,
       defaultReasoningEffort: "low",
-      env: process.env,
+      env,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: JSON.stringify(input) },
@@ -826,7 +827,7 @@ export async function planTestCaseWithMeta(
       model: model.trim(),
       promptVersion: PLANNER_PROMPT_VERSION,
       payload: validated,
-      env: process.env,
+      env,
     });
     return { result: validated, source: "ai" };
   } catch (error) {

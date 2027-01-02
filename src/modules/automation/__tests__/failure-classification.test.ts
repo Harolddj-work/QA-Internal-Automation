@@ -742,7 +742,7 @@ test("enrichWorkbookWithClassifications reflects AIV-06 QA verdict overrides in 
 
   assert.equal(sheet.getRow(4).getCell(8).value, "Needs Review");
 
-  const summary = parsed.getWorksheet("Failure Classification Summary");
+  const summary = parsed.getWorksheet("Failure Classification");
   assert.ok(summary);
   assert.equal(summary.getRow(2).getCell(2).value, 1); // Only c-2 (overridden to FAIL) is a classifiable failure
   assert.equal(summary.getRow(3).getCell(2).value, 1); // Classified as AI Variance

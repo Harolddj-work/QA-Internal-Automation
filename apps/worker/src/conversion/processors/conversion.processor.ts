@@ -1,11 +1,17 @@
+import { assertUniqueCaseIds } from "../../pipeline/workbook-integrity.ts";
 import { PipelineInputSchema, InstructionCaseSchema } from "../schemas/instruction.schema.js";
 import { normalizePlannerOutput, planTestCase, planTestCaseWithMeta, PlannerOutputError } from "../ai/planner.ts";
-import { validatePlan } from "../validators/instruction.validator.js";
+import { validatePlan } from "../validators/instruction.validator.ts";
+import { resolveEmailTopicCheck } from "../../qa/async-verification.ts";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
+import { scorecardPair } from "../utils/scorecard-pair.ts";
+import { customTopicPlan, topicTicketPlan } from "../utils/custom-topic.ts";
 import { resolveBrowserAuthoring } from "../utils/browser-authoring.js";
 import { isTicketCheck } from "../utils/zendesk-ticket-check.js";
 import { isSocialWorkflow } from "../utils/social-ticket.js";
+import { compileDynamicWorkflow } from "../ai/dynamic-compiler.js";
+import { buildProjectDynamicContext, type DynamicProjectCase } from "../utils/project-context.js";
 import { PlannerResultSchema } from "../types/conversion.types.js";
 import { mapTestCaseDeterministically } from "../utils/deterministic.mapper.js";
 import type { z } from "zod";
@@ -48,19 +54,14 @@ function isLocatorContextStepCovered(step: string, actions: Array<Record<string,
 }
 
 function assertUniqueSourceIdentity(input: PipelineInput): void {
-  const testCaseIds = new Set<string>();
+  assertUniqueCaseIds(input.cases);
   const sourceRows = new Set<string>();
   for (const item of input.cases) {
     const sheet = item.sourceSheet.trim().toLocaleLowerCase();
-    const idKey = `${sheet}::${item.testCaseId.trim().toLocaleLowerCase()}`;
     const rowKey = `${sheet}::${item.sourceRow}`;
-    if (testCaseIds.has(idKey)) {
-      throw new Error(`Duplicate testCaseId '${item.testCaseId}' in worksheet '${item.sourceSheet}'. Section 4 traceability would be ambiguous.`);
-    }
     if (sourceRows.has(rowKey)) {
       throw new Error(`Duplicate source row '${item.sourceRow}' in worksheet '${item.sourceSheet}'. Section 4 traceability would be ambiguous.`);
     }
-    testCaseIds.add(idKey);
     sourceRows.add(rowKey);
   }
 }
@@ -94,8 +95,8 @@ function deriveExecutionProfile(
   assertions: PlannedAssertion[],
 ): ExecutionProfile {
   const channelValue = channel?.toLowerCase() ?? "";
-  const hasBrowserWork = actions.some((action) => ["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "replyToEmail", "waitForEmailReply", "checkRecentEmail", "waitFor", "openInstagramDmInZendesk"].includes(action.type))
-    || assertions.some((assertion) => ["visible", "hidden", "text", "url", "enabled", "disabled", "value"].includes(assertion.type));
+  const hasBrowserWork = actions.some((action) => ["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "replyToEmail", "waitForEmailReply", "checkRecentEmail", "waitFor", "openInstagramDmInZendesk", "dynamicWorkflow"].includes(action.type))
+    || assertions.some((assertion) => ["visible", "hidden", "text", "url", "enabled", "disabled", "value", "dynamicCheck"].includes(assertion.type));
   const hasConversationWork = actions.some((action) => action.type === "sendMessage" || action.type === "expectResponse")
     || assertions.some((assertion) => assertion.type === "conversationResponse" || assertion.type === "conversationBehavior");
 
@@ -119,7 +120,16 @@ export async function convertPipelineData(
   onProgress?: (message: string) => void,
   limit?: number,
   plannerOverride?: (input: Parameters<typeof planTestCase>[0]) => Promise<PlannerResult>,
-  options?: { deterministicOnly?: boolean; browserMode?: string; signal?: AbortSignal },
+options?: {
+    deterministicOnly?: boolean;
+    browserMode?: string;
+    signal?: AbortSignal;
+    env?: NodeJS.ProcessEnv;
+    projectContextCases?: readonly DynamicProjectCase[];
+    connectedZendeskSite?: string | null;
+    dynamicAiRequest?: (input: unknown) => Promise<unknown>;
+    caseValidation?: ReadonlyMap<string, { asyncVerification?: unknown; dependencies?: { requires?: readonly { caseKey: string }[] | undefined } }> | undefined;
+  },
 ) {
   const input: PipelineInput = PipelineInputSchema.parse(raw);
   assertUniqueSourceIdentity(input);
@@ -129,6 +139,10 @@ export async function convertPipelineData(
 
   if (eligible.length === 0) throw new Error("No READY_FOR_PLANNING test cases were found in the pipeline JSON.");
   const selectedCases = limit && limit > 0 ? eligible.slice(0, limit) : eligible;
+  const projectContext = buildProjectDynamicContext(
+    options?.projectContextCases ?? input.cases,
+    options?.connectedZendeskSite,
+  );
   const instructions: InstructionCase[] = [];
   const errors: Array<{ testCaseId: string; sourceSheet: string; sourceRow: number; error: string; status: "INVALID" | "CONVERSION_ERROR" }> = [];
   const caseModes: Array<{
@@ -148,12 +162,13 @@ export async function convertPipelineData(
     aiGeneratedAssertions: number;
     stepDispositions: Array<{ sourceStep: string; disposition: string; reason?: string }>;
   }> = [];
-  const aiMode = options?.deterministicOnly ? "disabled" : (process.env.CONVERSION_AI_MODE ?? "assisted").trim().toLowerCase();
+  const env = options?.env ?? process.env;
+  const aiMode = options?.deterministicOnly ? "disabled" : (env.CONVERSION_AI_MODE ?? "assisted").trim().toLowerCase();
   if (!new Set(["assisted", "disabled"]).has(aiMode)) {
     throw new Error(`Invalid CONVERSION_AI_MODE '${aiMode}'. Use 'assisted' or 'disabled'.`);
   }
   const aiEnabled = aiMode === "assisted";
-  const browserMode = (options?.browserMode ?? process.env.CONVERSION_BROWSER_MODE ?? "legacy").trim().toLowerCase();
+  const browserMode = (options?.browserMode ?? env.CONVERSION_BROWSER_MODE ?? "legacy").trim().toLowerCase();
   if (browserMode !== "strict" && browserMode !== "legacy") {
     throw new Error(`Invalid CONVERSION_BROWSER_MODE '${browserMode}'. Use 'strict' or 'legacy'.`);
   }
@@ -169,9 +184,14 @@ export async function convertPipelineData(
   let totalAiGeneratedAssertions = 0;
   let totalStepsRequiringClarification = 0;
 
+  const pair = scorecardPair(selectedCases, options?.caseValidation?.get("REG-S5-004")?.dependencies?.requires);
   for (const [index, sourceCase] of selectedCases.entries()) {
-    const authored = resolveBrowserAuthoring(sourceCase);
-    const testCase = { ...sourceCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput, testData: authored.testData };
+    const topicCreation = customTopicPlan(sourceCase);
+    const ticket = topicTicketPlan(sourceCase, options?.caseValidation?.get(sourceCase.testCaseId)?.asyncVerification);
+    const expanded = topicCreation ?? ticket ?? pair?.get(sourceCase.testCaseId);
+    const inputCase = expanded ? { ...sourceCase, ...expanded } : sourceCase;
+    const authored = resolveBrowserAuthoring(inputCase);
+    const testCase = { ...inputCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput, testData: authored.testData };
     options?.signal?.throwIfAborted();
     onProgress?.(`Converting ${index + 1}/${selectedCases.length}: ${testCase.testCaseId}`);
     // The workflow verifies this metadata against the imported row. The
@@ -188,6 +208,56 @@ export async function convertPipelineData(
     };
 
     if (!testCase.testSteps?.trim() || authored.questions.length) {
+      const dynamicRescued = testCase.testSteps?.trim() && !plannerOverride && !isSocialWorkflow(sourceCase.testSteps) && !isTicketCheck(sourceCase.expectedOutput)
+        ? await compileDynamicWorkflow(sourceCase, projectContext, {
+          aiEnabled, env, ...(options?.signal ? { signal: options.signal } : {}), ...(options?.dynamicAiRequest ? { aiRequest: options.dynamicAiRequest } : {}),
+        }).catch(() => undefined)
+        : undefined;
+      if (dynamicRescued && dynamicRescued.plan.actions.length > 0 && dynamicRescued.plan.clarificationQuestions.length === 0) {
+        const plan = PlannerResultSchema.parse(dynamicRescued.plan);
+        const validation = validatePlan(plan, sourceCase.expectedOutput ?? null, sourceCase.channel ?? null);
+        const detActions = countByMappingSource(plan.actions, "DETERMINISTIC");
+        const aiActs = countByMappingSource(plan.actions, "AI");
+        const detAsserts = countByMappingSource(plan.assertions, "DETERMINISTIC");
+        const aiAsserts = countByMappingSource(plan.assertions, "AI");
+        totalDeterministicActions += detActions;
+        totalAiGeneratedActions += aiActs;
+        totalDeterministicAssertions += detAsserts;
+        totalAiGeneratedAssertions += aiAsserts;
+        const usedAi = dynamicRescued.source !== "deterministic";
+        if (usedAi) totalAiCalls += 1;
+        instructions.push(InstructionCaseSchema.parse({
+          ...base,
+          executionProfile: deriveExecutionProfile(sourceCase.channel ?? null, plan.actions, plan.assertions),
+          status: validation.status,
+          actions: plan.actions,
+          assertions: plan.assertions,
+          verificationRequirements: [],
+          unmappableSteps: [],
+          clarificationQuestions: [],
+          requiredAdapters: validation.requiredAdapters,
+          notes: [...plan.notes, ...validation.issues],
+          defaultAssertionApplied: false,
+        }));
+        caseModes.push({
+          testCaseId: testCase.testCaseId,
+          sourceSheet: testCase.sourceSheet,
+          sourceRow: testCase.sourceRow,
+          planningMode: usedAi ? "AI_ASSISTED" : "DETERMINISTIC",
+          verificationSource: dynamicRescued.source,
+          aiCalls: usedAi ? 1 : 0,
+          deterministicMappedSteps: usedAi ? 0 : 1,
+          unresolvedSteps: 0,
+          aiAssistedSteps: usedAi ? 1 : 0,
+          aiAssistedExpectedOutput: usedAi,
+          deterministicActions: detActions,
+          aiGeneratedActions: aiActs,
+          deterministicAssertions: detAsserts,
+          aiGeneratedAssertions: aiAsserts,
+          stepDispositions: [{ sourceStep: sourceCase.testSteps ?? "", disposition: "MAPPED" }],
+        });
+        continue;
+      }
       instructions.push(InstructionCaseSchema.parse({
         ...base,
         executionProfile: { mode: "browser", conversationTransport: null },
@@ -223,13 +293,79 @@ export async function convertPipelineData(
       continue;
     }
 
-    // Scope the new contract to explicitly browser-only channels. Conversation,
-    // Email and other existing cases retain their legacy routing.
+    // Strict mode covers explicitly browser-only cases and hybrid email/web cases with numbered browser steps.
+    const hasStrictStart = /^\s*1\.\s*(?:send\s+email|navigate\s+to)\b/im.test(testCase.testSteps ?? "");
+    const topicCheck = !!resolveEmailTopicCheck(testCase.expectedOutput, options?.caseValidation?.get(testCase.testCaseId)?.asyncVerification)
+      && /^1\. Send email using Test Data$/i.test(testCase.testSteps.trim());
     const strictBrowser = isSocialWorkflow(testCase.testSteps) || isTicketCheck(testCase.expectedOutput)
-      || (browserMode === "strict" && /^(web|browser)$/i.test(testCase.channel?.trim() ?? ""));
+      || ((browserMode === "strict" || topicCheck || expanded !== undefined) && (
+        /^(web|browser)$/i.test(testCase.channel?.trim() ?? "")
+        || (/^email$/i.test(testCase.channel?.trim() ?? "") && hasStrictStart)
+      ));
     const deterministic = strictBrowser
-      ? mapStrictBrowserCase(testCase)
+      ? mapStrictBrowserCase(testCase, topicCheck)
       : mapTestCaseDeterministically(testCase);
+    const hasDeterministicIssues = deterministic.clarificationQuestions.length > 0
+      || deterministic.unresolvedSteps.length > 0
+      || (Boolean(testCase.expectedOutput?.trim()) && deterministic.expectedOutputRequiresAi)
+      || deterministic.actions.length === 0;
+    const dynamicCompiled = hasDeterministicIssues
+      && !plannerOverride
+      && !isSocialWorkflow(testCase.testSteps)
+      && !isTicketCheck(testCase.expectedOutput)
+      && !(strictBrowser && !aiEnabled && !/\b(?:facebook|messenger|instagram|social|omnichannel|csat|sla|fcr|escalation|zendesk|ticket|skills?|left\s+panel|group|brand|priority|requester|macro|views?|assignee|tags?|schedule|trigger|events?)\b/i.test(
+        [sourceCase.channel, sourceCase.testScenario, sourceCase.preCondition, sourceCase.testSteps, sourceCase.expectedOutput].join(" "),
+      ))
+      ? await compileDynamicWorkflow(sourceCase, projectContext, {
+        aiEnabled, env, ...(options?.signal ? { signal: options.signal } : {}), ...(options?.dynamicAiRequest ? { aiRequest: options.dynamicAiRequest } : {}),
+      }).catch(() => undefined)
+      : undefined;
+
+    if (dynamicCompiled && (dynamicCompiled.plan.actions.length > 0 || dynamicCompiled.missingQuestions.length > 0)) {
+      const plan = PlannerResultSchema.parse(dynamicCompiled.plan);
+      const validation = validatePlan(plan, sourceCase.expectedOutput ?? null, sourceCase.channel ?? null);
+      const detActions = countByMappingSource(plan.actions, "DETERMINISTIC");
+      const aiActs = countByMappingSource(plan.actions, "AI");
+      const detAsserts = countByMappingSource(plan.assertions, "DETERMINISTIC");
+      const aiAsserts = countByMappingSource(plan.assertions, "AI");
+      totalDeterministicActions += detActions;
+      totalAiGeneratedActions += aiActs;
+      totalDeterministicAssertions += detAsserts;
+      totalAiGeneratedAssertions += aiAsserts;
+      const usedAi = dynamicCompiled.source !== "deterministic";
+      if (usedAi) totalAiCalls += 1;
+      instructions.push(InstructionCaseSchema.parse({
+        ...base,
+        executionProfile: deriveExecutionProfile(sourceCase.channel ?? null, plan.actions, plan.assertions),
+        status: validation.status,
+        actions: plan.actions,
+        assertions: plan.assertions,
+        verificationRequirements: [],
+        unmappableSteps: [],
+        clarificationQuestions: plan.clarificationQuestions,
+        requiredAdapters: validation.requiredAdapters,
+        notes: [...plan.notes, ...validation.issues],
+        defaultAssertionApplied: false,
+      }));
+      caseModes.push({
+        testCaseId: testCase.testCaseId,
+        sourceSheet: testCase.sourceSheet,
+        sourceRow: testCase.sourceRow,
+        planningMode: usedAi ? "AI_ASSISTED" : (validation.status === "READY" ? "DETERMINISTIC" : "DETERMINISTIC_REVIEW"),
+        verificationSource: dynamicCompiled.source,
+        aiCalls: usedAi ? 1 : 0,
+        deterministicMappedSteps: usedAi ? 0 : deterministic.stepCount,
+        unresolvedSteps: 0,
+        aiAssistedSteps: usedAi ? deterministic.stepCount : 0,
+        aiAssistedExpectedOutput: usedAi,
+        deterministicActions: detActions,
+        aiGeneratedActions: aiActs,
+        deterministicAssertions: detAsserts,
+        aiGeneratedAssertions: aiAsserts,
+        stepDispositions: [{ sourceStep: sourceCase.testSteps ?? "", disposition: validation.status === "READY" ? "MAPPED" : "NEEDS_CLARIFICATION" }],
+      });
+      continue;
+    }
     totalDeterministicMappedSteps += deterministic.mappedSteps.length;
     totalUnresolvedSteps += deterministic.unresolvedSteps.length;
     totalDeterministicActions += deterministic.actions.length;
@@ -250,7 +386,11 @@ export async function convertPipelineData(
         verificationRequirements: [],
         unmappableSteps: deterministic.unmappableSteps,
         clarificationQuestions: deterministic.clarificationQuestions,
-        notes: deterministic.notes,
+        notes: topicCreation ? [...deterministic.notes, "Create under Account > Account activation and verify the new topic after reload."]
+          : ticket ? [...deterministic.notes, "Submit a public sandbox ticket for the topic verified by REG-S5-007 and check its assigned topic by ticket ID."]
+          : expanded ? [...deterministic.notes, sourceCase.testCaseId === "REG-S5-003"
+          ? "Create and verify a run-specific tier, sub-tier and root cause for the paired scorecard check."
+          : "Verify the root cause after Apply in VOICE - Greetings, then discard the unpublished scorecard edits."] : deterministic.notes,
       };
       // The strict parser already emits the execution schema. Do not run AI
       // normalization heuristics over its output or silently rewrite it.
@@ -361,7 +501,8 @@ export async function convertPipelineData(
         }, testCase.channel ?? null, "PRESERVE");
       }
 
-      const validation = validatePlan(plan, testCase.expectedOutput ?? null, testCase.channel ?? null);
+      const validation = validatePlan(plan, testCase.expectedOutput ?? null, testCase.channel ?? null,
+        topicCheck && plan.actions.length === 1 && plan.actions[0]?.type === "sendEmail");
       const deterministicActionCount = countByMappingSource(plan.actions, "DETERMINISTIC");
       const aiActionCount = countByMappingSource(plan.actions, "AI");
       const deterministicAssertionCount = countByMappingSource(plan.assertions, "DETERMINISTIC");

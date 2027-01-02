@@ -1,3 +1,6 @@
+import { dependencyScope } from "../../../../apps/worker/src/execution/dependency-run.ts";
+import { createAsyncAdapterRegistry } from "../../../../apps/worker/src/execution/async-verification-runner.ts";
+import { createZendeskAsyncAdapters } from "../../../../apps/worker/src/execution/zendesk-async-adapter.ts";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
@@ -17,10 +20,13 @@ import { materializeBrowserAccountSessions } from "@/modules/workbooks/services/
 import {
   clearZendeskAccountSessionIfMatching,
   getZendeskAccountSessionStatus,
+  materializeZendeskIdentityStorageStates,
   materializeZendeskStorageStateWithMeta,
   refreshZendeskStorageStateFromFile,
+  transferAgentSessionKey,
   validateZendeskAccountSession,
 } from "@/modules/workbooks/services/zendesk-account-session";
+import type { DynamicProjectCase } from "../../../../apps/worker/src/conversion/utils/project-context.js";
 import { getUserEmailConnection } from "@/modules/workbooks/services/email-connection-store";
 import {
   registerAutomationInteraction,
@@ -199,6 +205,7 @@ export async function executeQaRunDirectly(input: {
   allowedOrigins?: string | null;
   zendeskOAuthKey?: string | null;
   zendeskSubdomain?: string | null;
+  projectContextCases?: readonly DynamicProjectCase[] | undefined;
 }): Promise<DirectQaRunResult | null> {
   const admin = createSupabaseAdminClient();
   const leaseToken = randomUUID();
@@ -310,9 +317,39 @@ export async function executeQaRunDirectly(input: {
     const credentials = environment
       ? readEnvironmentCredentials(jobRow.environment_credentials, getSupabaseServerConfig().secretKey, input.projectId, environment)
       : {};
-    const { items: hydratedSelection, secretValues } = environment
+    const { items: rawHydratedSelection, secretValues } = environment
       ? { items: applyEnvironmentToSelection(selection, environment, credentials.login?.originalUsername), secretValues: [] }
       : await hydrateCaseContentsWithVault(input.projectId, selection.map(item => ({ ...item, content: applySocialSetup(item.content) })));
+
+    const accountStatus = await getZendeskAccountSessionStatus(input.userId);
+    const resolvedZendeskSubdomain =
+      input.zendeskSubdomain?.trim()
+      || (accountStatus.signedIn ? accountStatus.subdomain : "");
+    const connectedZendeskOrigin = resolvedZendeskSubdomain
+      ? `https://${resolvedZendeskSubdomain.toLowerCase()}.zendesk.com`
+      : null;
+
+    // Auto-supply the connected Zendesk account to any case needing Zendesk URL so QA never has to re-enter it.
+    const hydratedSelection = !environment && connectedZendeskOrigin
+      ? rawHydratedSelection.map(item => {
+        if (item.content.skipReason?.trim()) return item;
+        if (/^\s*zendesk\s+(?:url|subdomain|search)\s*:/im.test(item.content.testData)) return item;
+        const authored = resolveBrowserAuthoring({
+          channel: item.content.channel,
+          testData: item.content.testData,
+          testSteps: item.content.steps,
+          expectedOutput: item.content.expected,
+        });
+        if (!authored.questions.some(q => q.field === "Zendesk URL")) return item;
+        return {
+          ...item,
+          content: {
+            ...item.content,
+            testData: [item.content.testData.trim(), `Zendesk URL: ${connectedZendeskOrigin}`].filter(Boolean).join("\n"),
+          },
+        };
+      })
+      : rawHydratedSelection;
 
     const sourceWorkbookPath = path.join(tempDir, "qa-cases.xlsx");
     await writeQaWorkbook(sourceWorkbookPath, hydratedSelection);
@@ -360,20 +397,83 @@ export async function executeQaRunDirectly(input: {
         );
       }
     }
+    if (!environment && authReq?.requiresZendeskTransferAgent) {
+      const transferValidation = await validateZendeskAccountSession(transferAgentSessionKey(input.userId), {
+        expectedSubdomain: expectedZendeskSubdomain,
+      });
+      if (transferValidation.outcome === "expired" || transferValidation.outcome === "invalid" || transferValidation.outcome === "disconnected") {
+        throw new Error(
+          transferValidation.reason
+          ?? "Your Agent B (Transfer Only) Zendesk session is no longer valid. Reconnect Agent B in Connections before running 2-agent routing tests.",
+        );
+      }
+    }
 
     const materializedZendesk = !environment
       ? await materializeZendeskStorageStateWithMeta(input.userId, tempDir)
       : null;
+    const requestedIdentityAliases = new Set<string>();
+    if (!environment) {
+      for (const item of hydratedSelection) {
+        if (item.content.identity?.primary) requestedIdentityAliases.add(item.content.identity.primary);
+        if (item.content.identity?.observer) requestedIdentityAliases.add(item.content.identity.observer);
+      }
+    }
+    const materializedIdentities = !environment && requestedIdentityAliases.size > 0
+      ? await materializeZendeskIdentityStorageStates(input.userId, tempDir, requestedIdentityAliases)
+      : {};
+    const identityStorageStatesPayload = Object.keys(materializedIdentities).length > 0
+      ? JSON.stringify(
+          Object.fromEntries(
+            Object.entries(materializedIdentities).map(([alias, meta]) => [
+              alias,
+              {
+                alias,
+                storageStatePath: meta.statePath,
+                domain: `${meta.subdomain}.zendesk.com`,
+                userId: input.userId,
+                projectId: input.projectId,
+                environmentId: null,
+              },
+            ]),
+          ),
+        )
+      : null;
     const zendeskStorageStatePath = materializedZendesk?.statePath ?? null;
+    const materializedTransferZendesk = !environment
+      ? await materializeZendeskStorageStateWithMeta(transferAgentSessionKey(input.userId), path.join(tempDir, "transfer"))
+      : null;
+    const transferStorageStatePath = materializedTransferZendesk?.statePath ?? null;
     const browserAccountEnv = await materializeBrowserAccountSessions(input.userId, tempDir);
-    const accountStatus = await getZendeskAccountSessionStatus(input.userId);
     const emailConnection = getUserEmailConnection(input.userId);
     if (emailConnection?.config.password) {
       secretValues.push(emailConnection.config.password);
     }
-    const resolvedZendeskSubdomain =
-      input.zendeskSubdomain?.trim()
-      || (accountStatus.signedIn ? accountStatus.subdomain : "");
+
+    if (!IS_VERCEL && !environment) {
+      if (resolvedZendeskSubdomain) {
+        envOrigins.add(`https://${resolvedZendeskSubdomain.toLowerCase()}.zendesk.com`);
+      }
+      if (input.projectContextCases?.length) {
+        const urlPattern = /https?:\/\/[^\s"'<>`)\]},;]+/gi;
+        for (const ctxCase of input.projectContextCases) {
+          for (const text of [ctxCase.testData, ctxCase.testSteps, ctxCase.expectedOutput]) {
+            if (!text || !text.includes("http")) continue;
+            for (const rawUrl of text.match(urlPattern) ?? []) {
+              const cleaned = rawUrl.replace(/[.,;:]+$/, "");
+              try {
+                const parsed = new URL(cleaned);
+                if (["http:", "https:"].includes(parsed.protocol) && parsed.hostname && !parsed.username && !parsed.password) {
+                  envOrigins.add(parsed.origin);
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+      }
+    }
 
     const baseRuntimeEnv: NodeJS.ProcessEnv = {
       ...workerEnvDefaults,
@@ -388,6 +488,8 @@ export async function executeQaRunDirectly(input: {
       ...(input.zendeskOAuthKey ? { QA_ZENDESK_OAUTH_TOKEN: input.zendeskOAuthKey } : {}),
       ...(resolvedZendeskSubdomain ? { QA_ZENDESK_SUBDOMAIN: resolvedZendeskSubdomain } : {}),
       ...(zendeskStorageStatePath ? { QA_STORAGE_STATE: zendeskStorageStatePath } : {}),
+      ...(transferStorageStatePath ? { QA_ZENDESK_TRANSFER_STORAGE_STATE: transferStorageStatePath } : {}),
+      ...(identityStorageStatesPayload ? { QA_IDENTITY_STORAGE_STATES: identityStorageStatesPayload } : {}),
       ...(emailConnection
         ? {
             QA_EMAIL_USER: emailConnection.config.email,
@@ -527,6 +629,17 @@ export async function executeQaRunDirectly(input: {
       }
       const semantic = createSemanticEvaluator(runtimeEnv, thresholds);
       const intentAlignmentEvaluator = createIntentAlignmentEvaluator({ env: runtimeEnv });
+      const asyncAdapters = createAsyncAdapterRegistry(
+        resolvedZendeskSubdomain && (input.zendeskOAuthKey || zendeskStorageStatePath)
+          ? createZendeskAsyncAdapters({
+              subdomain: resolvedZendeskSubdomain,
+              projectId: input.projectId,
+              environmentId: environment?.id ?? null,
+              oauthToken: input.zendeskOAuthKey ?? null,
+              storageStatePath: zendeskStorageStatePath,
+            })
+          : [],
+      );
       stage = "execute the selected test cases";
       output = await runWorkflow({
         original: sourceWorkbookPath,
@@ -535,7 +648,11 @@ export async function executeQaRunDirectly(input: {
         progress: console.log,
         env: runtimeEnv,
         signal: cancellation.signal,
+        ...(input.projectContextCases ? { projectContextCases: input.projectContextCases } : {}),
+        ...(resolvedZendeskSubdomain ? { connectedZendeskSite: resolvedZendeskSubdomain } : {}),
         validation: {
+          dependencyScope: dependencyScope(input.projectId, environment?.id ?? null, input.runId, selection),
+          asyncAdapters,
           caseValidation: new Map(hydratedSelection.map((item) => [item.key, item.content])),
           ...(runtimeCaseSnapshots.size > 0 ? { caseSnapshots: runtimeCaseSnapshots } : {}),
           ...(projectPolicy ? { projectPolicy } : {}),
@@ -567,7 +684,8 @@ export async function executeQaRunDirectly(input: {
         row.attempts.some(
           (attempt) =>
             attempt.runtime?.authFailure === true
-            && attempt.runtime?.authProvider === "zendesk_account",
+            && attempt.runtime?.authProvider === "zendesk_account"
+            && (!attempt.runtime?.authIdentity || attempt.runtime.authIdentity === "default"),
         ),
       );
       if (zendeskAuthFailed) {
@@ -581,6 +699,28 @@ export async function executeQaRunDirectly(input: {
           materializedZendesk.statePath,
           materializedZendesk.subdomain,
           materializedZendesk.sessionRevision,
+        ).catch(() => undefined);
+      }
+    }
+    for (const [alias, meta] of Object.entries(materializedIdentities)) {
+      if (alias === "default") continue;
+      const aliasAuthFailed = rawResults.cases.some((row) =>
+        row.attempts.some(
+          (attempt) =>
+            attempt.runtime?.authFailure === true
+            && attempt.runtime?.authProvider === "zendesk_account"
+            && attempt.runtime?.authIdentity === alias,
+        ),
+      );
+      if (aliasAuthFailed) {
+        await clearZendeskAccountSessionIfMatching(input.userId, meta.sessionRevision, alias).catch(() => undefined);
+      } else if (rawResults.cases.some((row) => qaOutcome(row) === "PASS")) {
+        await refreshZendeskStorageStateFromFile(
+          input.userId,
+          meta.statePath,
+          meta.subdomain,
+          meta.sessionRevision,
+          alias,
         ).catch(() => undefined);
       }
     }

@@ -1,4 +1,9 @@
 import { socialSetupSchema } from "../../../../apps/worker/src/qa/social-setup.js";
+import { parseDependencies } from "../../../../apps/worker/src/qa/dependencies.ts";
+import { parseIdentityConfig } from "../../../../apps/worker/src/qa/identities.ts";
+import { parseMutationConfig } from "../../../../apps/worker/src/qa/mutations.ts";
+import { parseAsyncVerificationConfig } from "../../../../apps/worker/src/qa/async-verification.ts";
+import { parseSemanticEvaluationConfig } from "../../../../apps/worker/src/qa/browser-semantic-schema.ts";
 import {
   apiValidationFieldKeys,
   apiValidationFieldLabels,
@@ -1225,6 +1230,11 @@ export function parseCaseContent(value: unknown): QaCaseContent {
   }
   return {
     title, precondition, testData, steps, expected, method: value.method, assertionMethods: overrides, draft, loginGroup, skipReason,
+    ...(value.dependencies !== undefined ? { dependencies: parseDependencies(value.dependencies) } : {}),
+    ...(value.identity !== undefined ? { identity: parseIdentityConfig(value.identity) } : {}),
+    ...(value.mutation !== undefined ? { mutation: parseMutationConfig(value.mutation) } : {}),
+    ...(value.asyncVerification !== undefined ? { asyncVerification: parseAsyncVerificationConfig(value.asyncVerification) } : {}),
+    ...(value.semanticEvaluation !== undefined ? { semanticEvaluation: parseSemanticEvaluationConfig(value.semanticEvaluation) } : {}),
     ...(apiValidation ? { apiValidation } : {}),
     ...(socialSetup ? { socialSetup } : {}),
     ...(conversation ? { conversation } : {}),

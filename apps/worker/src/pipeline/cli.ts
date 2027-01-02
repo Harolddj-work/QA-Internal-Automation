@@ -1,7 +1,7 @@
 import "dotenv/config";
 import path from "node:path";
 import fs from "node:fs/promises";
-import { processWorkbook } from "./processWorkbook.js";
+import { processWorkbook } from "./processWorkbook.ts";
 
 async function main(): Promise<void> {
   const inputPath = process.argv[2];
