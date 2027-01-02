@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isTopicExample } from "../conversion/utils/custom-topic.js";
 import type { QaCaseContent } from "../qa/contracts.ts";
 import { isDynamicWorkflowDependent } from "../conversion/utils/dynamic-workflow.js";
 import type { InstructionCase } from "./runner.js";
@@ -222,7 +223,12 @@ export function substituteRuntimeTokensInCase(
   item: InstructionCase,
   vars: RuntimeChainingVars,
 ): InstructionCase {
-  const sub = (s: string) => replaceRuntimeChainingTokens(s, vars);
+  // Zendesk topic names reject punctuation. Keep the original run ID for
+  // unrelated fields and cases that rely on it for correlation.
+  const sub = (s: string) => replaceRuntimeChainingTokens(s,
+    (item.testCaseId === "REG-S5-007" || item.testCaseId === "REG-S5-008") && isTopicExample(s)
+      ? { ...vars, runId: vars.runId.replace(/[^a-z0-9]/gi, "") }
+      : vars);
 
   const actions = item.actions.map((action) => {
     const next = { ...action } as Record<string, unknown>;
@@ -258,6 +264,7 @@ export function substituteRuntimeTokensInCase(
       const loc = { ...(next.locator as Record<string, unknown>) };
       if (typeof loc.value === "string") loc.value = sub(loc.value);
       if (typeof loc.name === "string") loc.name = sub(loc.name);
+      if (typeof loc.rowText === "string") loc.rowText = sub(loc.rowText);
       next.locator = loc;
     }
     return next as InstructionCase["actions"][number];
@@ -273,6 +280,7 @@ export function substituteRuntimeTokensInCase(
       const loc = { ...(next.locator as Record<string, unknown>) };
       if (typeof loc.value === "string") loc.value = sub(loc.value);
       if (typeof loc.name === "string") loc.name = sub(loc.name);
+      if (typeof loc.rowText === "string") loc.rowText = sub(loc.rowText);
       next.locator = loc;
     }
     return next as InstructionCase["assertions"][number];

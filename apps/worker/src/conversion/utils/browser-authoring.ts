@@ -27,6 +27,7 @@ const needsNavigation = /^(?:open|go to|navigate to|visit|access) (?:the )?(.+)$
 const existingTicket = /^open (?:(?:the )?same ticket|(?:the )?ticket from the previous test|(?:the )?escalated ticket|any ticket|a ticket that has a few messages)$/i;
 const zendeskPage = /^go to (.+?)\s+\((https?:\/\/[^\s)]+)\)$/i;
 const sendEmail = /^(?:the customer\s+|customer\s+)?sends?\s+(?:a|an|the|new)\s+(?:[^.]{0,45}\s+)?email\b/i;
+const strictSmtpSend = /^send\s+email(?:\s+(?:using|from|with)\s+test\s+data|\s+to\s+")/i;
 const emailAddress = /\b[\w.+-]+@[\w.-]+\.\w{2,}\b/;
 const browserChannel = /^(?:web(?: form| browser| ui)?|browser(?: ui)?|ui)$/i;
 const stripNumber = (line: string) => line.replace(/^\s*\d+[.)]\s+/, "").trim();
@@ -225,7 +226,10 @@ function savedSessionSteps(source: BrowserAuthoringSource) {
   return { platform, source: { ...source, channel, testSteps: remaining.map((step, i) => (i + 1) + ". " + step).join("\n") } };
 }
 
-export function resolveBrowserAuthoring(source: BrowserAuthoringSource) {
+export function resolveBrowserAuthoring(
+  source: BrowserAuthoringSource,
+  options?: { hasSmtpConnection?: boolean | undefined },
+) {
   const ticket = resolveZendeskTicketCheck(source, fields(source.testData));
   if (ticket) return ticket;
   const login = savedSessionSteps(source);
@@ -351,13 +355,19 @@ function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: S
   const first = steps[0] ?? "";
   const firstDestination = first.replace(/[.]$/, "").match(needsNavigation)?.[1];
   const suppliedUrl = values.get("url");
-  const startsWithEmail = sendEmail.test(first);
-  const emailStep = steps.find(step => sendEmail.test(step));
-  if (startsWithEmail && !isBrowserAuthoringUrl(suppliedUrl ?? "") && !/^\{\{BASE_URL\}\}(?:\/|$)/.test(suppliedUrl ?? "")) {
+  const isExplicitSmtp = steps.some(step => strictSmtpSend.test(step));
+  const startsWithEmail = sendEmail.test(first) && !strictSmtpSend.test(first);
+  const emailStep = isExplicitSmtp ? undefined : steps.find(step => sendEmail.test(step));
+  if (
+    startsWithEmail
+    && !options?.hasSmtpConnection
+    && !isBrowserAuthoringUrl(suppliedUrl ?? "")
+    && !/^\{\{BASE_URL\}\}(?:\/|$)/.test(suppliedUrl ?? "")
+  ) {
     questions.push({ field: "URL", prompt: "What webmail URL should the test sender open?" });
   }
   if (emailStep) {
-    if (!values.get("recipient") && !emailAddress.test(emailStep)) {
+    if (!values.get("recipient") && !values.get("to") && !values.get("emailto") && !emailAddress.test(emailStep)) {
       questions.push({ field: "Recipient", prompt: "What test email address should receive this message?" });
     }
     if (!values.get("emailsubject") && !values.get("subject")) {

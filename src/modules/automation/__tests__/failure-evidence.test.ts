@@ -493,7 +493,7 @@ test("Excel export adds separate Failure Evidence worksheet while preserving col
   assert.equal(parsed.getWorksheet("Test Cases")?.getRow(1).getCell(14).value, "Failure Category");
   assert.equal(parsed.getWorksheet("Test Cases")?.getRow(3).getCell(14).value, "Product");
   assert.equal(parsed.getWorksheet("Test Cases")?.getRow(4).getCell(14).value, "Unclassified");
-  assert.ok(parsed.getWorksheet("Failure Classification Summary"));
+  assert.ok(parsed.getWorksheet("Failure Classification"));
 
   // Separate Failure Evidence worksheet populated accurately
   const evSheet = parsed.getWorksheet("Failure Evidence");

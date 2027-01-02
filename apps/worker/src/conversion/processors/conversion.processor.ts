@@ -1,8 +1,12 @@
+import { assertUniqueCaseIds } from "../../pipeline/workbook-integrity.ts";
 import { PipelineInputSchema, InstructionCaseSchema } from "../schemas/instruction.schema.js";
 import { normalizePlannerOutput, planTestCase, planTestCaseWithMeta, PlannerOutputError } from "../ai/planner.ts";
-import { validatePlan } from "../validators/instruction.validator.js";
+import { validatePlan } from "../validators/instruction.validator.ts";
+import { resolveEmailTopicCheck } from "../../qa/async-verification.ts";
 import { toPlannerInput } from "../utils/test-case.mapper.js";
 import { mapStrictBrowserCase } from "../utils/strict-browser.registry.js";
+import { scorecardPair } from "../utils/scorecard-pair.ts";
+import { customTopicPlan, topicTicketPlan } from "../utils/custom-topic.ts";
 import { resolveBrowserAuthoring } from "../utils/browser-authoring.js";
 import { isTicketCheck } from "../utils/zendesk-ticket-check.js";
 import { isSocialWorkflow } from "../utils/social-ticket.js";
@@ -50,19 +54,14 @@ function isLocatorContextStepCovered(step: string, actions: Array<Record<string,
 }
 
 function assertUniqueSourceIdentity(input: PipelineInput): void {
-  const testCaseIds = new Set<string>();
+  assertUniqueCaseIds(input.cases);
   const sourceRows = new Set<string>();
   for (const item of input.cases) {
     const sheet = item.sourceSheet.trim().toLocaleLowerCase();
-    const idKey = `${sheet}::${item.testCaseId.trim().toLocaleLowerCase()}`;
     const rowKey = `${sheet}::${item.sourceRow}`;
-    if (testCaseIds.has(idKey)) {
-      throw new Error(`Duplicate testCaseId '${item.testCaseId}' in worksheet '${item.sourceSheet}'. Section 4 traceability would be ambiguous.`);
-    }
     if (sourceRows.has(rowKey)) {
       throw new Error(`Duplicate source row '${item.sourceRow}' in worksheet '${item.sourceSheet}'. Section 4 traceability would be ambiguous.`);
     }
-    testCaseIds.add(idKey);
     sourceRows.add(rowKey);
   }
 }
@@ -121,7 +120,7 @@ export async function convertPipelineData(
   onProgress?: (message: string) => void,
   limit?: number,
   plannerOverride?: (input: Parameters<typeof planTestCase>[0]) => Promise<PlannerResult>,
-  options?: {
+options?: {
     deterministicOnly?: boolean;
     browserMode?: string;
     signal?: AbortSignal;
@@ -129,6 +128,7 @@ export async function convertPipelineData(
     projectContextCases?: readonly DynamicProjectCase[];
     connectedZendeskSite?: string | null;
     dynamicAiRequest?: (input: unknown) => Promise<unknown>;
+    caseValidation?: ReadonlyMap<string, { asyncVerification?: unknown; dependencies?: { requires?: readonly { caseKey: string }[] | undefined } }> | undefined;
   },
 ) {
   const input: PipelineInput = PipelineInputSchema.parse(raw);
@@ -184,9 +184,14 @@ export async function convertPipelineData(
   let totalAiGeneratedAssertions = 0;
   let totalStepsRequiringClarification = 0;
 
+  const pair = scorecardPair(selectedCases, options?.caseValidation?.get("REG-S5-004")?.dependencies?.requires);
   for (const [index, sourceCase] of selectedCases.entries()) {
-    const authored = resolveBrowserAuthoring(sourceCase);
-    const testCase = { ...sourceCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput, testData: authored.testData };
+    const topicCreation = customTopicPlan(sourceCase);
+    const ticket = topicTicketPlan(sourceCase, options?.caseValidation?.get(sourceCase.testCaseId)?.asyncVerification);
+    const expanded = topicCreation ?? ticket ?? pair?.get(sourceCase.testCaseId);
+    const inputCase = expanded ? { ...sourceCase, ...expanded } : sourceCase;
+    const authored = resolveBrowserAuthoring(inputCase);
+    const testCase = { ...inputCase, channel: authored.executionChannel, testSteps: authored.testSteps, expectedOutput: authored.expectedOutput, testData: authored.testData };
     options?.signal?.throwIfAborted();
     onProgress?.(`Converting ${index + 1}/${selectedCases.length}: ${testCase.testCaseId}`);
     // The workflow verifies this metadata against the imported row. The
@@ -288,12 +293,17 @@ export async function convertPipelineData(
       continue;
     }
 
-    // Scope the new contract to explicitly browser-only channels. Conversation,
-    // Email and other existing cases retain their legacy routing.
+    // Strict mode covers explicitly browser-only cases and hybrid email/web cases with numbered browser steps.
+    const hasStrictStart = /^\s*1\.\s*(?:send\s+email|navigate\s+to)\b/im.test(testCase.testSteps ?? "");
+    const topicCheck = !!resolveEmailTopicCheck(testCase.expectedOutput, options?.caseValidation?.get(testCase.testCaseId)?.asyncVerification)
+      && /^1\. Send email using Test Data$/i.test(testCase.testSteps.trim());
     const strictBrowser = isSocialWorkflow(testCase.testSteps) || isTicketCheck(testCase.expectedOutput)
-      || (browserMode === "strict" && /^(web|browser)$/i.test(testCase.channel?.trim() ?? ""));
+      || ((browserMode === "strict" || topicCheck || expanded !== undefined) && (
+        /^(web|browser)$/i.test(testCase.channel?.trim() ?? "")
+        || (/^email$/i.test(testCase.channel?.trim() ?? "") && hasStrictStart)
+      ));
     const deterministic = strictBrowser
-      ? mapStrictBrowserCase(testCase)
+      ? mapStrictBrowserCase(testCase, topicCheck)
       : mapTestCaseDeterministically(testCase);
     const hasDeterministicIssues = deterministic.clarificationQuestions.length > 0
       || deterministic.unresolvedSteps.length > 0
@@ -376,7 +386,11 @@ export async function convertPipelineData(
         verificationRequirements: [],
         unmappableSteps: deterministic.unmappableSteps,
         clarificationQuestions: deterministic.clarificationQuestions,
-        notes: deterministic.notes,
+        notes: topicCreation ? [...deterministic.notes, "Create under Account > Account activation and verify the new topic after reload."]
+          : ticket ? [...deterministic.notes, "Submit a public sandbox ticket for the topic verified by REG-S5-007 and check its assigned topic by ticket ID."]
+          : expanded ? [...deterministic.notes, sourceCase.testCaseId === "REG-S5-003"
+          ? "Create and verify a run-specific tier, sub-tier and root cause for the paired scorecard check."
+          : "Verify the root cause after Apply in VOICE - Greetings, then discard the unpublished scorecard edits."] : deterministic.notes,
       };
       // The strict parser already emits the execution schema. Do not run AI
       // normalization heuristics over its output or silently rewrite it.
@@ -487,7 +501,8 @@ export async function convertPipelineData(
         }, testCase.channel ?? null, "PRESERVE");
       }
 
-      const validation = validatePlan(plan, testCase.expectedOutput ?? null, testCase.channel ?? null);
+      const validation = validatePlan(plan, testCase.expectedOutput ?? null, testCase.channel ?? null,
+        topicCheck && plan.actions.length === 1 && plan.actions[0]?.type === "sendEmail");
       const deterministicActionCount = countByMappingSource(plan.actions, "DETERMINISTIC");
       const aiActionCount = countByMappingSource(plan.actions, "AI");
       const deterministicAssertionCount = countByMappingSource(plan.assertions, "DETERMINISTIC");

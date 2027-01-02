@@ -172,6 +172,7 @@ export function validateImportFileStructure(params: {
  * Mutates a cloned list cleanly and returns row issues + aggregate summary counts.
  */
 export function validateImportedRecords(params: {
+  sheetName?: string;
   records: readonly ImportedTestCase[];
   mapping: ColumnMapping;
   fileIssues: readonly ImportValidationIssue[];
@@ -272,12 +273,12 @@ export function validateImportedRecords(params: {
         issuesForRecord.push({
           id: `${record.id}-duplicate-id`,
           scope: "row",
-          severity: "warning",
+          severity: "error",
           code: "DUPLICATE_TEST_CASE_ID",
           rowNumber: record.sourceRowNumber,
           recordId: record.id,
           field: "testCaseId",
-          message: `Row ${record.sourceRowNumber}: Duplicate Test Case ID "${record.testCaseId}" (also found on row${matchingRows.length > 2 ? "s" : ""} ${matchingRows.filter((r) => r !== record.sourceRowNumber).join(", ")}).`,
+          message: `Row ${record.sourceRowNumber} in "${params.sheetName ?? "worksheet"}": Duplicate Test Case ID "${record.testCaseId}" (also found on row${matchingRows.length > 2 ? "s" : ""} ${matchingRows.filter((r) => r !== record.sourceRowNumber).join(", ")}).`,
           remediation:
             "Ensure each test case has a unique identifier; both records remain preserved for review.",
         });

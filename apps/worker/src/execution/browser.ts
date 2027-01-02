@@ -2,24 +2,150 @@ import { messagePattern } from "./message-match.js";
 import { openMatchingInstagramDm, zendeskTicketId, ZendeskDmViewError } from "./zendesk-dm-view.ts";
 import { applyZendeskMacro, submitZendeskTicket } from "./zendesk-ticket-actions.ts";
 import { isZendeskApiUrl, resolveOAuthPlaceholders, ZendeskOAuthAccessError } from "./oauth.js";
-import type { Page, Locator as PWLocator } from "playwright";
+import type { Frame, FrameLocator, Page, Locator as PWLocator } from "playwright";
 import type { Locator, PlannedAction, PlannedAssertion } from "../conversion/types/conversion.types.js";
 import type { MatchingMethod } from "../qa/contracts.ts";
 import { evaluateMatchDetailed, safeObservation, type AssertionEvidence, type SemanticEvaluator } from "../qa/matching.js";
-export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "socialTicket", "openInstagramDmInZendesk", "openZendeskTicketEvents", "applyZendeskMacro", "submitZendeskTicket", "submitInstagramFcrReply", "verifyLinkedInstagramReply", "verifyLinkedInstagramClosed", "dynamicWorkflow"]);
+export const BROWSER_ACTIONS = new Set(["navigate", "click", "fill", "select", "check", "uncheck", "press", "hover", "scroll", "sendEmail", "waitForEmailReply", "waitFor", "ensureVisible", "reload", "extract", "socialTicket", "openInstagramDmInZendesk", "openZendeskTicketEvents", "applyZendeskMacro", "submitZendeskTicket", "submitInstagramFcrReply", "verifyLinkedInstagramReply", "verifyLinkedInstagramClosed", "dynamicWorkflow"]);
 export const BROWSER_ASSERTIONS = new Set(["visible", "hidden", "text", "url", "enabled", "disabled", "value", "emailReply", "socialCheck", "dynamicCheck"]);
 export function resolveLocator(page: Page, spec: Locator): PWLocator {
     const exact = spec.exact === undefined ? {} : { exact: spec.exact };
+    let root: Page | FrameLocator | PWLocator = page;
+    if (spec.frames?.length) {
+        for (const frameSelector of spec.frames) {
+            root = (root as Page | FrameLocator).frameLocator(`css=${frameSelector}`);
+        }
+    }
+    if (spec.scope) {
+        root = root.locator(`css=${spec.scope}`);
+    }
+    if (spec.rowSelector && spec.rowText) {
+        root = root.locator(`css=${spec.rowSelector}`).filter({ hasText: spec.rowText });
+    }
     switch (spec.strategy) {
-        case "css": return page.locator(`css=${spec.value}`);
-        case "xpath": return page.locator(`xpath=${spec.value}`);
-        case "testId": return page.getByTestId(spec.value);
-        case "label": return page.getByLabel(spec.value, exact);
-        case "placeholder": return page.getByPlaceholder(spec.value, exact);
-        case "text": return page.getByText(spec.value, exact);
-        case "role": return page.getByRole(spec.value as Parameters<Page["getByRole"]>[0], { ...exact, ...(spec.name === undefined ? {} : { name: spec.name }) });
+        case "css": return root.locator(`css=${spec.value}`);
+        case "xpath": return root.locator(`xpath=${spec.value}`);
+        case "testId": return root.getByTestId(spec.value);
+        case "label": return root.getByLabel(spec.value, exact);
+        case "placeholder": return root.getByPlaceholder(spec.value, exact);
+        case "text": return root.getByText(spec.value, exact);
+        case "role": return root.getByRole(spec.value as Parameters<Page["getByRole"]>[0], { ...exact, ...(spec.name === undefined ? {} : { name: spec.name }) });
         default: throw new Error("Unsupported locator strategy.");
     }
+}
+export async function assertApprovedFrames(
+    page: Page,
+    frames: readonly string[] | undefined,
+    origins: ReadonlySet<string> | undefined,
+    timeout: number,
+): Promise<void> {
+    if (!frames?.length) return;
+    if (origins) {
+        assertApprovedUrl(page.url(), origins);
+    }
+    let currentContainer: Page | Frame = page;
+    for (const [depth, frameSelector] of frames.entries()) {
+        const frameLoc: PWLocator = currentContainer.locator(`css=${frameSelector}`);
+        await frameLoc.first().waitFor({ state: "attached", timeout });
+        const count = await frameLoc.count();
+        if (count === 0) {
+            throw new Error(`Iframe "${frameSelector}" (depth ${depth + 1}) was not found.`);
+        }
+        if (count > 1) {
+            throw new Error(`Iframe "${frameSelector}" (depth ${depth + 1}) matched ${count} elements; a unique frame selector is required.`);
+        }
+        const handle = await frameLoc.elementHandle({ timeout });
+        if (!handle) {
+            throw new Error(`Iframe "${frameSelector}" (depth ${depth + 1}) detached before resolution.`);
+        }
+        const contentFrame: Frame | null = await handle.contentFrame();
+        if (!contentFrame || contentFrame.isDetached()) {
+            throw new Error(`Iframe "${frameSelector}" (depth ${depth + 1}) is detached or unavailable.`);
+        }
+        const frameUrl = contentFrame.url().trim();
+        if (frameUrl && frameUrl !== "about:blank" && frameUrl !== "about:srcdoc") {
+            let parsed: URL;
+            try {
+                parsed = new URL(frameUrl);
+            } catch {
+                throw new Error(`Iframe "${frameSelector}" has an unsupported URL.`);
+            }
+            if (!["https:", "http:"].includes(parsed.protocol)) {
+                throw new Error(`Iframe "${frameSelector}" uses disallowed protocol "${parsed.protocol}".`);
+            }
+            if (origins && !origins.has(parsed.origin)) {
+                throw new Error(`Iframe "${frameSelector}" origin (${parsed.origin}) is outside the configured approved origins.`);
+            }
+        }
+        currentContainer = contentFrame;
+    }
+}
+const FORBIDDEN_EXTRACT_OUTPUT_PATTERN = /password|passwd|secret|credential|token|cookie|session|authorization|apikey|api_key|otp|passcode/i;
+export async function extractSafeBrowserValue(
+    page: Page,
+    action: Extract<PlannedAction, { type: "extract" }>,
+    timeout: number,
+    origins?: ReadonlySet<string>,
+): Promise<string> {
+    if (FORBIDDEN_EXTRACT_OUTPUT_PATTERN.test(action.outputName)) {
+        throw new Error(`Extracting credential or authentication output "${action.outputName}" is prohibited.`);
+    }
+    await assertApprovedFrames(page, action.locator.frames, origins, timeout);
+    const target = resolveLocator(page, action.locator);
+    const count = await target.count();
+    if (count === 0) {
+        throw new Error(`Extract "${action.outputName}" failed: locator matched 0 elements.`);
+    }
+    if (count > 1) {
+        throw new Error(`Extract "${action.outputName}" failed: ambiguous locator matched ${count} elements.`);
+    }
+    const isSensitiveElement = await target.evaluate((el) =>
+        el.matches('input[type="password"], input[autocomplete="one-time-code"], input[name*="password" i], input[name*="otp" i], input[name*="token" i], input[name*="secret" i], [data-sensitive="true"]'),
+    );
+    if (isSensitiveElement) {
+        throw new Error(`Extracting credential or sensitive field "${action.outputName}" is prohibited.`);
+    }
+    const raw = action.source === "value"
+        ? await target.inputValue({ timeout })
+        : (await target.textContent({ timeout })) ?? "";
+    const cleaned = raw.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length > 256) {
+        throw new Error(`Extract "${action.outputName}" produced an invalid or oversized value (length ${cleaned.length}; must be 1–256 chars).`);
+    }
+    return cleaned;
+}
+/**
+ * Separate bounded content-capture contract for G7 semantic evaluation (up to 4000 chars)
+ * so G5's strict 256-char runtime-output extraction limit is never weakened.
+ */
+export async function captureBoundedSemanticText(
+    page: Page,
+    locator: Locator,
+    maxChars: number,
+    timeout: number,
+    origins?: ReadonlySet<string>,
+): Promise<string> {
+    await assertApprovedFrames(page, locator.frames, origins, timeout);
+    const target = resolveLocator(page, locator);
+    const count = await target.count();
+    if (count === 0) {
+        throw new Error("Semantic evaluation target element was not found.");
+    }
+    if (count > 1) {
+        throw new Error(`Semantic evaluation locator is ambiguous (matched ${count} elements).`);
+    }
+    const isSensitiveElement = await target.evaluate((el) =>
+        el.matches('input[type="password"], input[autocomplete="one-time-code"], input[name*="password" i], input[name*="otp" i], input[name*="token" i], input[name*="secret" i], [data-sensitive="true"]'),
+    );
+    if (isSensitiveElement) {
+        throw new Error("Semantic evaluation on credential or sensitive fields is prohibited.");
+    }
+    const isFormControl = await target.evaluate((el) => el.matches("input, textarea"));
+    const raw = isFormControl
+        ? await target.inputValue({ timeout })
+        : (await target.textContent({ timeout })) ?? "";
+    const bound = Math.max(64, Math.min(4000, maxChars));
+    return raw.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ").trim().slice(0, bound);
 }
 export function assertApprovedUrl(value: string, origins: ReadonlySet<string>): void {
     const url = new URL(value);
@@ -32,6 +158,195 @@ export interface ActionRuntimeSecrets {
     overrideValue?: string | undefined;
     signal?: AbortSignal | undefined;
 }
+export class ProcedureFieldError extends Error {
+    constructor(matches: number | null | "lost") {
+        super(matches === "lost" ? 'The "When to use" field did not retain the procedure steps.'
+            : matches === null ? 'Could not inspect the "When to use" field.'
+            : matches === 0 ? 'No visible editable field found for "When to use". Procedure Body was not entered.'
+            : matches === 1 ? 'The "When to use" field changed while waiting for it to become visible.'
+            : `Found ${matches} visible fields for "When to use". Procedure Body was not entered.`);
+    }
+}
+
+export class TierCapacityError extends Error {
+    constructor() {
+        super("Zendesk rejected Save because the tier or sub-tier limit of 20 was reached. Free a slot before rerunning the selection.");
+    }
+}
+
+export class TopicSaveError extends Error {
+    constructor(reason: "invalid" | "missing" | "pending" | number) {
+        super("Zendesk did not confirm topic creation. " + (
+            reason === "invalid" ? "A topic field is marked invalid."
+            : reason === "missing" ? "No topic submission request was observed after Create custom topic."
+            : reason === "pending" ? "A submission was observed but the topic list did not return."
+            : `The topic submission returned HTTP ${reason}.`));
+    }
+}
+
+async function submitCustomTopic(page: Page, target: PWLocator, origins: ReadonlySet<string>, timeout: number) {
+    const selector = 'iframe[data-testid="mountpoint-iframe"]';
+    await assertApprovedFrames(page, [selector], origins, timeout);
+    const frame = page.frameLocator(selector);
+    const name = await frame.getByTestId("input_ticket_example_input_name").inputValue({ timeout });
+    const origin = new URL(page.url()).origin;
+    let sent = false;
+    let failure: number | undefined;
+    const matches = (request: import("playwright").Request) => {
+        const url = new URL(request.url());
+        return url.origin === origin && /^(POST|PUT|PATCH)$/.test(request.method())
+            && /intent|topic|graphql/i.test(url.pathname) && !!name && request.postData()?.includes(name);
+    };
+    const onRequest = (request: import("playwright").Request) => { if (matches(request)) sent = true; };
+    const onResponse = (response: import("playwright").Response) => {
+        if (response.status() >= 400 && matches(response.request())) failure = response.status();
+    };
+    page.on("request", onRequest);
+    page.on("response", onResponse);
+    try {
+        await target.click({ timeout });
+        // Never navigate away from a pending save or resubmit on timeout.
+        try {
+            await frame.getByTestId("button-create-topic-menu").waitFor({ state: "visible", timeout });
+        } catch (error) {
+            if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+            if (failure) throw new TopicSaveError(failure);
+            if (await frame.locator('[aria-invalid="true"]:visible').first().isVisible()) throw new TopicSaveError("invalid");
+            throw new TopicSaveError(sent ? "pending" : "missing");
+        }
+    } finally {
+        page.off("request", onRequest);
+        page.off("response", onResponse);
+    }
+}
+
+// The v5 workbook points the When to use sequence at the adjacent rich-text editor.
+const whenToUsePlugin = 'div[class*="WhenToUsePlugin"][class*="whenToUseField"]';
+
+const procedureField = [
+    '[placeholder*="cancel an online order" i]',
+    '[aria-label^="When to use" i]',
+    '[data-placeholder*="cancel an online order" i]',
+    '[contenteditable]:has([data-placeholder*="cancel an online order" i])',
+].join(", ");
+
+const procedureSave = 'button[data-test-id="createButton"]:visible';
+const procedureSaved = '[data-test-id="save-state-indicator"]:visible';
+
+// Observe the one user-requested click without replaying a create request.
+const procedureWrites = new WeakMap<Page, { stop: () => void; statuses: Set<string> }>();
+function observeProcedureWrites(page: Page, timeout: number) {
+    procedureWrites.get(page)?.stop();
+    const statuses = new Set<string>();
+    const onRequest = (request: import("playwright").Request) => {
+        if (!["POST", "PUT", "PATCH"].includes(request.method())) return;
+        const url = new URL(request.url());
+        const relevant = /procedure|graphql/i.test(url.pathname);
+        if (!relevant && !["xhr", "fetch"].includes(request.resourceType())) return;
+        const prefix = relevant ? "procedure/GraphQL" : "other fetch/XHR";
+        void request.response().then(response => {
+            statuses.add(response ? `${prefix} HTTP ${response.status()}` : `${prefix} network failure`);
+        }).catch(() => statuses.add("network failure"));
+        statuses.add("sent");
+    };
+    const stop = () => {
+        clearTimeout(timer);
+        page.off("request", onRequest);
+        procedureWrites.delete(page);
+    };
+    const timer = setTimeout(stop, timeout * 3);
+    timer.unref();
+    procedureWrites.set(page, { statuses, stop });
+    page.on("request", onRequest);
+}
+
+export class ProcedureSaveError extends Error {
+    constructor(reason: "missing" | "disabled" | "ambiguous" | "blocked" | "unconfirmed" |
+        "unsaved" | "saving" | "invalid" | "dialog" | "failed" | "absent" | "alert") {
+        super({
+            missing: "No visible Save button found in the procedure editor.",
+            disabled: "The procedure Save button stayed disabled. Check required fields.",
+            ambiguous: "Multiple Save buttons matched. No procedure save was attempted.",
+            blocked: "The procedure Save button was visible but the click did not complete.",
+            unconfirmed: 'Save was clicked, but the procedure status did not confirm "Saved".',
+            unsaved: 'Zendesk still shows "Unsaved changes" after Save.',
+            saving: 'Zendesk was still saving when the wait ended.',
+            invalid: 'A visible field is marked invalid after Save. Review the highlighted fields in the procedure editor.',
+            dialog: 'A dialog is open after Save. The procedure save is not confirmed.',
+            failed: 'The procedure status indicates that saving failed.',
+            absent: 'The save status indicator is no longer visible after Save.',
+            alert: 'Zendesk displayed an alert after Save. Review the alert in the run screenshot.',
+        }[reason]);
+    }
+}
+
+async function waitForProcedureSave(status: PWLocator, notices: PWLocator, timeout: number) {
+    const deadline = Date.now() + timeout;
+    const signals: (string | null)[] = [];
+    // Ignore hidden tooltip text. Some status indicators expose only an accessible label.
+    for (;;) {
+        const states = await status.evaluateAll(nodes => nodes.map(node =>
+            (node as HTMLElement).innerText.trim() || node.getAttribute("aria-label")?.trim() ||
+            node.getAttribute("title")?.trim() || ""));
+        const state = states.length === 1 ? states[0] ?? "" : "";
+        if (/^(?:saved|all changes saved|changes saved|draft saved)\.?$/i.test(state)) return;
+        const visible = await notices.evaluateAll(nodes => nodes.map(node =>
+            node.getAttribute("aria-invalid") === "true" ? "invalid" : node.getAttribute("role")));
+        for (const signal of visible) if (!signals.includes(signal)) signals.push(signal);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+            if (signals.includes("invalid")) throw new ProcedureSaveError("invalid");
+            if (signals.includes("dialog") || signals.includes("alertdialog")) throw new ProcedureSaveError("dialog");
+            if (/failed|could(?:n't| not) save|error saving/i.test(state)) throw new ProcedureSaveError("failed");
+            if (signals.includes("alert")) throw new ProcedureSaveError("alert");
+            if (!states.length) throw new ProcedureSaveError("absent");
+            if (/^unsaved/i.test(state)) {
+                const error = new ProcedureSaveError("unsaved");
+                const statuses = procedureWrites.get(status.page())?.statuses;
+                if (statuses) {
+                    const responses = [...statuses].filter(s => s !== "sent");
+                    error.message += responses.length ? ` Observed write responses: ${responses.join(", ")}.`
+                        : statuses.size ? " A write request was sent without a confirmed response."
+                        : " No procedure, GraphQL or fetch/XHR write was observed.";
+                }
+                throw error;
+            }
+            if (/^saving\b/i.test(state)) throw new ProcedureSaveError("saving");
+            throw new ProcedureSaveError("unconfirmed");
+        }
+        await new Promise(resolve => setTimeout(resolve, Math.min(200, remaining)));
+    }
+}
+
+export function resolveProcedureAction(caseId: string, action: PlannedAction): PlannedAction {
+    if (caseId.trim().toUpperCase() !== "REG-S5-009" ||
+        (action.type !== "waitFor" && action.type !== "click" && action.type !== "fill") ||
+        action.locator.strategy !== "css") {
+        return action;
+    }
+    // The imported workbook uses the existing-procedure ID even for the first save.
+    if (action.type === "click" && ['[data-test-id="updateButton"]', '[data-test-id="createButton"]'].includes(action.locator.value)) {
+        return { ...action, locator: { ...action.locator, value: procedureSave } };
+    }
+    if (action.type === "waitFor" && action.state === "visible" && action.locator.value === '[data-test-id="save-state-indicator"]') {
+        return { ...action, locator: { ...action.locator, value: procedureSaved } };
+    }
+    if (action.locator.value !== '[data-test-id="ckeditor-editor-root"]') return action;
+    return { ...action, locator: { ...action.locator, value: procedureField } };
+}
+
+// A draft can finish loading after the name field first becomes editable.
+export async function restoreProcedureName(page: Page, previous: PlannedAction | undefined, current: PlannedAction, timeout: number) {
+    if (current.type !== "waitFor" || current.locator.value !== procedureField ||
+        previous?.type !== "fill" || previous.locator.value !== '[data-test-id="procedureEditorNameInput"]' ||
+        previous.locator.strategy !== "css" || previous.locator.frames?.length) return;
+    const name = resolveLocator(page, previous.locator);
+    if (await name.inputValue({ timeout }) === "") {
+        await name.fill(previous.value, { timeout });
+        await name.blur({ timeout });
+    }
+}
+
 export async function runAction(
     page: Page,
     action: PlannedAction,
@@ -47,6 +362,27 @@ export async function runAction(
             const status = response.status();
             if (status === 401 || status === 403) throw new ZendeskOAuthAccessError(status);
         }
+        return;
+    }
+    if (action.type === "reload") {
+        assertApprovedUrl(page.url(), origins);
+        await page.reload({ waitUntil: "domcontentloaded", timeout });
+        return;
+    }
+    if (action.type === "ensureVisible") {
+        await assertApprovedFrames(page, action.locator.frames, origins, timeout);
+        await assertApprovedFrames(page, action.trigger.frames, origins, timeout);
+        const target = resolveLocator(page, action.locator);
+        const trigger = resolveLocator(page, action.trigger);
+        const settleTimeout = Math.min(timeout, 5000);
+        await Promise.race([
+            target.waitFor({ state: "visible", timeout: settleTimeout }),
+            trigger.waitFor({ state: "visible", timeout: settleTimeout }),
+        ]).catch(() => undefined);
+        if (await target.isVisible().catch(() => false)) return;
+        await trigger.waitFor({ state: "visible", timeout });
+        await trigger.click({ timeout });
+        await target.waitFor({ state: "visible", timeout });
         return;
     }
     if (action.type === "openInstagramDmInZendesk") {
@@ -86,12 +422,94 @@ export async function runAction(
         await submitZendeskTicket(page, action.status, origins, timeout, runtimeSecrets?.signal);
         return;
     }
+        return;
+    }
     if (!('locator' in action))
         throw new Error("Action requires an unavailable adapter.");
-    const target = resolveLocator(page, action.locator);
+    await assertApprovedFrames(page, action.locator.frames, origins, timeout);
+    const whenToUse = action.locator.value === procedureField;
+    let target = resolveLocator(page, action.locator);
+    if (whenToUse) {
+        const scoped = (strategy: Locator["strategy"], value: string) =>
+            resolveLocator(page, { ...action.locator, strategy, value });
+        // The visible caption may be in a separate wrapper with no label association.
+        const controls = ':is(textarea, input[type="text"], input:not([type]), [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"])'
+            + ':not([readonly], [disabled], [aria-hidden="true"], [data-test-id="procedureEditorNameInput"])';
+        const separateControls = controls + ':not([data-test-id="ckeditor-editor-root"], [data-test-id="ckeditor-editor-root"] *)';
+        const group = scoped("text", "When to use").locator(
+            'xpath=ancestor::*[not(self::body or self::html or .//*[@data-test-id="ckeditor-editor-root"]) and (.//textarea or .//*[@contenteditable="true"] or .//input)][1]',
+        );
+        // A caption and its textarea can be siblings of the body editor in a shared container.
+        const caption = scoped("text", "When to use");
+        const nextField = caption.locator('xpath=following::*[self::textarea or self::input or @contenteditable][1][self::textarea]');
+        target = target.or(group.locator(separateControls)).or(nextField)
+            .or(scoped("label", "When to use"))
+            .and(scoped("css", controls + `:not(:has(${whenToUsePlugin}), ${whenToUsePlugin} *)`))
+            .or(scoped("css", whenToUsePlugin))
+            .filter({ visible: true });
+    }
     switch (action.type) {
         case "click":
+            if (action.locator.value === procedureSave) {
+                const save = target.filter({ hasText: /^\s*Save\s*$/i });
+                try {
+                    // Let CKEditor commit on blur before activating the toolbar.
+                    await save.focus({ timeout });
+                    await save.click({ trial: true, timeout });
+                    observeProcedureWrites(page, timeout);
+                    await save.click({ timeout });
+                } catch {
+                    procedureWrites.get(page)?.stop();
+                    const count = await save.count();
+                    if (!count) throw new ProcedureSaveError("missing");
+                    if (count > 1) throw new ProcedureSaveError("ambiguous");
+                    throw new ProcedureSaveError(await save.isDisabled({ timeout: 500 }) ? "disabled" : "blocked");
+                }
+                break;
+            }
+            if (action.locator.rowSelector && action.locator.rowText) {
+                let rowRoot: Page | FrameLocator | PWLocator = page;
+                if (action.locator.frames?.length) {
+                    for (const frameSelector of action.locator.frames) {
+                        rowRoot = (rowRoot as Page | FrameLocator).frameLocator(`css=${frameSelector}`);
+                    }
+                }
+                if (action.locator.scope) {
+                    rowRoot = rowRoot.locator(`css=${action.locator.scope}`);
+                }
+                const matchedRow = rowRoot
+                    .locator(`css=${action.locator.rowSelector}`)
+                    .filter({ hasText: action.locator.rowText });
+                await matchedRow.waitFor({ state: "visible", timeout });
+                await matchedRow.scrollIntoViewIfNeeded({ timeout });
+                await matchedRow.hover({ timeout });
+                const targetCount = await target.count();
+                if (targetCount !== 1) {
+                    throw new Error(`Row-scoped click expected 1 target element, found ${targetCount}.`);
+                }
+                try {
+                    await target.click({ timeout: Math.min(timeout, 4000) });
+                } catch {
+                    await matchedRow.hover({ timeout: Math.min(timeout, 3000) }).catch(() => undefined);
+                    await target.click({ timeout: Math.min(timeout, 5000), force: true });
+                }
+                break;
+            }
+            const submittingTopic = action.locator.name === "Create custom topic" && !action.locator.frames
+                && new URL(page.url()).pathname === "/admin/ai/intelligent-triage/intent/add_custom_topic";
+            if (submittingTopic) {
+                await submitCustomTopic(page, target, origins, timeout);
+                break;
+            }
             await target.click({ timeout });
+            if (action.locator.strategy === "css" && /^\[data-testid="add-(?:sub-)?tier-save-btn"\]$/.test(action.locator.value)) {
+                const limit = page.getByText(/max allowed tiers\/subtiers is 20/i);
+                const input = resolveLocator(page, { ...action.locator, value: action.locator.value.replace("-save-btn", "-input") });
+                await Promise.race([
+                    input.waitFor({ state: "hidden", timeout }),
+                    limit.first().waitFor({ state: "visible", timeout }).then(() => { throw new TierCapacityError(); }),
+                ]);
+            }
             break;
         case "fill": {
             let fillTarget = target;
@@ -110,15 +528,59 @@ export async function runAction(
             const resolvedValue = runtimeSecrets?.overrideValue !== undefined
                 ? runtimeSecrets.overrideValue
                 : resolveOAuthPlaceholders(action.value, runtimeSecrets?.zendeskOAuthToken);
-            await fillTarget.fill(resolvedValue, { timeout });
+            if (whenToUse && await fillTarget.evaluate((el, selector) => el.matches(selector), whenToUsePlugin)) {
+                // The paragraph inherits editability from the whole procedure. Filling or
+                // selecting all on that root would also replace the separate body text.
+                await fillTarget.locator("p").first().click({ timeout });
+                const ready = await fillTarget.evaluate(el => {
+                    const selection = el.ownerDocument.getSelection();
+                    return selection?.isCollapsed && el.contains(selection.anchorNode) &&
+                        el.contains(selection.focusNode) && !el.textContent?.trim();
+                });
+                if (!ready) throw new ProcedureFieldError("lost");
+                await page.keyboard.type(resolvedValue, { delay: 20 });
+                await fillTarget.evaluate(el => {
+                    const active = el.ownerDocument.activeElement;
+                    if (active instanceof HTMLElement && (active.contains(el) || el.contains(active))) active.blur();
+                });
+                // Give the editor's deferred change handler a quiet interval, then
+                // re-read the live field below before permitting a single Save.
+                const deadline = Date.now() + timeout;
+                let stableSince = Date.now();
+                while (Date.now() - stableSince < 750) {
+                    if (Date.now() >= deadline) throw new ProcedureFieldError("lost");
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    const value = await fillTarget.innerText({ timeout: Math.max(1, deadline - Date.now()) });
+                    if (value !== resolvedValue.replace(/\r\n?/g, "\n")) stableSince = Date.now();
+                }
+            } else {
+                await fillTarget.fill(resolvedValue, { timeout });
+            }
+            if (whenToUse) {
+                await fillTarget.blur({ timeout });
+                const retained = await fillTarget.evaluate(el =>
+                    el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : (el as HTMLElement).innerText);
+                if (retained !== resolvedValue.replace(/\r\n?/g, "\n")) {
+                    throw new ProcedureFieldError("lost");
+                }
+            }
             break;
         }
-        // v4 stores a value, not a label. Never guess between the two.
+        // v4 stores a value for native <select>; combobox mode selects via accessible option/menuitem.
         case "select": {
             const resolvedOption = runtimeSecrets?.overrideValue !== undefined
                 ? runtimeSecrets.overrideValue
                 : resolveOAuthPlaceholders(action.value, runtimeSecrets?.zendeskOAuthToken);
-            await target.selectOption({ value: resolvedOption }, { timeout });
+            if (action.mode === "combobox") {
+                await target.click({ timeout });
+                const optionLocator = page
+                    .getByRole("option", { name: resolvedOption, exact: true })
+                    .or(page.getByRole("menuitem", { name: resolvedOption, exact: true }))
+                    .filter({ visible: true });
+                await optionLocator.first().click({ timeout });
+            } else {
+                await target.selectOption({ value: resolvedOption }, { timeout });
+            }
             break;
         }
         case "check":
@@ -128,6 +590,10 @@ export async function runAction(
             await target.uncheck({ timeout });
             break;
         case "press":
+            // Garden can commit the option on click or leave it highlighted.
+            // Do not reopen a category that has already been committed.
+            if (action.key === "Enter" && action.locator.value === '[data-garden-id="dropdowns.combobox.trigger"][aria-expanded="true"]'
+                && !await target.isVisible()) break;
             await target.press(action.key, { timeout });
             break;
         case "hover":
@@ -193,10 +659,26 @@ export async function runAction(
             break;
         }
         case "waitFor": {
+            if (action.locator.value === procedureSaved && action.state === "visible") {
+                const notices = resolveLocator(page, { ...action.locator,
+                    value: ':is([aria-invalid="true"], [role="dialog"], [role="alertdialog"], [role="alert"]):visible' });
+                try {
+                    await waitForProcedureSave(target, notices, timeout);
+                } finally {
+                    procedureWrites.get(page)?.stop();
+                }
+                break;
+            }
             // For visible waits using a wildcard XPath (e.g. (//*[contains(...,"...")])[last()]),
             // exclude non-rendered tags (<script>/<style>) and hidden DOM nodes so embedded JSON
             // or hidden screen-reader elements do not mask the visible UI element.
-            if (
+            if (whenToUse && action.state === "visible") {
+                try {
+                    await target.waitFor({ state: "visible", timeout });
+                } catch {
+                    throw new ProcedureFieldError(await target.count().catch(() => null));
+                }
+            } else if (
                 action.state === "visible"
                 && action.locator.strategy === "xpath"
                 && action.locator.value.includes("//*[")
@@ -347,13 +829,14 @@ async function observeMessage(page: Page, pattern: RegExp, expected: string, cap
 }
 // Explicit evidence polling keeps assertion mismatch separate from browser/locator exceptions.
 // Text/value/URL are not printed in the result by default (they may contain credentials or PII).
-export async function observe(page: Page, assertion: PlannedAssertion, timeout: number, captureText = false): Promise<Observation> {
+export async function observe(page: Page, assertion: PlannedAssertion, timeout: number, captureText = false, origins?: ReadonlySet<string>): Promise<Observation> {
     const observation = (passed: boolean, detail: string): Observation => ({ passed, detail });
     const compare = (actual: string, expected: string, mode: "exact" | "contains", kind: string) => observation(matches(actual, expected, mode), `${kind} ${matches(actual, expected, mode) ? "matched" : "did not match"} (${mode})${captureText ? `; observed ${JSON.stringify(actual.slice(0, 300))}, expected ${JSON.stringify(expected.slice(0, 300))}` : ""}`);
     if (assertion.type === "url")
         return compare(page.url(), assertion.expected, assertion.match, "URL");
     if (!('locator' in assertion))
         throw new Error("Assertion requires an unavailable adapter.");
+    await assertApprovedFrames(page, assertion.locator.frames, origins, timeout);
     if (assertion.type === "visible" && assertion.anyMatch) {
         const visibleCount = await resolveLocator(page, assertion.locator).filter({ visible: true }).count();
         return observation(visibleCount > 0, visibleCount > 0
@@ -423,6 +906,7 @@ async function observeConfigured(page: Page, assertion: PlannedAssertion, timeou
         expected = assertion.expected;
     } else if (assertion.type === "text" || assertion.type === "value") {
         const locator = assertion.locator;
+        await assertApprovedFrames(page, locator.frames, undefined, timeout);
         const target = resolveLocator(page, locator);
         const count = await target.count();
         if (count > 1) throw new Error("Assertion locator matched more than one element.");

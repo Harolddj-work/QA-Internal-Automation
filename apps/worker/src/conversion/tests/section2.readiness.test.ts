@@ -263,23 +263,18 @@ test("an AI action with an unprovided or already-mapped source step is rejected 
   }
 });
 
-test("duplicate test case IDs within a worksheet are rejected, while IDs in separate worksheets are allowed", async () => {
+test("duplicate test case IDs are rejected within and across worksheets", async () => {
   const duplicate = { ...baseCase, sourceRow: 3 };
   await assert.rejects(
     convertPipelineData({ cases: [baseCase, duplicate] }),
-    /Duplicate testCaseId.*worksheet 'Regression'/,
+    /Duplicate Test Case ID.*Regression.*row 3/,
   );
 
   const sameIdDifferentSheet = { ...baseCase, sourceSheet: "Another Sheet", sourceRow: 3 };
-  const previousMode = process.env.CONVERSION_AI_MODE;
-  process.env.CONVERSION_AI_MODE = "assisted";
-  try {
-    const result = await convertPipelineData({ cases: [baseCase, sameIdDifferentSheet] });
-    assert.equal(result.instructions.length, 2);
-  } finally {
-    if (previousMode === undefined) delete process.env.CONVERSION_AI_MODE;
-    else process.env.CONVERSION_AI_MODE = previousMode;
-  }
+  await assert.rejects(
+    convertPipelineData({ cases: [baseCase, sameIdDifferentSheet] }),
+    /Duplicate Test Case ID.*Another Sheet.*Regression/,
+  );
 });
 
 test("every deterministic source step receives an explicit disposition", () => {
