@@ -422,8 +422,6 @@ export async function runAction(
         await submitZendeskTicket(page, action.status, origins, timeout, runtimeSecrets?.signal);
         return;
     }
-        return;
-    }
     if (!('locator' in action))
         throw new Error("Action requires an unavailable adapter.");
     await assertApprovedFrames(page, action.locator.frames, origins, timeout);

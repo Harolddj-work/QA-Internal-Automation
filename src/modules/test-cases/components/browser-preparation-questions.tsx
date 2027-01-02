@@ -34,22 +34,245 @@ export function extractSavedTicketReference(item: LibraryCase, environmentId?: s
   return socialSource ? { kind: "case", value: socialSource, rawInputValue: `case:${socialSource}` } : null;
 }
 
+export function listTicketCreationSources(
+  item: LibraryCase,
+  cases: readonly LibraryCase[],
+  environmentId?: string,
+): LibraryCase[] {
+  const currentChannel = inferDynamicChannel({
+    channel: item.content.channel,
+    testScenario: item.content.title,
+    preCondition: item.content.precondition,
+    testSteps: item.content.steps,
+    expectedOutput: item.content.expected,
+    testData: item.content.testData,
+    sourceSheet: item.content.sourceSheet,
+  });
+  return cases
+    .filter(candidate => {
+      if (candidate.id === item.id || candidate.retired || candidate.content.skipReason) return false;
+      const plan = socialPlan(candidate.content, environmentId);
+      if (plan?.operation === "Post Facebook comment" || plan?.operation === "Send Messenger message") return true;
+      if (candidate.content.steps.includes("{{QA_RUN_ID}}") && candidate.content.steps.includes("{{QA_TICKET_ID}}")) return true;
+      return isLikelyCreatorCase({
+        testCaseId: candidate.case_key,
+        channel: candidate.content.channel ?? null,
+        testScenario: candidate.content.title || null,
+        preCondition: candidate.content.precondition || null,
+        testData: candidate.content.testData || null,
+        testSteps: candidate.content.steps || null,
+        expectedOutput: candidate.content.expected || null,
+        ...(candidate.content.sourceSheet ? { sourceSheet: candidate.content.sourceSheet } : {}),
+      });
+    })
+    .sort((a, b) => {
+      const chA = inferDynamicChannel({
+        channel: a.content.channel, testScenario: a.content.title, preCondition: a.content.precondition,
+        testSteps: a.content.steps, expectedOutput: a.content.expected, testData: a.content.testData, sourceSheet: a.content.sourceSheet,
+      });
+      const chB = inferDynamicChannel({
+        channel: b.content.channel, testScenario: b.content.title, preCondition: b.content.precondition,
+        testSteps: b.content.steps, expectedOutput: b.content.expected, testData: b.content.testData, sourceSheet: b.content.sourceSheet,
+      });
+      return (chA === currentChannel ? 0 : 1) - (chB === currentChannel ? 0 : 1);
+    });
+}
+
+export function buildUpdatedTicketReferenceContent(
+  item: LibraryCase,
+  nextValue: string | null,
+  environmentId?: string,
+): QaCaseContent {
+  const envKey = environmentId || "default";
+  const cleanedData = (item.content.testData ?? "")
+    .split(/\r?\n/)
+    .filter(line => !/^\s*(?:ticket id|ticket source case|submission case|social source case)\s*:/i.test(line))
+    .join("\n")
+    .trim();
+  const testData = nextValue?.trim()
+    ? writeBrowserAuthoringAnswer(cleanedData, "Ticket reference", nextValue.trim())
+    : cleanedData;
+
+  let socialSetup = item.content.socialSetup;
+  if (socialSetup && socialSetup[envKey]?.sourceCase) {
+    const { sourceCase: _removed, ...restEnv } = socialSetup[envKey]!;
+    const nextSocial = { ...socialSetup };
+    if (Object.keys(restEnv).length > 0) nextSocial[envKey] = restEnv;
+    else delete nextSocial[envKey];
+    socialSetup = Object.keys(nextSocial).length > 0 ? nextSocial : undefined;
+  }
+
+  return {
+    ...item.content,
+    testData,
+    ...(socialSetup ? { socialSetup } : {}),
+  };
+}
+
+export function TicketSourceEditor({
+  item,
+  cases,
+  endpoint,
+  environmentId,
+  canEdit,
+  disabled = false,
+  onPrepare,
+  onUpdated,
+}: {
+  item: LibraryCase;
+  cases: readonly LibraryCase[];
+  endpoint: string;
+  environmentId?: string | undefined;
+  canEdit: boolean;
+  disabled?: boolean;
+  onPrepare: (id: string, signal?: AbortSignal) => Promise<CasePreparation>;
+  onUpdated?: ((nextPrep: CasePreparation, nextContent: QaCaseContent) => void) | undefined;
+}) {
+  const saved = extractSavedTicketReference(item, environmentId);
+  const sources = listTicketCreationSources(item, cases, environmentId);
+  const [editing, setEditing] = useState(false);
+  const [draftValue, setDraftValue] = useState(saved?.rawInputValue ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setDraftValue(saved?.rawInputValue ?? "");
+    setEditing(false);
+    setError("");
+  }, [item.id, item.current_version, saved?.rawInputValue]);
+
+  if (!saved && !editing) return null;
+
+  const linkedCase = saved?.kind === "case"
+    ? cases.find(c => c.case_key.toLowerCase() === saved.value.toLowerCase())
+    : undefined;
+  const selectedIsCase = draftValue.startsWith("case:");
+
+  async function saveNext(nextValue: string | null) {
+    setSaving(true);
+    setError("");
+    try {
+      const nextContent = buildUpdatedTicketReferenceContent(item, nextValue, environmentId);
+      await qaRequest(endpoint, {
+        action: "save",
+        id: item.id,
+        key: item.case_key,
+        version: item.current_version,
+        content: nextContent,
+      });
+      const nextPrep = await onPrepare(item.id);
+      setEditing(false);
+      onUpdated?.(nextPrep, nextContent);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update the linked ticket source.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/25 p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            Linked ticket source
+          </p>
+          {saved ? (
+            <p className="mt-0.5 text-sm text-[var(--text-primary)]">
+              {saved.kind === "case"
+                ? `${saved.value}${linkedCase ? ` · ${linkedCase.content.title}` : ""}`
+                : `Ticket #${saved.value}`}
+            </p>
+          ) : (
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">No ticket source selected.</p>
+          )}
+        </div>
+        {canEdit && !editing && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || saving}
+            onClick={() => {
+              setDraftValue(saved?.rawInputValue ?? "");
+              setError("");
+              setEditing(true);
+            }}
+          >
+            Change
+          </Button>
+        )}
+      </div>
+
+      {editing && canEdit && (
+        <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+          <Input
+            className="min-w-0"
+            type="text"
+            placeholder="Ticket ID"
+            value={selectedIsCase ? "" : draftValue}
+            disabled={disabled || saving}
+            onChange={(e) => setDraftValue(e.target.value)}
+          />
+          {sources.length > 0 && (
+            <select
+              aria-label="Change ticket creation case"
+              className="w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm"
+              disabled={disabled || saving}
+              value={selectedIsCase ? draftValue : ""}
+              onChange={(e) => setDraftValue(e.target.value)}
+            >
+              <option value="">Or select a ticket creation case</option>
+              {sources.map(source => (
+                <option key={source.id} value={`case:${source.case_key}`}>
+                  {source.case_key} · {source.content.title}
+                </option>
+              ))}
+            </select>
+          )}
+          {error && <p role="alert" className="text-xs text-[var(--status-fail-fg)]">{error}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={disabled || saving || !draftValue.trim() || draftValue.trim() === saved?.rawInputValue}
+              onClick={() => void saveNext(draftValue)}
+            >
+              {saving ? "Saving…" : "Save & re-check"}
+            </Button>
+            {saved && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={disabled || saving}
+                onClick={() => void saveNext(null)}
+              >
+                Clear link
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => {
+                setEditing(false);
+                setError("");
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BrowserPreparationQuestions({ open, cases, reviewIds, requestedIds, readyWithoutReview, preparation, endpoint, onClose, onPrepare, onEdit, onRunReady, onSharedSetup, zendeskSite, environmentId }: {
   zendeskSite?: string | undefined;
   environmentId?: string | undefined;
-  open: boolean;
-  cases: readonly LibraryCase[];
-  reviewIds: readonly string[];
-  requestedIds?: readonly string[];
-  readyWithoutReview: readonly string[];
-  preparation: Record<string, CasePreparation>;
-  endpoint: string;
-  onClose: () => void;
-  onPrepare: (id: string, signal?: AbortSignal) => Promise<CasePreparation>;
-  onEdit: (id: string) => void;
-  onRunReady: (ids: string[]) => void;
-  onSharedSetup?: () => void;
-}) {
   open: boolean;
   cases: readonly LibraryCase[];
   reviewIds: readonly string[];
@@ -69,9 +292,13 @@ export function BrowserPreparationQuestions({ open, cases, reviewIds, requestedI
   const remaining = reviewIds.filter(id => !confirmed.has(id));
   const item = cases.find(candidate => candidate.id === remaining[0]);
   const result = item ? preparation[item.id] : undefined;
-  const done = confirmed.length === reviewIds.length;
-  const reviewedReady = confirmed.filter(entry => entry.ready).map(entry => entry.id);
-  const readyIds = readyDependencySelection(requestedIds ?? reviewIds, [...readyWithoutReview, ...reviewedReady], cases);
+  const done = remaining.length === 0;
+  const runnable = new Set(partitionSelectionForExecution(cases, preparation).runnable.map(candidate => candidate.id));
+  const canConfirm = (id: string) => runnable.has(id) && preparation[id]?.status === "READY"
+    && !preparation[id]?.browserQuestions?.length;
+  const readyToConfirm = remaining.filter(canConfirm);
+  const reviewedReady = reviewIds.filter(id => confirmed.get(id) && canConfirm(id));
+  const readyIds = readyDependencySelection(requestedIds, [...readyWithoutReview, ...reviewedReady], cases);
 
   function confirmOne(id: string, ready: boolean) {
     setConfirmed(previous => new Map(previous).set(id, ready));

@@ -233,7 +233,7 @@ export function resolveBrowserAuthoring(
   const ticket = resolveZendeskTicketCheck(source, fields(source.testData));
   if (ticket) return ticket;
   const login = savedSessionSteps(source);
-  const result = resolveBrowserSteps(login?.source ?? source, login?.platform);
+  const result = resolveBrowserSteps(login?.source ?? source, login?.platform, options?.hasSmtpConnection);
   if (!login) return { ...result, sessionProvider: undefined };
   const first = result.testSteps.split(/\r?\n/).map(stripNumber).find(Boolean)?.replace(/[.]$/, "") ?? "";
   const target = first.match(needsNavigation)?.[1] ?? "";
@@ -248,7 +248,7 @@ export function resolveBrowserAuthoring(
   return { ...result, sessionProvider: login.platform };
 }
 
-function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: SessionProvider) {
+function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: SessionProvider, hasSmtpConnection?: boolean) {
   const originalSteps = source.testSteps ?? "";
   const originalExpected = source.expectedOutput ?? "";
   const questions: BrowserAuthoringQuestion[] = [];
@@ -360,7 +360,7 @@ function resolveBrowserSteps(source: BrowserAuthoringSource, sessionProvider?: S
   const emailStep = isExplicitSmtp ? undefined : steps.find(step => sendEmail.test(step));
   if (
     startsWithEmail
-    && !options?.hasSmtpConnection
+    && !hasSmtpConnection
     && !isBrowserAuthoringUrl(suppliedUrl ?? "")
     && !/^\{\{BASE_URL\}\}(?:\/|$)/.test(suppliedUrl ?? "")
   ) {

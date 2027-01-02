@@ -1274,9 +1274,6 @@ export function QaCaseLibrary({
       });
     }
   }, [path, environmentId]);
-      });
-    }
-  }, [path, environmentId]);
 
   const prepareReviewCase = useCallback(async (id: string, signal?: AbortSignal, peerIds?: readonly string[]) => {
     try {
@@ -1284,12 +1281,12 @@ export function QaCaseLibrary({
       const { preparation } = await requestPreparation(selectedIds, signal);
       const result = preparation.find(item => item.id === id);
       if (!result) throw new Error("Workbench did not return setup details for this case.");
-      mergeStoredPreparedCases(projectId, environmentId, preparation);
+      mergeStoredPreparedCases(preparationScope, preparation);
       return result;
     } finally {
       router.refresh();
     }
-  }, [requestPreparation, projectId, environmentId, router]);
+  }, [requestPreparation, preparationScope, router]);
 
   const submit = useCallback(
     async (
@@ -2568,20 +2565,8 @@ export function QaCaseLibrary({
               {failedActiveIds.length > 0 && (
                 <Button
                   size="sm"
-                  variant="outline"
-                  disabled={isRunning}
-                  title={missingConnCount > 0 ? `${missingConnCount} detected connection${missingConnCount === 1 ? "" : "s"} not connected: ${missingConnectionLabels.join(", ")}` : "Manage account connections for your test cases"}
-                  onClick={() => setConnectionsOpen(true)}
-                  className={missingConnCount > 0 ? "border-[var(--status-flaky-border)] text-[var(--text-primary)]" : undefined}
-                >
-                  <Plug className="h-3.5 w-3.5" aria-hidden="true" />
-                  Connections
-                  {missingConnCount > 0 ? <span aria-label={`${missingConnCount} required`} className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--status-flaky-fg)] px-1 text-[10px] font-bold text-[var(--bg-deep)]">{missingConnCount}</span> : hasAnyConnection ? <span aria-hidden="true" className="h-2 w-2 rounded-full bg-[var(--status-pass-fg)]" /> : null}
-                </Button>
-                <CaseTemplateDialog projectId={projectId} triggerLabel="Templates" />
-                <Button type="button" size="sm" variant={ready.length === 0 && preparationIds.length > 0 ? "secondary" : "outline"} disabled={isBusy || !preparationIds.length} title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`} onClick={() => void submit({ action: "prepare", selected: resolveMissingPrerequisites(preparationIds, active).orderedIds }, "")}>
-                  <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" /> Prepare
-                </Button>
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-[var(--status-fail-fg)]"
                   disabled={isBusy}
                   title="Filter and select failed or blocked cases"
                   onClick={() => {
@@ -2653,7 +2638,7 @@ export function QaCaseLibrary({
                 disabled={isBusy || !preparationIds.length}
                 title={`Prepare ${selectedActive.length || preparationIds.length} eligible test case(s) for browser automation`}
                 onClick={() =>
-                  void submit({ action: "prepare", selected: preparationIds }, "")
+                  void submit({ action: "prepare", selected: resolveMissingPrerequisites(preparationIds, active).orderedIds }, "")
                 }
               >
                 {preparing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -3205,18 +3190,45 @@ export function QaCaseLibrary({
                     )}
                   </div>
 
-                  {/* Actions */}
-                  <TableCell className="whitespace-nowrap text-right align-middle">
-                    <div className="inline-flex items-center justify-end gap-1.5">
-                      {canRunCase ? (
-                        <Button size="sm" variant="secondary" disabled={isBusy} title={`Run ${item.case_key}`} onClick={() => startRun({ selected: [item.id], label: `${item.case_key} — ${item.content.title}`, initiator: "single" })}>
-                          {isInActiveRun ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
-                          {isInActiveRun ? (isActivelyExecuting ? "Running" : "Queued") : "Run"}
-                        </Button>
-                      ) : canPrepareCase ? (
-                        <Button size="sm" variant="outline" disabled={isBusy} title={`Prepare ${item.case_key}`} onClick={() => void submit({ action: "prepare", selected: resolveMissingPrerequisites([item.id], active).orderedIds }, "")}><WandSparkles className="h-3 w-3" aria-hidden="true" /> Prepare</Button>
-                      ) : canEdit && item.retired ? (
-                        <Button size="sm" variant="outline" disabled={isBusy} onClick={() => void submit({ action: "restore", id: item.id }, "Case restored.")}>Restore</Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {actionableExcludedCases.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 px-2.5 text-xs"
+                        disabled={isBusy}
+                        onClick={openBulkResolution}
+                      >
+                        Resolve Setup ({actionableExcludedCases.length})
+                      </Button>
+                    )}
+                    {actionableExcludedCases.length > 0 && statusFilter !== "needs_attention" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setStatusFilter("needs_attention");
+                          setCasePage(1);
+                        }}
+                      >
+                        Filter table
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs text-[var(--text-secondary)]"
+                      aria-expanded={excludedListOpen}
+                      onClick={() => setExcludedListOpen((prev) => !prev)}
+                    >
+                      {excludedListOpen ? "Hide list" : `Show list (${excludedExecutionCases.length})`}
+                      {excludedListOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
@@ -3377,7 +3389,7 @@ export function QaCaseLibrary({
                         ? {
                           label: isPreparing ? "Preparing" : "Prepare",
                           Icon: isPreparing ? Loader2 : WandSparkles,
-                          onClick: () => void submit({ action: "prepare", selected: [item.id] }, ""),
+                          onClick: () => void submit({ action: "prepare", selected: resolveMissingPrerequisites([item.id], active).orderedIds }, ""),
                         }
                         : canRestoreCase
                           ? {
@@ -3825,7 +3837,7 @@ export function QaCaseLibrary({
           zendeskAccountSession={zendeskAccountSession}
           onZendeskAccountChange={(nextSession) => {
             setZendeskAccountSession(nextSession);
-            writeStoredPreparedCases(projectId, environmentId, {});
+            writeStoredPreparedCases(preparationScope, {});
           }}
           requiresTransferAgent={Boolean(projectAuthRequirements.requiresZendeskTransferAgent)}
           connectedOAuth={connectedOAuth}
@@ -3833,11 +3845,11 @@ export function QaCaseLibrary({
           onOAuthConnected={(session) => {
             setConnectedOAuth(session);
             setManualOAuthKey("");
-            writeStoredPreparedCases(projectId, environmentId, {});
+            writeStoredPreparedCases(preparationScope, {});
           }}
           onOAuthDisconnected={() => {
             setConnectedOAuth(null);
-            writeStoredPreparedCases(projectId, environmentId, {});
+            writeStoredPreparedCases(preparationScope, {});
           }}
           onChangeManualOAuthKey={(next) => {
             setManualOAuthKey(next);
@@ -3846,7 +3858,7 @@ export function QaCaseLibrary({
           emailAccount={emailAccount}
           onEmailAccountChange={(nextEmail) => {
             setEmailAccount(nextEmail);
-            writeStoredPreparedCases(projectId, environmentId, {});
+            writeStoredPreparedCases(preparationScope, {});
           }}
           browserAccountSignedIn={browserAccountSignedIn}
           onBrowserAccountStatusChange={handleBrowserAccountStatusChange}

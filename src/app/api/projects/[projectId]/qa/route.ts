@@ -410,18 +410,20 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             if (content.identity?.observer && content.identity.observer.trim().toLowerCase() !== "default") namedAliases.add(content.identity.observer.trim().toLowerCase());
           }
           const [statuses, savedAccount, accountValidation, transferAccount, namedIdentityChecks] = await Promise.all([
-            Promise.all(Array.from(required, async provider => ({
-              provider, ...(await getBrowserAccountSessionStatus(provider, auth.user.id)),
-            })),
+            preparing
+              ? Promise.all(Array.from(required, async provider => ({
+                  provider,
+                  outcome: (await getBrowserAccountSessionStatus(provider, auth.user.id)).signedIn
+                    ? "valid" as const
+                    : "reconnect" as const,
+                })))
+              : verifyBrowserAccountSessions(auth.user.id, required, request.signal),
             // Preparation only needs a saved session for the site. Run checks verify it live.
             preparing && needsStaffSession && !environment
               ? getZendeskAccountSessionStatus(auth.user.id)
               : null,
             !preparing && !environment && zendesk.requiresZendeskAccountLogin
               ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite, forceRefresh: true })
-              : null,
-            !preparing && !environment && zendesk.requiresZendeskAccountLogin
-              ? validateZendeskAccountSession(auth.user.id, { expectedSubdomain: accountSite })
               : null,
             !preparing && !environment && zendesk.requiresZendeskTransferAgent
               ? validateZendeskAccountSession(transferAgentSessionKey(auth.user.id), { expectedSubdomain: accountSite })
@@ -451,7 +453,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
             && (!accountSite || transferAccount.session.subdomain === accountSite)
             && (transferAccount.outcome === "valid" || transferAccount.outcome === "unavailable" || transferAccount.outcome === "permission_denied"),
           );
-          const missing = statuses.filter(status => !status.signedIn).map(status => status.provider);
+          const missing = statuses.filter(status => status.outcome === "reconnect").map(status => status.provider);
           if (!preparing) {
             const unavailable = statuses.filter(status => status.outcome === "unavailable")
               .map(status => browserAccountProviders[status.provider].label);

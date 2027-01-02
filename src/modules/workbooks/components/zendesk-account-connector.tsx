@@ -131,8 +131,6 @@ export function ZendeskAccountConnector({
 }: ZendeskAccountConnectorProps) {
   const sessionApiBase = transferAgent ? "/api/zendesk-session?agent=transfer" : "/api/zendesk-session";
   const [accounts, setAccounts] = React.useState<AccountEntry[]>(() => accountSession ? [toEntry(accountSession)] : []);
-  const [subdomainInput, setSubdomainInput] = React.useState(detectedSubdomain ?? "");
-  );
   const [hasLoadedList, setHasLoadedList] = React.useState(false);
   const [isLoadingList, setIsLoadingList] = React.useState(true);
   const [showAddForm, setShowAddForm] = React.useState(false);
@@ -227,7 +225,12 @@ export function ZendeskAccountConnector({
       const response = await fetch(sessionApiBase, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subdomain: cleaned, ...(transferAgent ? { agent: "transfer" } : {}), ...(normalizedNewAlias !== "default" ? { identityKey: normalizedNewAlias } : {}), ...(allowReplace ? { replace: true } : {}) }),
+        body: JSON.stringify({
+          subdomain: cleanedSite,
+          ...(transferAgent ? { agent: "transfer" } : {}),
+          ...(normalizedNewAlias !== "default" ? { identityKey: normalizedNewAlias } : {}),
+          ...(allowReplace ? { replace: true } : {}),
+        }),
       });
       const payload = (await response.json().catch(() => null)) as
         | SignedInZendeskAccount

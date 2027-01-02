@@ -322,11 +322,11 @@ export async function executeQaRunDirectly(input: {
       : await hydrateCaseContentsWithVault(input.projectId, selection.map(item => ({ ...item, content: applySocialSetup(item.content) })));
 
     const accountStatus = await getZendeskAccountSessionStatus(input.userId);
-    const resolvedZendeskSubdomain =
+    const connectedZendeskSubdomain =
       input.zendeskSubdomain?.trim()
       || (accountStatus.signedIn ? accountStatus.subdomain : "");
-    const connectedZendeskOrigin = resolvedZendeskSubdomain
-      ? `https://${resolvedZendeskSubdomain.toLowerCase()}.zendesk.com`
+    const connectedZendeskOrigin = connectedZendeskSubdomain
+      ? `https://${connectedZendeskSubdomain.toLowerCase()}.zendesk.com`
       : null;
 
     // Auto-supply the connected Zendesk account to any case needing Zendesk URL so QA never has to re-enter it.
@@ -456,15 +456,11 @@ export async function executeQaRunDirectly(input: {
     if (authReq?.requiresStrictBrowserSession && !zendeskStorageStatePath) {
       throw new Error("Complete Zendesk Account Sign-In in Connections before starting this run.");
     }
-    const accountStatus = await getZendeskAccountSessionStatus(input.userId);
     const emailConnection = getUserEmailConnection(input.userId);
     if (emailConnection?.config.password) {
       secretValues.push(emailConnection.config.password);
     }
-    const resolvedZendeskSubdomain =
-      authReq?.zendeskStaffSubdomain
-      || input.zendeskSubdomain?.trim()
-      || (accountStatus.signedIn ? accountStatus.subdomain : "");
+    const resolvedZendeskSubdomain = authReq?.zendeskStaffSubdomain || connectedZendeskSubdomain;
 
     if (!IS_VERCEL && !environment) {
       if (resolvedZendeskSubdomain) {
